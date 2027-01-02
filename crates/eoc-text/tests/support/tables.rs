@@ -48,3 +48,24 @@ pub fn colored(font: &[u8], glyph: u16, [back, front]: [u16; 2]) -> Vec<u8> {
     let dropped: [&[u8; 4]; 3] = [b"fvar", b"gvar", b"HVAR"];
     rebuilt(font, &dropped, &[(b"COLR", &layers), (b"CPAL", &colors)])
 }
+
+/// The font under the characters `signs` only, each shown by the glyph of the letter beside it.
+#[allow(dead_code)] // Only some of the tests that share this file need other characters.
+pub fn renamed(font: &[u8], signs: &[(char, char)]) -> Vec<u8> {
+    let face = ttf_parser::Face::parse(font, 0).unwrap();
+    let mut groups = signs.to_vec();
+    groups.sort_unstable();
+    let long = |value: u32| [(value >> 16) as u16, value as u16];
+    let mut table = vec![0, 1, 3, 10, 0, 12, 12, 0];
+    table.extend(long(16 + 12 * groups.len() as u32));
+    table.extend([0, 0]);
+    table.extend(long(groups.len() as u32));
+    for (sign, letter) in groups {
+        let glyph = face.glyph_index(letter).unwrap();
+        table.extend(long(sign.into()));
+        table.extend(long(sign.into()));
+        table.extend(long(glyph.0.into()));
+    }
+    let dropped: [&[u8; 4]; 4] = [b"cmap", b"fvar", b"gvar", b"HVAR"];
+    rebuilt(font, &dropped, &[(b"cmap", &words(&table))])
+}

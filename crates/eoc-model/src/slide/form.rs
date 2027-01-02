@@ -213,7 +213,9 @@ impl FormShade {
         let mut fill = fill.clone();
         match &mut fill {
             Fill::Solid(rgba) => *rgba = mix(*rgba),
-            Fill::Linear { stops, .. } | Fill::Radial { stops, .. } => {
+            Fill::Linear { stops, .. }
+            | Fill::Radial { stops, .. }
+            | Fill::Center { stops, .. } => {
                 for ColorStop { rgba, .. } in stops {
                     *rgba = mix(*rgba);
                 }
@@ -321,7 +323,7 @@ impl Pen {
     /// The angles are those seen from the center, so they are first brought to the circle that
     /// the ellipse is a stretched picture of.
     fn arc(&mut self, [rx, ry]: [f64; 2], start: f64, sweep: f64) -> Option<()> {
-        let round = |angle: f64| {
+        let round = |angle: f64, [rx, ry]: [f64; 2]| {
             let turns = (angle / (4. * QUARTER)).round();
             let seen = (angle / DEGREE).to_radians() - turns * std::f64::consts::TAU;
             (rx * seen.sin()).atan2(ry * seen.cos()) + turns * std::f64::consts::TAU
@@ -333,7 +335,11 @@ impl Pen {
             let plain = |angle: f64| (angle / DEGREE).to_radians();
             (plain(start), plain(start + sweep))
         } else {
-            (round(start), round(start + sweep))
+            // A negative radius puts the start on the other side, and PowerPoint turns as usual.
+            let size = [rx.abs(), ry.abs()];
+            let turn = round(start + sweep, size) - round(start, size);
+            let from = round(start, [rx, ry]);
+            (from, from + turn)
         };
         let center = [self.at[0] - rx * from.cos(), self.at[1] - ry * from.sin()];
         let count = ((to - from).abs() / std::f64::consts::FRAC_PI_2)

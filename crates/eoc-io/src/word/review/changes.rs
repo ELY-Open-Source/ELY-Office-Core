@@ -201,8 +201,17 @@ pub(super) fn groups_runs(node: Node<'_, '_>, w: &str) -> bool {
         )
 }
 
-/// Whether the end of a paragraph can go away. Its text then needs a place to go to.
+/// Whether the change of a paragraph end can be decided. Its text then needs a place to go to, unless
+/// nothing follows in the document or the cell.
 fn end_can_go(p: Node<'_, '_>, w: &str, empty: bool) -> bool {
+    let mut behind = p.next_siblings().skip(1).filter(Node::is_element);
+    let parent = p.parent_element();
+    let holds_last = |n: Node<'_, '_>| n.has_tag_name((w, "tc")) || n.has_tag_name((w, "body"));
+    if parent.is_some_and(holds_last)
+        && behind.all(|n| joined::may_go_between(n, w) || n.has_tag_name((w, "sectPr")))
+    {
+        return true;
+    }
     let beside = |forward: bool| {
         let mut next = p;
         loop {
@@ -253,7 +262,7 @@ fn changed_run(run: Node<'_, '_>, w: &str, tag: &str) -> bool {
     run.has_tag_name((w, "r"))
         && run.children().all(|n| {
             n.has_tag_name((w, "rPr"))
-                || kept && n.has_tag_name((w, "commentReference"))
+                || (kept || tag == "del") && n.has_tag_name((w, "commentReference"))
                 || tag == "del"
                     && n.has_tag_name((w, "delText"))
                     && n.children().all(|n| n.is_text())
@@ -271,12 +280,15 @@ fn readable(p: Node<'_, '_>, w: &str) -> Result<()> {
     for n in p.descendants().filter(|n| tracked(*n, w)) {
         let tag = n.tag_name().name();
         let role = role(n, p, w).ok_or(Error::Unsupported)?;
+        if role == Role::End && rows::half_marked(p, w) {
+            return Err(Error::Unsupported);
+        }
         let known = role != Role::Runs
             || n.children().all(|child| {
                 whitespace(child)
                     || child.has_tag_name((w, "proofErr"))
                     || wraps_changed(child, w)
-                    || matches!(tag, "ins" | "moveTo")
+                    || matches!(tag, "ins" | "moveTo" | "del")
                         && comments::mark(child, w)
                         && !child.has_tag_name((w, "commentReference"))
                     || changed_run(child, w, tag)
@@ -309,7 +321,7 @@ pub(super) fn role<'a, 'i>(n: Node<'a, 'i>, p: Node<'a, 'i>, w: &str) -> Option<
     let parent = n.parent_element()?;
     let own = |pr: Node<'a, 'i>| pr.has_tag_name((w, "pPr")) && pr.parent_element() == Some(p);
     match n.tag_name().name() {
-        "ins" | "del" if parent.has_tag_name((w, "rPr")) => parent
+        "ins" | "del" | "moveFrom" | "moveTo" if parent.has_tag_name((w, "rPr")) => parent
             .parent_element()
             .is_some_and(own)
             .then_some(Role::End),
@@ -386,54 +398,25 @@ pub(super) fn run_text(run: Node<'_, '_>) -> Result<String> {
     Ok(text)
 }
 
-fn contents(
-    wrapper: Node<'_, '_>,
-    w: &str,
-    budget: &mut usize,
-) -> Result<(String, Vec<TextFormat>)> {
-    let mut text = String::new();
-    let mut formats = Vec::new();
-    for run in wrapper.children().filter(|n| n.has_tag_name((w, "r"))) {
-        let start = text.len();
-        append_run(&mut text, run, budget)?;
-        if let Some(pr) = one(run, w, "rPr")? {
-            push_format(
-                &mut formats,
-                start..text.len(),
-                properties::read_format(pr, w)?,
-                budget,
-            )?;
-        }
-    }
-    if text.is_empty() {
-        return Err(Error::Unsupported);
-    }
-    Ok((text, formats))
+/// The moves of a document by the place of each element that belongs to one.
+#[derive(Default)]
+pub(super) struct Moves {
+    known: BTreeMap<usize, RevisionId>,
+    /// Text that was inserted into moved text, with the element that marks the text before it.
+    inside: BTreeMap<usize, ReviewMark>,
 }
 
-#[derive(Default)]
-pub(super) struct Moves(BTreeMap<usize, RevisionId>);
+fn holder<'a, 'i>(n: Node<'a, 'i>, w: &str) -> Option<Node<'a, 'i>> {
+    n.ancestors().find(|n| n.has_tag_name((w, "p")))
+}
 
-fn move_name<'a>(node: Node<'a, '_>, w: &str) -> Result<&'a str> {
-    let (begin, finish) = if node.has_tag_name((w, "moveFrom")) {
-        ("moveFromRangeStart", "moveFromRangeEnd")
-    } else {
-        ("moveToRangeStart", "moveToRangeEnd")
-    };
-    let left = node
-        .prev_sibling_element()
-        .filter(|n| n.has_tag_name((w, begin)))
-        .ok_or(Error::Unsupported)?;
-    let right = node
-        .next_sibling_element()
-        .filter(|n| n.has_tag_name((w, finish)))
-        .ok_or(Error::Unsupported)?;
-    if number(left, w)? != number(right, w)? || metadata(left, w)?.1.is_none() {
-        return Err(Error::Unsupported);
-    }
-    left.attribute((w, "name"))
-        .filter(|s| !s.trim().is_empty())
-        .ok_or(Error::Unsupported)
+/// One side of a move while its elements are collected.
+#[derive(Default)]
+struct Side<'a, 'i> {
+    ranges: usize,
+    nodes: Vec<Node<'a, 'i>>,
+    inserted: Vec<Node<'a, 'i>>,
+    unread: bool,
 }
 
 impl Moves {
@@ -443,63 +426,85 @@ impl Moves {
             .ancestors()
             .find(|n| n.has_tag_name((w, "body")))
             .ok_or(Error::Unsupported)?;
-        let mut grouped = BTreeMap::<_, Vec<_>>::new();
-        for para in crate::word::paragraphs(body, w) {
-            let mut candidates = para
-                .children()
-                .filter(|n| n.has_tag_name((w, "moveFrom")) || n.has_tag_name((w, "moveTo")))
-                .peekable();
-            if candidates.peek().is_none() || readable(para, w).is_err() {
+        // The mark of a paragraph end stands at the start of the paragraph but counts at its end.
+        let place = |n: Node<'_, '_>| match n.parent_element() {
+            Some(parent) if parent.has_tag_name((w, "rPr")) => {
+                holder(n, w).map_or(n.range().start, |p| p.range().end)
+            }
+            _ => n.range().start,
+        };
+        let mut all: Vec<_> = body
+            .descendants()
+            .filter(|n| tracked(*n, w) && !n.tag_name().name().ends_with("Change"))
+            .collect();
+        all.sort_by_key(|n| place(*n));
+        let mut open: [Option<(i64, &str)>; 2] = [None; 2];
+        let mut found = BTreeMap::<&str, [Side<'_, '_>; 2]>::new();
+        for node in all {
+            let tag = node.tag_name().name();
+            let side = usize::from(tag.starts_with("moveTo") || tag == "ins");
+            if tag.ends_with("RangeStart") {
+                let name = node.attribute((w, "name"));
+                let name = name.filter(|s| !s.trim().is_empty());
+                open[side] = match (name, number(node, w)) {
+                    (Some(name), Ok(key)) => {
+                        let found = &mut found.entry(name).or_default()[side];
+                        found.ranges += 1;
+                        found.nodes.push(node);
+                        Some((key, name))
+                    }
+                    _ => None,
+                };
                 continue;
             }
-            for node in candidates {
-                if let Ok(name) = move_name(node, w) {
-                    grouped.entry(name).or_default().push(node);
+            let Some((key, name)) = open[side] else {
+                continue;
+            };
+            let part = &mut found.entry(name).or_default()[side];
+            if tag.ends_with("RangeEnd") {
+                if number(node, w).ok() == Some(key) {
+                    part.nodes.push(node);
+                    open[side] = None;
                 }
+                continue;
+            }
+            part.unread |= holder(node, w).is_none_or(|p| readable(p, w).is_err());
+            match tag {
+                "ins" => part.inserted.push(node),
+                "moveFrom" | "moveTo" => part.nodes.push(node),
+                _ => {}
             }
         }
         let mut result = Self::default();
-        let mut budget = MAX_EXPANDED_BYTES;
-        for (name, pair) in grouped {
-            let [first, second] = pair.as_slice() else {
-                continue;
+        for (name, [from, to]) in found {
+            let whole = |side: &Side<'_, '_>| {
+                // Start, text and end.
+                side.ranges == 1 && side.nodes.len() > 2 && !side.unread
             };
-            if first.tag_name() == second.tag_name()
-                || metadata(*first, w)? != metadata(*second, w)?
-            {
+            if !whole(&from) || !whole(&to) {
                 continue;
             }
-            let value = |node, budget: &mut usize| -> Result<Option<String>> {
-                match contents(node, w, budget) {
-                    Ok((text, _)) => Ok(Some(text)),
-                    Err(Error::Unsupported) => Ok(None),
-                    Err(e) => Err(e),
-                }
-            };
-            let Some(text) = value(*first, &mut budget)? else {
-                continue;
-            };
-            if value(*second, &mut budget)?.as_deref() != Some(text.as_str()) {
+            let who = metadata(to.nodes[0], w);
+            let mut all = from.nodes.iter().chain(&to.nodes);
+            let ends = |n: &&Node<'_, '_>| n.tag_name().name().ends_with("RangeEnd");
+            if !who.as_ref().is_ok_and(|who| {
+                who.1.is_some()
+                    && all.all(|n| ends(&n) || metadata(*n, w).is_ok_and(|own| own == *who))
+            }) {
                 continue;
             }
+            let (author, time) = who?;
             let id = book.move_revision(name)?;
-            for item in pair {
-                result.0.insert(item.range().start, id);
-                result.0.insert(
-                    item.prev_sibling_element()
-                        .ok_or(Error::Unsupported)?
-                        .range()
-                        .start,
-                    id,
-                );
-                result.0.insert(
-                    item.next_sibling_element()
-                        .ok_or(Error::Unsupported)?
-                        .range()
-                        .start,
-                    id,
-                );
-            }
+            let all = from.nodes.iter().chain(&to.nodes);
+            result.known.extend(all.map(|n| (n.range().start, id)));
+            let mark = ReviewMark {
+                id,
+                author: author.to_owned(),
+                time,
+                moved: true,
+            };
+            let inside = to.inserted.iter().map(|n| (n.range().start, mark.clone()));
+            result.inside.extend(inside);
         }
         Ok(result)
     }
@@ -667,9 +672,13 @@ pub(super) fn read(
                 *moves = Some(Moves::load(book, p)?);
             }
             let at = node.range().start;
-            let id = moves.as_ref().and_then(|m| m.0.get(&at));
+            let id = moves.as_ref().and_then(|m| m.known.get(&at));
             marks.moves.insert(at, *id.ok_or(Error::Unsupported)?);
         }
+    }
+    let inserted = p.descendants().any(|n| n.has_tag_name((w, "ins")));
+    if inserted && moves.is_none() {
+        *moves = Some(Moves::load(book, p)?);
     }
     let format_of = |pr: Option<Node<'_, '_>>| -> Result<Format> {
         Ok(pr
@@ -691,6 +700,9 @@ pub(super) fn read(
         let own = whole(format_of(pr)?, budget)?;
         let mut part = ReviewPart::new(item.text, own);
         part.inserted = marks.of(item.inserted)?;
+        let inside = item.inserted.map(|node| node.range().start);
+        let inside = inside.and_then(|at| moves.as_ref()?.inside.get(&at));
+        part.within = inside.cloned();
         part.removed = marks.of(item.removed)?;
         latest = match (pr, item.changed) {
             (Some(pr), Some(change)) => {
@@ -729,7 +741,7 @@ pub(super) fn read(
                 one(node, w, "rPr")?.ok_or(Error::Unsupported)?;
             }
             Role::End => {
-                let inserted = node.has_tag_name((w, "ins"));
+                let inserted = matches!(node.tag_name().name(), "ins" | "moveTo");
                 let empty = if inserted {
                     parts.iter().all(|part| part.inserted.is_some())
                 } else {
@@ -743,7 +755,10 @@ pub(super) fn read(
                 } else {
                     &mut end.removed
                 };
-                let author = marks.new_mark(node, RevisionId::new()?)?;
+                let author = match marks.moves.get(&node.range().start) {
+                    Some(&id) => marks.new_mark(node, id)?,
+                    None => marks.new_mark(node, RevisionId::new()?)?,
+                };
                 if side.replace(author).is_some() {
                     return Err(Error::Unsupported);
                 }

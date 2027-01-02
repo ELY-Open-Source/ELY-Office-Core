@@ -1,14 +1,39 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
+use std::ops::Range;
 
 use crate::model::{
-    BatchEdit, CellAddress, Format, Model, ModelError, Object, Snapshot, StyleId, Table, Version,
+    BatchEdit, CellAddress, Format, Model, ModelError, Object, ObjectId, Snapshot, StyleId, Table,
+    Transaction, Version,
 };
 use crate::query::{holds_blocks, inside};
+use crate::text::Fonts;
 use crate::{EditTarget, Session};
 
 /// Cells of one plain table that a command on the cell around it may reach.
 const TABLE_CELLS: u64 = 1 << 20;
+
+/// Formats a part of a text. On a slide an East Asian font is named for the East Asian letters as well.
+/// Without that they would keep the font of the theme, whatever was chosen.
+pub fn format_text(
+    tx: &mut Transaction<'_>,
+    fonts: &Fonts,
+    object: ObjectId,
+    bytes: Range<usize>,
+    format: &Format,
+) -> Result<(), ModelError> {
+    tx.set_text_format(object, bytes.clone(), format.clone())?;
+    match &format.font_family {
+        Some(family)
+            if fonts.east_asian_family(family)
+                && tx.model().slide_of(object)?.is_some()
+                && matches!(tx.model().object(object)?, Object::Drawing(_)) =>
+        {
+            tx.set_east_asian_font(object, bytes, family.clone())
+        }
+        _ => Ok(()),
+    }
+}
 
 /// `Uniform(None)` means that every selected item leaves this property unset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -94,15 +94,19 @@ pub(super) fn read(node: Node<'_, '_>, budget: &mut usize) -> Result<Option<Pivo
         column += u32::from(!outline || !compact);
     }
     let on = |key| flag(info, key).map(|value| value.unwrap_or(false));
+    let pages = child(node, "pageFields")?;
+    let pages = pages.map_or(0, |list| children(list, "pageField").count() as u32);
+    let size = (
+        amount(place, "rowPageCount")?,
+        amount(place, "colPageCount")?,
+    );
+    let across = flag(node, "pageOverThenDown")? == Some(true);
     Ok(Some(PivotLook {
         style: style.into(),
         first: (rows.start, columns.start),
         // Other programs leave no empty row below the page fields.
-        page_rows: if excel(node) {
-            amount(place, "rowPageCount")?
-        } else {
-            0
-        },
+        page_rows: if excel(node) { size.0 } else { 0 },
+        page_columns: PivotLook::page_heights(if excel(node) { pages } else { 0 }, size, across),
         heading_row: amount(place, "firstHeaderRow")?,
         header_rows,
         label_columns,

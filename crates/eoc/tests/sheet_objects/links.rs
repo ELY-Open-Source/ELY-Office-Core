@@ -296,6 +296,42 @@ fn a_renamed_report_stays_connected_and_keeps_its_source_while_others_are() -> R
     Ok(())
 }
 
+/// The answers of Excel 16.0.20625 to bench/office/excel_alone_captions.ps1.
+#[test]
+fn the_first_connected_report_that_renames_an_item_decides() -> Result {
+    let text = |text: &str| PivotItem::try_from(CalculatedValue::Text(text.into())).unwrap();
+    let named = |pairs: &[(&str, &str)]| -> Vec<_> {
+        let pairs = pairs.iter();
+        pairs
+            .map(|(item, name)| (text(item), (*name).to_owned()))
+            .collect()
+    };
+    let book = book(|layout| {
+        let mut region = PivotField::new(0);
+        region.captions = named(&[("North", "Alpha"), ("South", "Beta")]);
+        layout.rows.insert(0, region);
+    })?;
+    let doc = book.session.document(book.start.version().document)?;
+    let ([id, _], anchors) = (book.sheets, book.anchors);
+    let all_time = timelines::choose(doc, &book.start, id, 1, None)?;
+    let all = pick(doc, &all_time, id, 0, Pick::Clear)?;
+    let mut first = table(all.model(), id)?.pivots()[0].layout.clone();
+    first.filters[0].captions = named(&[("North", "Zone")]);
+    let all = pivot::update(doc, &all, first).unwrap();
+    assert_eq!(
+        states(&all, "Region"),
+        "East[sd] South[sd] West[sd] Zone[sd]"
+    );
+    let both = connect(doc, &all, (id, 0), &anchors)?;
+    assert_eq!(
+        states(&both, "Region"),
+        "Beta[sd] East[sd] West[sd] Zone[sd]"
+    );
+    let (_, saved) = open(&book.session.encode(&both, SaveTarget::NewFile)?)?;
+    assert_eq!(states(&saved, "Region"), states(&both, "Region"));
+    Ok(())
+}
+
 #[test]
 fn a_hidden_group_of_one_report_is_no_choice_for_the_others() -> Result {
     let text = |text: &str| PivotItem::try_from(CalculatedValue::Text(text.into())).unwrap();

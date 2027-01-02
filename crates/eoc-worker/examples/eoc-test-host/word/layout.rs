@@ -89,12 +89,26 @@ fn pdf_positions(bytes: &[u8], pages: &[OutputPage]) -> bool {
     let mut glyphs = source.lines().filter(|s| s.ends_with(" Tj"));
     for page in pages {
         for line in &page.lines {
-            for cluster in &line.line.clusters {
+            let down = crate::places::baseline(
+                line.baseline,
+                line.line.ascent,
+                line.line.thickness,
+                page.height,
+            );
+            let clusters = line.line.clusters.iter();
+            let starts = crate::places::starts(
+                page.width,
+                clusters.map(|c| {
+                    let look = (c.font, c.x_size_emu, c.size_emu);
+                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+                }),
+            );
+            for start in starts {
                 let Some(command) = glyphs.next() else {
                     return false;
                 };
                 let mut fields = command.split_ascii_whitespace().skip(4);
-                for expected in [line.x + cluster.start, page.height - line.baseline] {
+                for expected in [start, page.height - down] {
                     let Some(value) = fields.next().and_then(|v| v.parse::<f64>().ok()) else {
                         return false;
                     };

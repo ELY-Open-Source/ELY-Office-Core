@@ -107,7 +107,7 @@ fn serialize(model: &Model, rule: &SheetRule) -> Result<String> {
                 )
             }
         };
-        let color = write_rgb(stop.rgb);
+        let color = write_rgb(stop.color.rgb(model));
         append(
             &mut xml,
             &format!(

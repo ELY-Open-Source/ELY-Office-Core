@@ -7,7 +7,7 @@ use eoc_model::{
     ResolvedBox, ResolvedParagraph, SLIDE_TEXT_SIZE,
 };
 use eoc_text::{Baseline, Feature, FontId, Justification, LayoutError};
-use ttf_parser::Face;
+use ttf_parser::{Face, GlyphId};
 
 use super::{
     DevicePoint, EMU_PER_PT, Fonts, LineBox, LinePaint, LineRules, Pixmap, RenderError, Result,
@@ -85,14 +85,59 @@ fn largest(runs: &[(Range<usize>, i64)], bytes: &Range<usize>, base: i64) -> i64
     }
 }
 
-/// The Windows ascent and descent of a face as shares of their sum.
-fn windows_shares(fonts: &Fonts, font: FontId) -> Result<[f64; 2]> {
-    let face = Face::parse(fonts.bytes(font)?, font.index).map_err(|_| LayoutError::InvalidFont)?;
+/// Places the letters of a line that runs downwards, as PowerPoint 16.0.20625 does for 12 fonts. Each
+/// letter has a cell of the Windows ascent and descent of its own face and size, and all cells share
+/// their middle. Seen from the left that is half of the natural line; a wider line has its room to the
+/// right, and a tighter one loses a quarter on the left. An upright letter touches the left edge of its
+/// cell.
+fn settle_downwards(fonts: &Fonts, line: &mut LineBox, natural: i64, thickness: i64) -> Result<()> {
+    let middle = natural as f64 / 2. + (thickness - natural).min(0) as f64 / 4.;
+    let baseline = |[above, below]: [f64; 2]| {
+        (thickness as f64 - middle + (above - below) / 2.).round() as i64
+    };
+    let mut base = None;
+    for cluster in &mut line.clusters {
+        let Some(first) = cluster.glyphs.first().map(|glyph| GlyphId(glyph.id)) else {
+            continue;
+        };
+        let face = Face::parse(fonts.bytes(cluster.font)?, cluster.font.index)
+            .map_err(|_| LayoutError::InvalidFont)?;
+        let units = f64::from(face.units_per_em());
+        let cell = windows_cell(&face).map(|v| v / units * cluster.size_emu as f64);
+        if cluster.sideways {
+            let own = baseline(cell);
+            let shift = *base.get_or_insert(own) - own;
+            for glyph in &mut cluster.glyphs {
+                glyph.y_offset += shift;
+            }
+        } else {
+            let advance = f64::from(face.glyph_hor_advance(first).unwrap_or(0)) / units
+                * cluster.x_size_emu as f64;
+            let left = middle - (cell[0] + cell[1]) / 2.;
+            let shift = left - (thickness as f64 - advance) / 2.;
+            for glyph in &mut cluster.glyphs {
+                glyph.x_offset += shift.round() as i64;
+            }
+        }
+    }
+    line.ascent = base.unwrap_or_else(|| baseline([0.; 2]));
+    line.thickness = thickness;
+    Ok(())
+}
+
+/// The Windows ascent and descent of a face in units of its em.
+fn windows_cell(face: &Face<'_>) -> [f64; 2] {
     let (above, below) = match face.tables().os2 {
         Some(os2) => (os2.windows_ascender(), os2.windows_descender()),
         None => (face.ascender(), face.descender()),
     };
-    let (above, below) = (f64::from(above).max(0.), -f64::from(below).min(0.));
+    [f64::from(above).max(0.), -f64::from(below).min(0.)]
+}
+
+/// The Windows ascent and descent of a face as shares of their sum.
+fn windows_shares(fonts: &Fonts, font: FontId) -> Result<[f64; 2]> {
+    let face = Face::parse(fonts.bytes(font)?, font.index).map_err(|_| LayoutError::InvalidFont)?;
+    let [above, below] = windows_cell(&face);
     let sum = above + below;
     Ok(if sum > 0. {
         [above / sum, below / sum]
@@ -183,6 +228,14 @@ fn east_asian(language: &str) -> bool {
         .any(|tag| primary.eq_ignore_ascii_case(tag))
 }
 
+/// In PowerPoint the font of a run replaces the inherited one. That one is no second choice for
+/// letters that the font of the run lacks.
+fn alone(fonts: &Fonts, style: &mut TextStyle) {
+    if fonts.follows_office() {
+        style.families.truncate(1);
+    }
+}
+
 fn marker(
     fonts: &mut Fonts,
     style: &TextStyle,
@@ -196,6 +249,7 @@ fn marker(
     };
     let level = &list.levels[usize::from(list.level)];
     let mut marker = text_style(style, &level.format);
+    alone(fonts, &mut marker);
     scale_style(&mut marker, scale);
     let mut settings = super::Paragraph::new(i64::from(i32::MAX), marker.size_emu);
     orient(&mut settings, writing);
@@ -239,12 +293,16 @@ fn measure(
         ..TextStyle::default()
     };
     let mut style = text_style(&plain, &kerned(&paragraph.format, None));
+    alone(fonts, &mut style);
     let mut number = marker(fonts, &style, paragraph, label, scale, content.writing)?;
     let mut formats = paragraph.formats.clone();
     for run in &mut formats {
         run.format = kerned(&run.format, paragraph.format.kern);
     }
     let mut ranges = styled_ranges(&style, formats);
+    for span in &mut ranges {
+        alone(fonts, &mut span.style);
+    }
     scale_style(&mut style, scale);
     for span in &mut ranges {
         scale_style(&mut span.style, scale);
@@ -427,6 +485,7 @@ fn measure(
             bytes: line.bytes.clone(),
             x,
             width: extent as u64,
+            hanging: line.hanging.max(0) as u64,
             height: height
                 .try_into()
                 .map_err(|_| RenderError::InvalidGeometry)?,
@@ -478,6 +537,14 @@ pub fn layout_slide_text(
         let thickness = i64::try_from(thickness).map_err(|_| RenderError::ResourceLimit)?;
         let line = &mut row.payload.line;
         let metrics = line.metrics;
+        if vertical && !settings.upright {
+            let natural = metrics.ascent + metrics.descent;
+            settle_downwards(fonts, line, natural, thickness)?;
+            if let Some(label) = &mut row.payload.label {
+                settle_downwards(fonts, label, natural, thickness)?;
+            }
+            continue;
+        }
         let baseline = if vertical {
             metrics.ascent + (thickness - metrics.ascent - metrics.descent) / 2
         } else {

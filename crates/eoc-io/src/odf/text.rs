@@ -307,6 +307,15 @@ impl<'a, 'i> Fonts<'a, 'i> {
         self.faces.get(name).copied()
     }
 
+    /// The font that these properties name for each script.
+    pub(super) fn named(&self, props: Node<'a, '_>) -> [Option<&'a str>; 3] {
+        FAMILIES.map(|(key, raw)| {
+            let face = props.attribute((STYLE, key));
+            face.and_then(|face| self.face(face))
+                .or_else(|| props.attribute(raw).and_then(family))
+        })
+    }
+
     pub(super) fn uniform(&self, props: Node<'a, '_>) -> Option<&'a str> {
         let mut result = None;
         for (i, (key, raw)) in FAMILIES.into_iter().enumerate() {

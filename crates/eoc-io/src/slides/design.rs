@@ -20,11 +20,13 @@ use crate::word::theme::{SLOTS, Scheme, drawing_name};
 use crate::xml::{self, Edits, escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
+pub(super) mod cast;
 mod catalog;
 pub(crate) mod colors;
 mod create;
 mod decode;
 mod encode;
+pub(super) use encode::{cell_body, cell_text, changed_cell, fill_markup};
 mod frames;
 pub(super) use frames::layout_bounds;
 mod keep;
@@ -37,18 +39,23 @@ mod style;
 #[cfg(test)]
 mod tests;
 
+/// `Node::attribute` also finds an attribute of another namespace with this name.
+fn plain<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    xml::unqualified(node, name).map(|found| found.value())
+}
+
 fn numeric<T: std::str::FromStr>(node: Node<'_, '_>, name: &str) -> Result<Option<T>> {
-    node.attribute(name)
+    plain(node, name)
         .map(|s| s.trim().parse().map_err(|_| Error::InvalidXml))
         .transpose()
 }
 
 fn value<'a>(node: Node<'a, '_>) -> Result<&'a str> {
-    node.attribute("val").ok_or(Error::InvalidXml)
+    plain(node, "val").ok_or(Error::InvalidXml)
 }
 
 pub(super) fn boolean(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
-    node.attribute(name)
+    plain(node, name)
         .map(|s| match s.trim() {
             "1" | "true" => Ok(true),
             "0" | "false" => Ok(false),
@@ -197,6 +204,7 @@ pub(super) fn read(
     // Every block of slides needs the same design, also when a slide uses a layout that no master lists.
     let mut catalog = catalog::Catalog::load(book, &all)?;
     model.set_slide_design(std::mem::take(&mut catalog.design))?;
+    let tables = style::TableStyles::load(book)?;
     for path in &catalog.incomplete {
         let doc = parse(book.xml(path)?)?;
         report(model, path, doc.root_element(), None)?;
@@ -281,13 +289,9 @@ pub(super) fn read(
             model.record_box_design(id, design)?;
             undrawn(model, path, body, book.class.drawing(), id)?;
         }
-        style::apply(
-            model,
-            &decoder,
-            path,
-            tree(&doc, p, "sld")?,
-            &members[index],
-        )?;
+        let slide = tree(&doc, p, "sld")?;
+        style::apply(model, &decoder, path, slide, &members[index])?;
+        style::apply_tables(model, &mut decoder, &tables, path, slide, &members[index])?;
         for id in objects {
             model.record_fitted_text(id)?;
         }

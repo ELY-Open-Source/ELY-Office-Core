@@ -73,7 +73,13 @@ impl Model {
         };
         // Inside the entries of a contents list a new paragraph is one of them.
         let listed = match self.body_paragraph(index) {
-            Some(next) => self.paragraph_properties(next)?.continues_contents,
+            Some(next) => {
+                let previous = index
+                    .checked_sub(1)
+                    .and_then(|at| self.order.get(at))
+                    .copied();
+                self.inside_contents(previous, next)?
+            }
             None => false,
         };
         let all = 0..text.len();

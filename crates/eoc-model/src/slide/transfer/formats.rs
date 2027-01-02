@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::{Copy, Look, Result, SlideLossKind, Target};
+use crate::slide::design::keep_shown;
 use crate::{
     BoxDesign, BoxFit, BoxFont, BoxParagraph, BoxProperties, Drawing, Entry, Fill, Format, Model,
     ModelError, Object, ObjectId, ResolvedBox, Shape, SlideId, SlidePaint, SlideRect, TextFormat,
@@ -165,6 +166,11 @@ fn explicit(
             result.paragraphs.insert(key, stored);
         }
         let (_, base) = current.as_ref().ok_or(ModelError::InvalidLocation)?;
+        let shown = paragraph.formats.iter().map(|run| TextFormat {
+            bytes: paragraph.bytes.start + run.bytes.start..paragraph.bytes.start + run.bytes.end,
+            format: run.format.clone(),
+        });
+        keep_shown(&mut result, value.text(), &shown.collect::<Vec<_>>());
         for run in &paragraph.formats {
             if run.format != *base {
                 let start = paragraph.bytes.start;

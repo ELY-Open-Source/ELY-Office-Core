@@ -140,6 +140,8 @@ pub enum Parameter {
     SourceLanguage,
     TargetLanguage,
     Url,
+    Xml,
+    XPath,
     Base,
     Exponent,
     Multiple,

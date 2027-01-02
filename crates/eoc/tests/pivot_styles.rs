@@ -86,6 +86,65 @@ fn every_cell_of_thirty_pivot_tables_looks_as_in_excel() -> Result<()> {
     Ok(())
 }
 
+/// Three filters in two columns. Excel gives each column a block that is as tall as its filters.
+#[test]
+fn filters_beside_each_other_look_as_in_excel() -> Result<()> {
+    let none = "- - - -";
+    let below = "- - 1:2:8ED973 -";
+    let above = "- 1:2:8ED973 - -";
+    let green = Some("DAF2D0");
+    let expected = [
+        [
+            (green, none),
+            (green, none),
+            (None, none),
+            (green, below),
+            (green, below),
+        ],
+        [
+            (green, below),
+            (green, below),
+            (None, none),
+            (None, above),
+            (None, above),
+        ],
+        [
+            (None, above),
+            (None, above),
+            (None, none),
+            (None, none),
+            (None, none),
+        ],
+    ];
+    for name in ["pages_down_2", "pages_over_2"] {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/pivots/");
+        let state = open(&std::fs::read(format!("{folder}{name}.xlsx")).unwrap())?;
+        let (_, table) = sheet(&state, "Report");
+        let mut look = table.pivot_looks()[0].clone();
+        assert_eq!(look.page_columns, [2, 1], "{name}");
+        look.style = "PivotStyleLight21".into();
+        let mut table = table.clone();
+        table.set_pivot_looks(vec![look]).unwrap();
+        let looks = state.model().table_looks(&table);
+        for (row, cells) in (4..).zip(expected) {
+            for (column, (fill, lines)) in (0_u32..).zip(cells) {
+                let here = Some((row, column));
+                let left = column.checked_sub(1).map(|column| (row, column));
+                let shown = [
+                    looks.line(left, here, false),
+                    looks.line(Some((row - 1, column)), here, true),
+                    looks.line(here, Some((row + 1, column)), true),
+                    looks.line(here, Some((row, column + 1)), false),
+                ];
+                assert_eq!(shown.map(drawn).join(" "), lines, "{name} {row} {column}");
+                let shown = looks.fill(row, column).map(hex);
+                assert_eq!(shown.as_deref(), fill, "{name} {row} {column}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn fourteen_shapes_look_as_in_excel_in_nine_styles() -> Result<()> {
     let state = open(SHAPES)?;

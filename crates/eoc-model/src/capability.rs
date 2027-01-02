@@ -15,7 +15,8 @@ pub enum Capability {
 }
 
 impl Diagnostic {
-    fn error(&self) -> ModelError {
+    /// The error of a change that this refuses. It names the object and the reason.
+    pub fn error(&self) -> ModelError {
         ModelError::Restricted {
             object: self.location.object(),
             level: self.level,
@@ -408,10 +409,7 @@ impl Model {
 
     /// A field that runs over several paragraphs loses both of its ends or none.
     fn check_field_ends(&self, after: &Model, changes: &ChangeSet) -> Result<(), ModelError> {
-        let open = |model: &Model, id| {
-            let properties = model.paragraph_properties(id);
-            properties.map_or(0, |p| crate::reference::open_fields(&p.references))
-        };
+        let open = |model: &Model, id| model.open_fields(id).unwrap_or(0);
         let mut balance = 0;
         let mut first = None;
         let ids = [&changes.removed, &changes.updated, &changes.inserted];
@@ -439,6 +437,18 @@ impl Model {
         before.open_sheets();
         next.open_sheets();
         before.check_changes(&next, changes)
+    }
+
+    /// A contents list keeps its first entry as long as another one is left, as in Word.
+    fn check_contents_heads(&self, after: &Model, changes: &ChangeSet) -> Result<(), ModelError> {
+        let heads = changes.removed.iter().copied();
+        for id in heads.filter(|&id| self.heads_contents(id).unwrap_or(false)) {
+            let listed = self.contents_paragraphs(id).unwrap_or_default();
+            if listed.iter().any(|entry| after.objects.contains_key(entry)) {
+                return Err(crate::reference::kept(id));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn check_changes(
@@ -470,6 +480,7 @@ impl Model {
         if let Some(d) = before.into_iter().chain(next).max_by_key(|d| d.level) {
             return Err(d.error());
         }
+        self.check_contents_heads(after, changes)?;
         // Where the format cannot store them, a thread may move but not be replaced, edited or removed.
         for key in &changes.comments {
             if let Some(old) = self.comments.by_id.get(key)

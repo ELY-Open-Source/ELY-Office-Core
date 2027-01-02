@@ -113,6 +113,12 @@ fn hold(section: &mut Section, version: OdfVersion) -> Vec<&'static str> {
     if std::mem::take(&mut section.notes) != NoteSettings::default() {
         lost.push("note-settings");
     }
+    if section.borders.take().is_some() {
+        lost.push("page-borders");
+    }
+    if section.line_numbers.take().is_some() {
+        lost.push("line-numbers");
+    }
     let sided = matches!(
         section.start,
         SectionBreak::OddPage | SectionBreak::EvenPage

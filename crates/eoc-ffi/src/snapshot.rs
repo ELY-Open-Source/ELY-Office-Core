@@ -43,8 +43,8 @@ fn lend(text: &str) -> eoc_text {
     }
 }
 
-fn state(snapshot: &Snapshot, cell: CellAddress) -> u32 {
-    match snapshot.calculation_state(cell) {
+pub(crate) fn state(state: CalculationState) -> u32 {
+    match state {
         CalculationState::Calculated => EOC_CELL_CALCULATED,
         CalculationState::FileCache => EOC_CELL_FILE_CACHE,
         CalculationState::Stale => EOC_CELL_STALE,
@@ -55,7 +55,7 @@ fn state(snapshot: &Snapshot, cell: CellAddress) -> u32 {
 }
 
 /// Kind, number and text of a value whose text lives in the snapshot.
-fn result(value: &CalculatedValue) -> (u32, f64, &str) {
+pub(crate) fn result(value: &CalculatedValue) -> (u32, f64, &str) {
     match value {
         CalculatedValue::Blank => (EOC_VALUE_BLANK, 0.0, ""),
         CalculatedValue::Number(number) => (EOC_VALUE_NUMBER, *number, ""),
@@ -76,7 +76,7 @@ fn read_cell(holder: &SnapshotCell, cell: CellAddress) -> Result<eoc_cell_result
     let (state, (value_kind, number, text)) =
         if calculated.is_some() || table.formula_kind(cell.row, cell.column).is_some() {
             (
-                state(snapshot, cell),
+                state(snapshot.calculation_state(cell)),
                 calculated.map_or((EOC_VALUE_BLANK, 0.0, ""), result),
             )
         } else {

@@ -52,6 +52,9 @@ pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
         (false, true) => Caps::Small,
         (false, false) => Caps::Plain,
     };
+    if let Some(rtl) = format.rtl {
+        style.rtl = Some(rtl);
+    }
     if let Some(bold) = format.bold {
         style.style.weight = if bold { 700 } else { 400 };
         style.axes.retain(|axis| axis.tag != *b"wght");
@@ -418,15 +421,15 @@ fn draw_line(
             .and_then(|range| range.format.color_rgb)
             .map_or(brush.base, |[r, g, b]| [r, g, b, 255]);
         let paint = color(rgba);
-        let colors = fonts.draws_colors();
+        let colors = fonts.emoji_colors();
         let mut x = cluster.start as f64;
         let mut y = 0.;
         for glyph in &cluster.glyphs {
             let mut path = Outline::default();
             let id = GlyphId(glyph.id);
             let em = (cluster.size_emu as f64 * sy.abs()) as f32;
-            if colors && let Some(picture) = color_glyph(&face, id, em, [rgba[0], rgba[1], rgba[2]])
-            {
+            let ink = [rgba[0], rgba[1], rgba[2]];
+            if let Some(picture) = color_glyph(&face, id, em, ink, colors) {
                 let dx = (x + glyph.x_offset as f64) * sx;
                 let dy = -(y + glyph.y_offset as f64) * sy;
                 let [left, top] = brush.window.map_or([0.; 2], |at| at.map(|v| v as f64));

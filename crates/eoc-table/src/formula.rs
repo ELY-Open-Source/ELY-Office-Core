@@ -8,9 +8,11 @@ mod operators;
 mod parser;
 mod quotes;
 mod reference;
+mod signs;
 mod storage;
 mod stored;
 mod structured;
+pub use signs::unsigned;
 pub use storage::{from_excel_formula, to_excel_formula};
 
 use std::ops::Range;

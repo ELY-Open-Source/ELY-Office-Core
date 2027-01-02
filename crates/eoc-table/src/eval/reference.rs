@@ -205,7 +205,7 @@ impl Engine<'_> {
                         Load::Done(Operand::error("#NAME?"))
                     });
                 };
-                let Some(area) = s.area(table, sheet, Some(self.at), reference.taken) else {
+                let Some(area) = s.area(table, sheet, Some(self.at)) else {
                     if s.items == [formula::Item::ThisRow] && !table.data_rows().contains(&at.row) {
                         return Ok(Load::Done(Operand::error("#VALUE!")));
                     }

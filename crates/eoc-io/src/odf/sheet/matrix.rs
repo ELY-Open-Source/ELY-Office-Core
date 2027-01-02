@@ -172,6 +172,28 @@ fn end(first: u32, length: u32, limit: u32) -> Result<u32> {
         .ok_or(Error::Limit)
 }
 
+/// The cells whose formula keeps its form: those of matrices, also where the model does not hold them as such, and links
+/// to other programs.
+pub(crate) fn anchors(sheet: Node<'_, '_>) -> Result<BTreeSet<(u32, u32)>> {
+    let mut found = BTreeSet::new();
+    let mut next = 0;
+    for row in axis(sheet, "table-row", ROW_GROUPS) {
+        let rows = extent(row, ROW_REPEAT, &mut next, ROWS)?;
+        let mut column = 0;
+        for cell in cells(row) {
+            let columns = extent(cell, COLUMN_REPEAT, &mut column, COLUMNS)?;
+            let formula = cell.attribute((TABLE, "formula"));
+            if formula.is_some_and(|text| present(cell) || text.contains("DDE(")) {
+                found.extend(
+                    rows.clone()
+                        .flat_map(|row| columns.clone().map(move |column| (row, column))),
+                );
+            }
+        }
+    }
+    Ok(found)
+}
+
 // Sweep row runs and retain only stored member results. Implicit empty cells stay sparse.
 pub(super) fn read(
     sheet: Node<'_, '_>,

@@ -11,7 +11,7 @@ use eoc::table::{
     edit::{Axis, Resize, resize},
     workbook,
 };
-use support::{open, save};
+use support::{open, parts, save, text};
 
 fn file(name: &str) -> Vec<u8> {
     let folder: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/tracks");
@@ -41,6 +41,18 @@ fn cells(model: &Model, table: &Table) -> BTreeMap<(u32, u32), String> {
     }
     assert!(!model.order().is_empty());
     found
+}
+
+/// The rows that the file calls higher for a line above or below. Excel believes that.
+fn lines(bytes: &[u8]) -> Vec<(u32, [bool; 2])> {
+    let files = parts(bytes);
+    let doc = roxmltree::Document::parse(text(&files, "xl/worksheets/sheet1.xml")).unwrap();
+    let rows = doc.descendants().filter(|n| n.tag_name().name() == "row");
+    let all = rows.map(|row| {
+        let sides = ["thickTop", "thickBot"].map(|key| row.attribute(key) == Some("1"));
+        (row.attribute("r").unwrap().parse().unwrap(), sides)
+    });
+    all.filter(|(_, sides)| sides.contains(&true)).collect()
 }
 
 type Spans = Vec<(Range<u32>, Option<u64>, bool)>;
@@ -131,6 +143,10 @@ fn rows_and_columns_come_and_go_as_in_excel() {
             resize(tx, id, axis, at, count, how)
         });
         let excel = open(&file(name));
+        let (ours, theirs) = (lines(&bytes), lines(&file(name)));
+        if ours != theirs {
+            wrong.push(format!("{name} lines: {ours:?} / {theirs:?}"));
+        }
         let wanted = workbook::table(excel.model(), excel.model().order()[0]).unwrap();
         let saved = open(&bytes);
         for (place, state) in [("model", &edited), ("file", &saved)] {

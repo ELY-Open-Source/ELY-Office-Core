@@ -153,8 +153,8 @@ fn an_office_chart_is_exported_edited_and_does_not_lock_the_slide() -> Result<()
 #[test]
 fn an_opaque_object_blocks_only_what_depends_on_it() -> Result<()> {
     let bytes = deck()?;
-    let opaque = part(&bytes, CHART)?.replace("c:barChart>", "c:bar3DChart>");
-    assert_eq!(opaque.matches("bar3DChart").count(), 2);
+    let opaque = part(&bytes, CHART)?.replace("c:barChart>", "c:surface3DChart>");
+    assert_eq!(opaque.matches("surface3DChart").count(), 2);
     let bytes = with_parts(&bytes, &[(CHART, opaque.as_bytes())])?;
     let mut session = Session::default();
     let id = session.open_bytes(&bytes)?;
@@ -400,8 +400,17 @@ fn charts_keep_in_odp_what_the_standard_holds_and_the_rest_is_named() -> Result<
 
 #[test]
 fn typed_names_and_the_shown_pie_reach_odp_and_the_rest_is_a_named_loss() -> Result<()> {
-    use eoc::ConversionSubject::{HiddenSeries, SeriesNames};
-    for (kind, kept, hidden) in [(ChartKind::Column, 2, 0), (ChartKind::Pie, 1, 1)] {
+    use eoc::ConversionSubject::{ChartDetail, HiddenSeries, SeriesNames};
+    let disc = eoc::model::View3d {
+        elevation: 30,
+        rotation: 60,
+        ..Default::default()
+    };
+    for (kind, view, kept, hidden) in [
+        (ChartKind::Column, None, 2, 0),
+        (ChartKind::Pie, None, 1, 1),
+        (ChartKind::Pie, Some(disc), 1, 1),
+    ] {
         let mut session = Session::default();
         let id = session.open_bytes(&deck()?)?;
         let document = session.document(id)?;
@@ -414,6 +423,7 @@ fn typed_names_and_the_shown_pie_reach_odp_and_the_rest_is_a_named_loss() -> Res
             value.primary = Default::default();
         }
         value.look = Default::default();
+        value.look.view = view;
         value.series[0].kind = kind;
         value.series[0].look = Default::default();
         let mut second = value.series[0].clone();
@@ -426,6 +436,11 @@ fn typed_names_and_the_shown_pie_reach_odp_and_the_rest_is_a_named_loss() -> Res
         let lost = |subject| subjects.clone().filter(|&found| *found == subject).count();
         assert_eq!(lost(HiddenSeries(id)), hidden, "{kind:?}");
         assert_eq!(lost(SeriesNames(id)), 0);
+        let angles = ChartDetail {
+            chart: id,
+            detail: eoc::ChartDetail::View,
+        };
+        assert_eq!(lost(angles), usize::from(view.is_some()));
         assert!(plan.encode().is_err());
         let bytes = plan.encode_confirmed()?;
         let mut reader = Session::default();
@@ -440,5 +455,38 @@ fn typed_names_and_the_shown_pie_reach_odp_and_the_rest_is_a_named_loss() -> Res
             assert_eq!(actual.categories, expected.categories);
         }
     }
+    Ok(())
+}
+
+/// ODF has to name the places of points, which Excel counts when a chart names none.
+#[test]
+fn scattered_points_without_places_keep_their_numbers_in_odp() -> Result<()> {
+    let mut session = Session::default();
+    let file = session.open_bytes(&deck()?)?;
+    let document = session.document(file)?;
+    let start = document.snapshot()?;
+    let id = *start.model().order().last().unwrap();
+    let Object::Chart(mut value) = start.model().object(id)?.clone() else {
+        panic!()
+    };
+    value.look = Default::default();
+    value.primary = Default::default();
+    value.series[0].kind = ChartKind::Scatter;
+    value.series[0].categories = None;
+    value.series[0].look = Default::default();
+    let state = document.edit(start.version(), |tx| tx.replace(id, Object::Chart(value)))?;
+    let wanted = state.chart_data(id)?.series.remove(0);
+    let plan = session.plan_conversion(&state, FileFormat::Odp(OdfVersion::V1_4))?;
+    let bytes = plan.encode_confirmed()?;
+    let mut reader = Session::default();
+    let file = reader.open_bytes(&bytes)?;
+    let shown = reader.document(file)?.snapshot()?;
+    let id = *shown.model().order().last().unwrap();
+    let data = shown.chart_data(id)?.series.remove(0);
+    assert_eq!((data.name, data.values), (wanted.name, wanted.values));
+    assert_eq!(
+        data.category_numbers,
+        Some(vec![Some(1.), Some(2.), Some(3.)])
+    );
     Ok(())
 }

@@ -242,22 +242,6 @@ fn every_wrap_matches_the_reference_l1_levels_at_unit_starts() {
     }
 }
 
-/// The signs whose fonts were read from the PDFs of Word, Excel and PowerPoint 16.0.20625.
-#[test]
-fn signs_with_fonts_of_their_own_are_told_apart() {
-    for text in ["😀", "👨‍👩‍👧", "☺️", "❤️", "🇨🇳", "👍🏽", "1️⃣", "⌚", "✔️"]
-    {
-        assert_eq!(sign(text), Some(*b"Zsye"), "{text}");
-    }
-    for text in ["☺", "❤", "✈", "✔"] {
-        assert_eq!(sign(text), Some(*b"Zsym"), "{text}");
-    }
-    assert_eq!(sign("𝒜"), Some(*b"Zmth"));
-    for text in ["", "1", "#", "a", "→", "∑", "■", "☆", "①", "汉", "\u{e123}"] {
-        assert_eq!(sign(text), None, "{text}");
-    }
-}
-
 /// Word 16.0.20625, in paragraphs from right to left. Uppercase letters stand for Hebrew ones.
 #[test]
 fn runs_of_a_stated_direction_are_ordered_as_in_word() {
@@ -307,6 +291,19 @@ fn runs_of_a_stated_direction_are_ordered_as_in_word() {
         ("- AB", "-BA", "BA-"),
         ("1. AB", "1.BA", "BA.1"),
         ("abc def.", "abcdef.", ".abcdef"),
+        ("5%", "5%", "%5"),
+        ("$5", "$5", "5$"),
+        ("+5", "+5", "5+"),
+        ("5-7", "5-7", "7-5"),
+        ("1.5%", "1.5%", "%1.5"),
+        ("1,234", "1,234", "1,234"),
+        ("50% AB", "50%BA", "BA%50"),
+        ("5-7 AB", "5-7BA", "BA7-5"),
+        ("AB 5-7", "5-7BA", "5-7BA"),
+        ("a 5%", "a5%", "a5%"),
+        ("5% a", "5%a", "a%5"),
+        ("5% 6%", "5%6%", "%6%5"),
+        ("(5%)", "(5%)", ")%5("),
     ] {
         assert_eq!(shown(true, &[(text, false)]), plain, "{text}");
         assert_eq!(shown(false, &[(text, false)]), plain, "{text}");
@@ -346,4 +343,104 @@ fn runs_of_a_stated_direction_are_ordered_as_in_word() {
         assert_eq!(shown(false, &runs), left, "{runs:?}");
         assert_eq!(shown(true, &runs), right, "{runs:?}");
     }
+    // Numbers behind a run of the other direction begin anew.
+    for (runs, right) in [
+        ([("AB ", true), ("abc ", false), ("5%", true)], "%5abcBA"),
+        ([("AB ", true), ("abc ", false), ("5-7", true)], "7-5abcBA"),
+        ([("AB ", false), ("5%", true), ("", true)], "%5BA"),
+    ] {
+        assert_eq!(shown(true, &runs), right, "{runs:?}");
+    }
+}
+
+/// The signs whose fonts were read from the PDFs of Word, Excel and PowerPoint 16.0.20625.
+#[test]
+fn signs_with_fonts_of_their_own_are_told_apart() {
+    for text in ["😀", "👨‍👩‍👧", "☺️", "❤️", "🇨🇳", "👍🏽", "1️⃣", "⌚", "✔️"]
+    {
+        assert_eq!(sign(text), Some(*b"Zsye"), "{text}");
+    }
+    for text in ["☺", "❤", "✈", "✔"] {
+        assert_eq!(sign(text), Some(*b"Zsym"), "{text}");
+    }
+    assert_eq!(sign("𝒜"), Some(*b"Zmth"));
+    for text in ["", "1", "#", "a", "→", "∑", "■", "☆", "①", "汉", "\u{e123}"] {
+        assert_eq!(sign(text), None, "{text}");
+    }
+}
+
+/// Times New Roman and Arial draw A closer to a space. Word does so wherever it shapes both together.
+#[test]
+fn spaces_go_with_the_latin_text_behind_them_as_in_word() {
+    const ANSWERS: &str = include_str!("../../../../tests/word/runs/kerning.tsv");
+    let mut seen = [0; 2];
+    for line in ANSWERS.lines().skip(2) {
+        let cells: Vec<_> = line.split('\t').collect();
+        let &[font, marked, moved] = cells.as_slice() else {
+            panic!("{line}");
+        };
+        if !matches!(font, "Times New Roman" | "Arial") {
+            continue;
+        }
+        let mut text = String::new();
+        let mut starts = vec![0];
+        for part in marked.split('|') {
+            let (switch, letters) = part
+                .strip_prefix('<')
+                .and_then(|part| part.split_once('>'))
+                .unwrap_or(("", part));
+            if matches!(switch, "b" | "big" | "other") {
+                starts.push(text.len());
+            }
+            text.push_str(letters);
+        }
+        let mut analysis = Analysis::new(&text, None, false, &[]);
+        analysis.join_latin(&text, &starts);
+        // The answers hold the letters without the spaces.
+        let places: Vec<(char, i32)> = moved
+            .split(' ')
+            .map(|cell| {
+                let letter = cell.chars().next().unwrap();
+                (letter, cell[letter.len_utf8()..].parse().unwrap())
+            })
+            .collect();
+        let letters = analysis.items.iter().enumerate();
+        let letters = letters.filter(|(_, item)| &text[item.bytes.clone()] != " ");
+        for (at, (index, item)) in letters.enumerate() {
+            let (letter, place) = places[at];
+            assert!(text[item.bytes.clone()].starts_with(letter), "{line}");
+            let after_space = index > 0 && &text[analysis.items[index - 1].bytes.clone()] == " ";
+            if !after_space || !matches!(letter, 'A' | 'Α') {
+                continue;
+            }
+            // The letter in front can kern with the space as well.
+            let before = text[..item.bytes.start].trim_end().chars().next_back();
+            if matches!(before, Some('A'..='Z')) {
+                continue;
+            }
+            let kerned = place - places[at - 1].1 < -40;
+            let together = analysis.items[index - 1].script == item.script;
+            assert_eq!(kerned, together, "{line}");
+            seen[usize::from(kerned)] += 1;
+        }
+    }
+    assert!(seen[0] >= 6 && seen[1] >= 30, "{seen:?}");
+}
+
+/// Word 16.0.20625.20254 kerns both quotation marks of this text with their letters in Cambria.
+#[test]
+fn both_quotation_marks_go_with_the_latin_text_between_them() {
+    let text = "中 “Ab” 中";
+    let mut analysis = Analysis::new(text, None, false, &[]);
+    analysis.join_latin(text, &[0]);
+    let scripts: Vec<_> = analysis.items.iter().map(|item| item.script).collect();
+    let mut expected = [*b"Latn"; 8];
+    (expected[0], expected[7]) = (*b"Hani", *b"Hani");
+    assert_eq!(scripts, expected);
+    // A change of the style in front of the letters ends it on that side alone.
+    let mut analysis = Analysis::new(text, None, false, &[]);
+    analysis.join_latin(text, &[0, text.find('A').unwrap()]);
+    let scripts: Vec<_> = analysis.items.iter().map(|item| item.script).collect();
+    expected[1..3].fill(*b"Hani");
+    assert_eq!(scripts, expected);
 }

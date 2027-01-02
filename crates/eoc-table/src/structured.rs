@@ -249,7 +249,7 @@ pub fn set_calculated(
                 row: owner.data_rows().start,
                 column: owner.first_column + index(owner, column_id)? as u32,
             };
-            parse(source)?.enters_array(tx.model(), first)
+            parse(source)?.stores_array(tx.model(), first)
         }
         None => false,
     };

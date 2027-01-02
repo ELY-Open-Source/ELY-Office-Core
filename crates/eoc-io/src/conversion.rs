@@ -113,6 +113,8 @@ pub enum ConversionSubject {
     HiddenSeries(ObjectId),
     /// Names of series without a free cell in the table of the chart.
     SeriesNames(ObjectId),
+    /// The turn and the frame of a group on a slide. Every member keeps its own place.
+    GroupFrame(ObjectId),
     /// Formats and settings of the workbook behind a chart. Its values are kept.
     ChartWorkbook(ObjectId),
 }
@@ -241,6 +243,15 @@ impl Package {
                     ConversionEffect::Discard
                 }
                 DiagnosticKind::MissingGlyph | DiagnosticKind::MissingFont => continue,
+                // What an author protects is not taken out by a conversion. The protected object says
+                // more than the protection of the whole document, which is listed before it.
+                DiagnosticKind::ProtectedRegion | DiagnosticKind::ProtectedStructure => {
+                    let object = model.reported().find(|other| {
+                        other.kind == DiagnosticKind::ProtectedRegion
+                            && other.location.object().is_some()
+                    });
+                    return Err(object.unwrap_or(issue).error().into());
+                }
                 _ => return Err(Error::ReadOnly),
             };
             differences.push(ConversionDifference {
@@ -291,7 +302,12 @@ impl Package {
                 let props = model.paragraph_properties(id)?;
                 for control in &props.controls {
                     if control.lock_content || control.lock_control {
-                        return Err(Error::ReadOnly);
+                        return Err(eoc_model::ModelError::Restricted {
+                            object: Some(id),
+                            level: eoc_model::Capability::ReadOnly,
+                            reason: DiagnosticKind::ProtectedRegion,
+                        }
+                        .into());
                     }
                     differences.push(ConversionDifference {
                         subject: ConversionSubject::ContentControl {
@@ -390,6 +406,7 @@ impl Package {
         let materialized = if matches!(target, FileFormat::Odp(_)) {
             show::chart_titles(model, &mut differences)?;
             show::chart_details(model, &mut differences)?;
+            show::group_frames(model, &mut differences)?;
             let materialized =
                 show::without_foreign_transitions(snapshot, materialized, &mut differences)?;
             charts::settle(snapshot, materialized, &mut differences)?
@@ -414,12 +431,44 @@ impl Package {
             let materialized = marks::settle(snapshot, materialized, &mut differences)?;
             let materialized = defaults::settle(snapshot, materialized)?;
             let materialized = flows::settle(snapshot, materialized, version, &mut differences)?;
-            let (materialized, found) = fonts::settle(snapshot, materialized, target)?;
+            let (materialized, found) =
+                fonts::settle(snapshot, materialized, target, &mut differences)?;
             script_fonts = found;
             // This changes the text, and the steps before it compare its places with the source.
             breaks::settle(snapshot, materialized, &mut differences)?
         } else if target.app() == DocumentApp::Doc {
-            text::settle(snapshot, materialized, target)?
+            let open = matches!(
+                self.input,
+                Input::Document(FileFormat::Odt(_)) | Input::Template(FileFormat::Odt(_))
+            );
+            // What only the source protects may change in a new file.
+            let materialized = if open {
+                Some(materialized.as_ref().unwrap_or(snapshot).for_new_file()?)
+            } else {
+                materialized
+            };
+            let materialized = text::settle(snapshot, materialized, target)?;
+            let materialized = if open {
+                let (found, known) = odf::read_document_fonts(&self.parts)?;
+                script_fonts = found;
+                script_fonts.format = model.default_format().clone();
+                script_fonts.format.language = model.document_language().map(str::to_owned);
+                if !known {
+                    differences.push(ConversionDifference {
+                        subject: ConversionSubject::Layout {
+                            object: None,
+                            setting: "default-paragraph",
+                        },
+                        effect: ConversionEffect::Discard,
+                    });
+                }
+                let materialized = widths::prefer(snapshot, materialized, &mut differences)?;
+                fonts::spread(snapshot, materialized, &script_fonts, &mut differences)?
+            } else {
+                materialized
+            };
+            // This changes the text, so it comes after the steps that count places in the source.
+            breaks::into_text(snapshot, materialized)?
         } else {
             materialized
         };
@@ -435,7 +484,7 @@ impl Package {
             settings::plan(output, target, &mut differences)?;
             cells::check_groups(output, matches!(target, FileFormat::Ods(_)))?;
             if let Some(saved) = &materialized {
-                cells::verify_notes(model, saved.model())?;
+                cells::verify_notes(model, saved.model(), false)?;
             }
             sheets = sheets::read(self, model)?;
             if sheets.len() != model.order().len() {
@@ -572,14 +621,24 @@ impl Conversion<'_> {
         use FileFormat::*;
         let model = self.model();
         let mut out = match self.target {
-            Docx(_) | Odt(_) => text::build_from(
-                self.materialized.as_ref().unwrap_or(&self.snapshot),
-                self.target,
-                &self.fonts,
-                &self.notes,
-                &self.columns,
-                &self.running,
-            )?,
+            Docx(_) | Odt(_) => {
+                let mut parts = text::build_from(
+                    self.materialized.as_ref().unwrap_or(&self.snapshot),
+                    self.target,
+                    &self.fonts,
+                    &self.notes,
+                    &self.columns,
+                    &self.running,
+                )?;
+                let open = matches!(
+                    self.source.input,
+                    Input::Document(Odt(_)) | Input::Template(Odt(_))
+                );
+                if open && matches!(self.target, Docx(_)) {
+                    crate::word::write_defaults(&mut parts, &self.fonts)?;
+                }
+                parts
+            }
             Pptx(_) | Odp(_) => presentation::build(
                 self.materialized.as_ref().unwrap_or(&self.snapshot),
                 self.target,
@@ -657,6 +716,15 @@ fn hidden_notes(
 }
 
 /// Text that the target holds. The differences name objects of the source.
+/// Whether a step of a conversion may change this object. One that may not names what is lost.
+fn unlocked(model: &Model, id: eoc_model::ObjectId) -> Result<bool> {
+    match model.check_edit_target(eoc_model::EditTarget::Object(id)) {
+        Ok(()) => Ok(true),
+        Err(eoc_model::ModelError::Restricted { .. }) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn formats(
     source: &Snapshot,
     materialized: Option<Snapshot>,
@@ -712,7 +780,7 @@ fn verify_document(before: &Model, after: &Model) -> Result<()> {
     if !before.slides().is_empty() || !after.slides().is_empty() {
         return Err(Error::Unrepresentable);
     }
-    let pairs = crate::blocks::pairs(before, after)?;
+    let pairs = crate::blocks::pairs(None, before, after)?;
     for &(left, right) in &pairs {
         let same = match (before.object(left)?, after.object(right)?) {
             (Object::Table(_), Object::Table(_)) => true,

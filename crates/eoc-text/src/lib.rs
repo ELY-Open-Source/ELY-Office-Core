@@ -19,8 +19,8 @@ mod synthesis;
 pub use breaks::{PASSED_BREAK, hard as is_hard_break};
 pub use face::{Axis, AxisRange, FaceInfo, FontStyle};
 pub use fonts::{
-    ChartWord, DeclaredFont, Discovery, FontEnvironment, FontId, FontKind, Fonts, OfficeApp,
-    OfficeFonts, UnlistedFonts,
+    ChartWord, DeclaredFont, Discovery, EmojiColors, FontEnvironment, FontId, FontKind, Fonts,
+    OfficeApp, OfficeFonts, UnlistedFonts,
 };
 pub use itemize::is_leftward_letter;
 pub use layout::{

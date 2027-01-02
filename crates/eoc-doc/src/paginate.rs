@@ -3,6 +3,7 @@ mod anchors;
 mod body;
 mod columns;
 mod decoration;
+mod edging;
 mod finish;
 mod flow;
 mod frames;
@@ -15,6 +16,7 @@ pub use position::TextPosition;
 mod output;
 mod paper;
 mod review;
+mod running;
 mod runs;
 mod shapes;
 pub(crate) use runs::Content;
@@ -284,6 +286,8 @@ pub struct FlowLine {
     pub bytes: Range<usize>,
     pub runs: Range<usize>,
     pub note: Option<usize>,
+    /// The left and right end of the line, if it counts for the line numbers of its section.
+    pub counted: Option<[i64; 2]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -438,6 +442,7 @@ struct Pager<'a> {
     unread: unread::Index,
     /// Measured in Word: pairs of marks close up only where the document defaults name an East Asian font.
     close_pairs: bool,
+    running: running::Running<'a>,
     /// Absent when a layout starts from nothing and is not kept.
     shapes: Option<shapes::Shapes>,
     budget: usize,
@@ -554,6 +559,7 @@ impl<'a> Pager<'a> {
             balance: None,
             first_line: (0, 0),
             starts: BTreeMap::new(),
+            running: running::Running::new(model)?,
             column: 0,
             y: 0,
             pictures: Vec::new(),

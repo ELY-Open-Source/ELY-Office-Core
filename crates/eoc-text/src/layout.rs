@@ -536,8 +536,8 @@ impl Fonts {
             }
             stated.push((at..text.len(), plain));
         }
-        let analysis = Analysis::new(text, paragraph.rtl, paragraph.vertical, &stated);
-        let runs = resolve::resolve(self, text, &analysis, style, ranges, paragraph)?;
+        let mut analysis = Analysis::new(text, paragraph.rtl, paragraph.vertical, &stated);
+        let runs = resolve::resolve(self, text, &mut analysis, style, ranges, paragraph)?;
         let original = compose::compose(self, text, &analysis, &runs, paragraph, style, &[])?;
         if paragraph.hyphens.is_empty()
             || !original

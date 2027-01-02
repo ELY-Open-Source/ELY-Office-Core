@@ -12,6 +12,7 @@ use crate::model::{
 use crate::render::picture_data;
 use crate::table::remap::{self, SortKey};
 use crate::table::{edit, workbook};
+use crate::text::Fonts;
 use crate::{DocumentApp, EditTarget, FileError};
 
 /// Cells one fill may write.
@@ -316,14 +317,25 @@ fn insert(
 
 /// The width for a new table: the column of its section or the inside of its cell.
 fn room(model: &Model, before: ObjectId) -> Result<Option<u32>, ModelError> {
+    let inside = |page: Page| page.width.checked_sub(page.left + page.right + page.gutter);
     match model.place(before)? {
         Place::Body(index) => {
             let section = model.section_at(index);
             if let Some(column) = section.and_then(|section| section.columns.first()) {
                 return Ok(Some(column.width));
             }
-            let page = section.map_or_else(Page::default, |section| section.page);
-            Ok(page.width.checked_sub(page.left + page.right + page.gutter))
+            Ok(inside(
+                section.map_or_else(Page::default, |section| section.page),
+            ))
+        }
+        Place::Story {
+            story: StoryId::Header { section, .. },
+            ..
+        } => {
+            let section = model.paragraph_properties(section)?.section.as_deref();
+            Ok(inside(
+                section.map_or_else(Page::default, |section| section.page),
+            ))
         }
         Place::Story {
             story: StoryId::Cell(cell),
@@ -645,7 +657,7 @@ impl Operation {
     pub(super) fn apply(
         &self,
         tx: &mut Transaction<'_>,
-        app: Option<DocumentApp>,
+        (app, fonts): (Option<DocumentApp>, &Fonts),
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), Cause> {
         self.check_app(app)?;
@@ -657,12 +669,13 @@ impl Operation {
         {
             return insert_drawing(tx, *slide, *frame, figure);
         }
-        Ok(self.change(tx, cancelled)?)
+        Ok(self.change(tx, fonts, cancelled)?)
     }
 
     fn change(
         &self,
         tx: &mut Transaction<'_>,
+        fonts: &Fonts,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), ModelError> {
         let pick = |tx: &Transaction<'_>, selected: &Selected| {
@@ -678,7 +691,7 @@ impl Operation {
                 object,
                 bytes,
                 format,
-            } => tx.set_text_format(*object, bytes.clone(), format.clone()),
+            } => crate::format_text(tx, fonts, *object, bytes.clone(), format),
             Self::InsertParagraph { before, text } => {
                 let place = before.map_or(ParagraphPlace::End, ParagraphPlace::Before);
                 tx.insert_paragraph(text.clone(), place).map(drop)

@@ -179,11 +179,25 @@ fn update_column(
 
 fn columns(
     node: Node<'_, '_>,
-    old: &StructuredTable,
-    next: &StructuredTable,
+    [old, next]: [&StructuredTable; 2],
+    fields: Option<&BTreeMap<u32, u32>>,
     ns: &str,
     edits: &mut Edits,
 ) -> Result<()> {
+    // Excel does not open a bound table with a column that lacks its unique name.
+    let bound = node
+        .attribute("tableType")
+        .is_some_and(|kind| kind != "worksheet");
+    let fresh = |c: &StructuredColumn| {
+        let mut link = String::new();
+        if bound {
+            link.push_str(&format!(r#" uniqueName="{}""#, c.id));
+        }
+        if let Some(field) = fields.and_then(|fields| fields.get(&c.id)) {
+            link.push_str(&format!(r#" queryTableFieldId="{field}""#));
+        }
+        column(c, &link, ns)
+    };
     let list = child(node, "tableColumns")?.ok_or(Error::InvalidXml)?;
     let previous = old
         .columns
@@ -195,13 +209,6 @@ fn columns(
         .iter()
         .map(|c| (c.id, c))
         .collect::<BTreeMap<_, _>>();
-    // A query and an XML map list the columns in parts of their own.
-    let external = node
-        .attribute("tableType")
-        .is_some_and(|kind| kind != "worksheet");
-    if external && previous.keys().ne(current.keys()) {
-        return Err(Error::Unrepresentable);
-    }
     if previous.len() != current.len() {
         attribute(list, "count", Some(current.len().to_string()), edits);
     }
@@ -209,10 +216,6 @@ fn columns(
     for entry in children(list, "tableColumn") {
         let key = id(entry)?;
         if !current.contains_key(&key) {
-            // A column from a query or an XML map is one end of a link that stays.
-            if entry.has_attribute("queryTableFieldId") || child(entry, "xmlColumnPr")?.is_some() {
-                return Err(Error::Unrepresentable);
-            }
             edits.replace(entry.range(), String::new());
             continue;
         }
@@ -222,7 +225,7 @@ fn columns(
             .is_some_and(|c| !previous.contains_key(&c.id))
         {
             let c = ordered.next().ok_or(Error::Unrepresentable)?;
-            edits.replace(at..at, column(c, ns)?);
+            edits.replace(at..at, fresh(c)?);
         }
         let new = ordered.next().ok_or(Error::Unrepresentable)?;
         if key != new.id {
@@ -238,7 +241,7 @@ fn columns(
         if previous.contains_key(&c.id) {
             return Err(Error::Unrepresentable);
         }
-        tail.push_str(&column(c, ns)?);
+        tail.push_str(&fresh(c)?);
         if tail.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
@@ -251,10 +254,10 @@ fn columns(
 
 pub(super) fn update(
     node: Node<'_, '_>,
-    old: &StructuredTable,
-    next: &StructuredTable,
+    [old, next]: [&StructuredTable; 2],
     [before, sheet]: [&Table; 2],
     changed_filter: bool,
+    fields: Option<&BTreeMap<u32, u32>>,
     ns: &str,
 ) -> Result<String> {
     let mut edits = Edits::default();
@@ -306,7 +309,7 @@ pub(super) fn update(
         }
     }
     if old.columns != next.columns {
-        columns(node, old, next, ns, &mut edits)?;
+        columns(node, [old, next], fields, ns, &mut edits)?;
     }
     if old.appearance != next.appearance {
         let xml = next

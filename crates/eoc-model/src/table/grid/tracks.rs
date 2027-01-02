@@ -167,6 +167,10 @@ impl GridTracks {
         set(&mut self.fitted, range, Some(()))
     }
 
+    pub fn is_fitted(&self, index: u32) -> bool {
+        value(&self.fitted, index).is_some()
+    }
+
     pub fn fitted(&self) -> impl Iterator<Item = Range<u32>> + '_ {
         self.fitted.iter().map(|(range, ())| range.clone())
     }

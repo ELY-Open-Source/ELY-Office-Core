@@ -672,7 +672,7 @@ fn foreign_cells_keep_complete_formulas_results_merges_and_their_look() {
             address: None,
             above: Arriving::default(),
         };
-        let limits = PasteLimits { cells, links: true };
+        let limits = PasteLimits { cells, excel: true };
         paste_cells(&to, expected, copied, area(b, row, 2, 1, 1), limits)
     };
     assert_eq!(

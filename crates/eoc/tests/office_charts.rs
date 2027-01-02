@@ -473,6 +473,67 @@ fn removed_added_and_moved_series_keep_the_rest_or_refuse() -> Result<()> {
 }
 
 #[test]
+fn a_column_before_the_cells_leaves_every_series_with_its_own_markup() -> Result<()> {
+    let bytes = deck(COMBO)?;
+    let (_, original) = chart_part(&bytes);
+    let open = Open::new(&bytes)?;
+    let table = open.chart().series[0].values.table;
+    let marks = |xml: &str| -> Vec<String> {
+        let found = xml.split("uniqueId val=\"").skip(1);
+        found.map(|text| text[..38].to_owned()).collect()
+    };
+    assert_eq!(marks(&original).len(), 3);
+    for (first, references) in [(0, ["$C$2", "$D$2", "$E$2"]), (1, ["$B$2", "$D$2", "$E$2"])] {
+        // The last column has room, no series reads it.
+        let Object::Table(old) = open.state.model().object(table)?.clone() else {
+            panic!()
+        };
+        let mut cells = old.clone();
+        for row in 0..5 {
+            for column in first + 1..4 {
+                cells.set_value(row, column + 1, old.value(row, column))?;
+            }
+            cells.set_value(row, first + 1, CellValue::Blank)?;
+        }
+        let mut chart = open.chart();
+        for series in &mut chart.series[first as usize..] {
+            series.values.first_column += 1;
+            series.name_cell.as_mut().unwrap().column += 1;
+        }
+        let current = open.document.snapshot()?;
+        let next = open.document.edit(current.version(), |tx| {
+            tx.replace(table, Object::Table(cells))?;
+            tx.replace(open.id, Object::Chart(chart.clone()))
+        })?;
+        let saved = open.package.encode(&next)?;
+        open.document.undo(next.version())?;
+        let (_, xml) = chart_part(&saved);
+        assert_eq!(marks(&xml), marks(&original));
+        for (series, reference) in xml.split("<c:ser>").skip(1).zip(references) {
+            assert!(series.contains(&format!("!{reference}:")), "{series}");
+        }
+        assert_eq!(on(Open::new(&saved)?.chart(), table), chart);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_amount_of_error_bars_changes_in_the_original_part() -> Result<()> {
+    let bytes = deck(COMBO)?;
+    let (_, original) = chart_part(&bytes);
+    let open = Open::new(&bytes)?;
+    let saved = open.save(|chart| {
+        let amount = Scalar::new(0.75).unwrap();
+        chart.series[1].look.errors[0].amount = ErrorAmount::Fixed(amount);
+    })?;
+    let (_, xml) = chart_part(&saved);
+    let wanted = original.replace(r#"<c:val val="0.5"/>"#, r#"<c:val val="0.75"/>"#);
+    assert_ne!(wanted, original);
+    assert_same_text(&xml, &wanted);
+    Ok(())
+}
+
+#[test]
 fn changed_cells_update_the_caches_of_the_original_part() -> Result<()> {
     let bytes = deck(COMBO)?;
     let (_, original) = chart_part(&bytes);

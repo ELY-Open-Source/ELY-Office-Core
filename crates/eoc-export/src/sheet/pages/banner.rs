@@ -4,6 +4,7 @@ use std::num::NonZeroU16;
 use eoc_model::{Banner, BannerItem, BannerRun, CalculatedValue, Format, TextFormat, Underline};
 use eoc_render::{MAX_EMU, styled_ranges, text_style};
 use eoc_table::format::{DateSystem, Locale, NumberFormat};
+use eoc_table::print::HeadingLabel;
 use eoc_table::print::PrintRect;
 use eoc_text::{FontIssue, Fonts, LineBox, Paragraph, TextStyle};
 
@@ -185,25 +186,30 @@ pub(super) fn place(
     Ok(marks)
 }
 
-/// The centered text of one row or column heading.
+/// The text of one row or column heading.
 pub(super) fn label(
-    text: &str,
-    rect: PrintRect,
+    heading: &HeadingLabel,
     (percent, exact): (u16, bool),
     fonts: &mut Fonts,
     style: &TextStyle,
 ) -> Result<PlacedMark> {
+    let (text, rect) = (&heading.text, heading.rect);
     let mut paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu * 6 / 5);
     paragraph.print_percent = printed(percent, exact);
     let layout = fonts
         .layout(text, style, &[], &paragraph)
         .map_err(|error| SheetError::Geometry(error.into()))?;
     let height: i64 = layout.lines.iter().map(|line| line.thickness).sum();
+    let bottom = (rect.y + rect.height) as i64;
     let top = rect.y as i64 + (rect.height as i64 - scaled(height, percent)) / 2;
     let lines = layout.lines.into_iter().map(|line| {
         let free = rect.width as i64 - scaled(line.advance, percent);
-        let x = rect.x as i64 + free / 2;
-        ([x, top + scaled(line.offset + line.ascent, percent)], line)
+        let x = rect.x as i64 + free / 2 + heading.shift;
+        let middle = top + scaled(line.offset + line.ascent, percent);
+        (
+            [x, heading.below.map_or(middle, |below| bottom - below)],
+            line,
+        )
     });
     Ok(PlacedMark {
         text: text.to_owned(),

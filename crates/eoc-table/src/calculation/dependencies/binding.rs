@@ -95,7 +95,7 @@ impl<'a> Binding<'a> {
                 }
                 Target::Structured(spec) => {
                     if let Some((owner, table)) = reference.structured_source(model, address) {
-                        if let Some(area) = spec.area(table, owner, Some(at), reference.taken) {
+                        if let Some(area) = spec.area(table, owner, Some(at)) {
                             self.areas.push(area);
                         } else {
                             self.unresolved.push((index, true));

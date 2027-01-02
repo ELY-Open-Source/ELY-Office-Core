@@ -3,6 +3,7 @@
 mod tables;
 
 use eoc_render::color_glyph;
+use eoc_text::EmojiColors;
 use tables::colored;
 use ttf_parser::{Face, GlyphId};
 
@@ -16,7 +17,13 @@ fn layers_are_painted_over_each_other_in_the_colors_of_the_font() {
     let data = colored(LATIN, shown, [back, front]);
     let face = Face::parse(&data, 0).unwrap();
     let em = 200.;
-    let picture = color_glyph(&face, GlyphId(shown), em, [0; 3]).unwrap();
+    let drawn = |colors| color_glyph(&face, GlyphId(shown), em, [0; 3], colors);
+    let picture = drawn(EmojiColors::Shaded).unwrap();
+    // This font has only the plain layers, so both ways of reading them give the same.
+    let flat = drawn(EmojiColors::Flat).unwrap();
+    assert_eq!(flat.pixmap, picture.pixmap);
+    assert_eq!((flat.left, flat.top), (picture.left, picture.top));
+    assert!(drawn(EmojiColors::None).is_none());
 
     // The picture is as large as the ink of both layers and lies where they do.
     let scale = em / f32::from(face.units_per_em());
@@ -39,6 +46,6 @@ fn layers_are_painted_over_each_other_in_the_colors_of_the_font() {
         }
     }
     assert!(seen[0] > 100 && seen[1] + seen[2] > 100, "{seen:?}");
-    assert!(color_glyph(&face, GlyphId(back), em, [0; 3]).is_none());
-    assert!(color_glyph(&plain, GlyphId(shown), em, [0; 3]).is_none());
+    assert!(color_glyph(&face, GlyphId(back), em, [0; 3], EmojiColors::Shaded).is_none());
+    assert!(color_glyph(&plain, GlyphId(shown), em, [0; 3], EmojiColors::Shaded).is_none());
 }

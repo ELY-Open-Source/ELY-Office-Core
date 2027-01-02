@@ -37,6 +37,16 @@ pub(super) fn fixture(
         MAIN,
         format!("<d:document {ns}><d:body>{body}</d:body></d:document>"),
     ));
+    // These files state that they add no spacing, so that Word and EOC do not take their own.
+    let none = "<d:pPrDefault/>";
+    let styles = if styles.contains("pPrDefault") {
+        styles.to_owned()
+    } else if let Some((before, after)) = styles.split_once("</d:docDefaults>") {
+        format!("{before}{none}</d:docDefaults>{after}")
+    } else {
+        format!("<d:docDefaults>{none}</d:docDefaults>{styles}")
+    };
+    let styles = styles.as_str();
     let mut entries = Vec::new();
     for (id, path, kind, xml) in [
         ("s", SETTINGS, "settings", settings),
@@ -568,6 +578,90 @@ fn malformed_known_settings_or_grid_lengths_do_not_become_unspecified() -> Resul
             let input = fixture(class, &format!("<d:p><d:pPr>{xml}</d:pPr></d:p>"), "", "")?;
             assert_eq!(Package::open(&input).err(), Some(Error::InvalidPackage));
         }
+    }
+    Ok(())
+}
+
+/// Word 16.0.20625 lays out 28 files alike in mode 15 whether these settings are 1 or missing.
+#[test]
+fn settings_that_mode_15_follows_anyway_are_not_reported() -> Result<()> {
+    for name in [
+        "overrideTableStyleFontSizeAndJustification",
+        "doNotFlipMirrorIndents",
+        "differentiateMultirowTableHeaders",
+    ] {
+        for (number, value, reports) in [(15, "1", 0), (15, "0", 1), (14, "1", 1)] {
+            let setting = mode(number).replace("compatibilityMode", name).replace(
+                &format!(r#"d:val="{number}""#),
+                &format!(r#"d:val="{value}""#),
+            );
+            let xml = format!("<d:compat>{}{setting}</d:compat>", mode(number));
+            let (_, doc) = Package::open(&fixture(Transitional, P, &xml, "")?)?;
+            let snapshot = doc.snapshot()?;
+            let found = snapshot.model().diagnostics();
+            let found = found.filter(|d| d.kind == DiagnosticKind::UnknownLayoutOption);
+            assert_eq!(found.count(), reports, "{name} {value} in mode {number}");
+        }
+    }
+    Ok(())
+}
+
+/// What Word writes into a new file, so that it shows one of ours in the same fonts and by the same rules.
+#[test]
+fn a_new_document_names_its_fonts_and_rules_and_nothing_unknown() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let (package, doc) = Package::create(Docx(class))?;
+        let first = doc.snapshot()?;
+        let edited = doc.edit(first.version(), |tx| {
+            tx.replace(
+                first.model().order()[0],
+                Object::Paragraph("A\u{4e2d}".into()),
+            )
+        })?;
+        let (_, again) = Package::open(&package.encode(&edited)?)?;
+        for snapshot in [edited, again.snapshot()?] {
+            let model = snapshot.model();
+            assert_eq!(model.diagnostics().count(), 0);
+            assert_eq!(settings(&snapshot).mode(), 15);
+            assert_eq!(settings(&snapshot).default_flow, ParagraphFlow::default());
+            let text = eoc_model::EditTarget::Object(model.order()[0]);
+            let fonts: Vec<_> = (model.layout_formats(text)?.into_iter())
+                .map(|run| (run.format.font_family, run.format.font_size_hundredths_pt))
+                .map(|(family, size)| (family.unwrap(), size.unwrap().get()))
+                .collect();
+            assert_eq!(
+                fonts,
+                [("Aptos".to_owned(), 1200), ("等线".to_owned(), 1200)]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_converted_word_file_keeps_the_defaults_and_the_mode_of_its_source() -> Result<()> {
+    let styles = r#"<d:docDefaults><d:rPrDefault><d:rPr><d:rFonts d:ascii="A" d:hAnsi="A" d:eastAsia="B" d:cs="C"/><d:sz d:val="20"/></d:rPr></d:rPrDefault><d:pPrDefault><d:pPr><d:spacing d:after="100"/><d:jc d:val="center"/></d:pPr></d:pPrDefault></d:docDefaults>"#;
+    let body = "<d:p><d:r><d:t>1\u{4e2d}</d:t></d:r></d:p>";
+    for number in [12, 14, 15] {
+        let xml = format!("<d:compat>{}</d:compat>", mode(number));
+        let (package, doc) = Package::open(&fixture(Transitional, body, &xml, styles)?)?;
+        let source = doc.snapshot()?;
+        let plan = package.plan_conversion(&source, Docx(Strict))?;
+        let (_, copy) = Package::open(&plan.encode_confirmed()?)?;
+        let copy = copy.snapshot()?;
+        let (old, new) = (settings(&source), settings(&copy));
+        assert_eq!(new.mode(), number);
+        assert_eq!(new.default_format, old.default_format);
+        assert_eq!(new.default_flow, old.default_flow);
+        assert_eq!(new.default_paragraph, old.default_paragraph);
+        let fonts = |snapshot: &Snapshot| -> Result<Vec<_>> {
+            let model = snapshot.model();
+            let runs = model.layout_formats(eoc_model::EditTarget::Object(model.order()[0]))?;
+            Ok(runs.into_iter().map(|run| run.format.font_family).collect())
+        };
+        assert_eq!(fonts(&copy)?, [Some("A".to_owned()), Some("B".to_owned())]);
+        assert_eq!(fonts(&copy)?, fonts(&source)?);
+        assert_eq!(copy.model().diagnostics().count(), 0);
     }
     Ok(())
 }

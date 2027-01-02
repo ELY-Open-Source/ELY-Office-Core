@@ -2,7 +2,9 @@ mod outline;
 
 use super::{Id, PdfError, Result, Writer, real, unicode};
 use eoc_render::math::MathPath;
-use eoc_text::{Cluster, FontId, FontIssue, FontIssueKind, Fonts, LayoutError, Synthesis};
+use eoc_text::{
+    Cluster, EmojiColors, FontId, FontIssue, FontIssueKind, Fonts, LayoutError, Synthesis,
+};
 use outline::Bounds;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -127,7 +129,7 @@ fn resources(images: &[Id]) -> String {
 
 struct Instance<'a> {
     face: Face<'a>,
-    colors: bool,
+    colors: EmojiColors,
     descriptor: String,
     codes: BTreeMap<Symbol, Code>,
     artifacts: BTreeMap<Symbol, Option<Id>>,
@@ -253,7 +255,7 @@ impl<'a> Instance<'a> {
         );
         Ok(Self {
             face,
-            colors: fonts.draws_colors(),
+            colors: fonts.emoji_colors(),
             descriptor,
             codes: BTreeMap::new(),
             artifacts: BTreeMap::new(),

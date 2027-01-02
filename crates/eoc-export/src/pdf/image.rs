@@ -331,6 +331,29 @@ fn store(out: &mut Writer<'_>, made: &Samples) -> Result<Id> {
     samples(out, &attrs, &made.rgb, made.size[0], 3)
 }
 
+/// A picture of straight colors with their alpha.
+pub(super) fn colored(out: &mut Writer<'_>, size: [u32; 2], rgba: &[u8]) -> Result<Id> {
+    let size = size.map(|n| n as usize);
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut made = Samples::room(size, pixels.len())?;
+    pixels.iter().for_each(|color| made.push(*color));
+    store(out, &made)
+}
+
+/// One color that shows with this coverage.
+pub(super) fn tinted(
+    out: &mut Writer<'_>,
+    size: [u32; 2],
+    coverage: &[u8],
+    color: [u8; 3],
+) -> Result<Id> {
+    let size = size.map(|n| n as usize);
+    let attrs = attributes(size, "DeviceGray");
+    let mask = samples(out, &attrs, coverage, size[0], 1)?;
+    let attrs = attributes([1, 1], "DeviceRGB") + &format!(" /SMask {mask} 0 R");
+    samples(out, &attrs, &color, 1, 3)
+}
+
 fn samples(
     out: &mut Writer<'_>,
     attrs: &str,

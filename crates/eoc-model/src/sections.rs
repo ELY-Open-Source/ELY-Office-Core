@@ -14,9 +14,38 @@ fn inherit(own: &mut HeaderFooter, before: &HeaderFooter) {
 }
 
 impl Model {
-    fn section(&self, id: ObjectId) -> Option<&Section> {
+    pub(crate) fn section(&self, id: ObjectId) -> Option<&Section> {
         let properties = self.objects.get(&id)?.properties.as_deref()?;
         properties.section.as_deref()
+    }
+
+    /// Headers and footers whose plain runs an edit replaces. Their blocks no longer say the same.
+    pub(crate) fn changed_headers(
+        &self,
+        id: ObjectId,
+        new: Option<&Section>,
+    ) -> Result<Vec<(ObjectId, bool, RunningPages)>, ModelError> {
+        let old = self.paragraph_properties(id)?.section.as_deref();
+        let slots = |section: Option<&Section>| {
+            section.map(|s| {
+                [&s.header, &s.footer]
+                    .map(|part| [&part.odd, &part.even, &part.first].map(Clone::clone))
+            })
+        };
+        let (old, new) = (
+            slots(old).unwrap_or_default(),
+            slots(new).unwrap_or_default(),
+        );
+        let mut changed = Vec::new();
+        for (footer, (old, new)) in [false, true].into_iter().zip(old.into_iter().zip(new)) {
+            let pages = [RunningPages::Odd, RunningPages::Even, RunningPages::First];
+            for (pages, (old, new)) in pages.into_iter().zip(old.into_iter().zip(new)) {
+                if old != new {
+                    changed.push((id, footer, pages));
+                }
+            }
+        }
+        Ok(changed)
     }
 
     /// The settings of the page that hold for the text at this position of the body.
@@ -69,7 +98,7 @@ impl Model {
         self.set_section(first, None)?;
         self.set_section(second, None)?;
         self.set_section(owner, Some(section))?;
-        self.move_running(first, owner, |footer, pages| {
+        let free = |footer: bool, pages: RunningPages| {
             let side = if footer { &kept.footer } else { &kept.header };
             let own = match pages {
                 RunningPages::Odd => &side.odd,
@@ -77,8 +106,11 @@ impl Model {
                 RunningPages::First => &side.first,
             };
             own.is_none()
-        });
+        };
+        self.move_running(first, owner, free);
+        self.move_headers(first, owner, free)?;
         self.move_running(second, owner, |_, _| true);
+        self.move_headers(second, owner, |_, _| true)?;
         Ok(())
     }
 
@@ -108,6 +140,7 @@ impl Model {
             Some(next) if self.section(next).is_some() && self.has_word_settings() => {
                 self.join_section_at(next)
             }
+            None if opens => self.move_headers(id, id, |_, _| false),
             _ => Ok(()),
         }
     }
@@ -145,6 +178,7 @@ impl Model {
             self.set_section(from, None)?;
             self.set_section(to, Some(section))?;
             self.move_running(from, to, |_, _| true);
+            self.move_headers(from, to, |_, _| true)?;
         }
         Ok(())
     }

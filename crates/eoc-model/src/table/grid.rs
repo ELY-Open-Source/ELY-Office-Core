@@ -405,9 +405,9 @@ impl WorksheetGrid {
         self.looks.cross(rows, count, length)
     }
 
-    /// Rows that Excel 16.0.20625 makes one or two screen pixels higher for the lines at their edges. A
+    /// Rows that Excel 16.0.20625 makes a screen pixel higher for a line above them, and for one below. A
     /// line of two pixels takes room in the row above it, a wider one in both rows.
-    pub fn line_room(&self) -> Vec<(Range<u32>, u32)> {
+    pub fn line_sides(&self) -> [Vec<Range<u32>>; 2] {
         const PIXEL: u32 = crate::EMU_PER_LOGICAL_PX as u32;
         let width = |line: Option<BorderLine>| line.map_or(0, |line| line.width_emu / PIXEL);
         let (mut above, mut below) = (Vec::new(), Vec::new());
@@ -426,17 +426,25 @@ impl WorksheetGrid {
                 below.push(rows);
             }
         }
-        let sides = [above, below].map(tracks::union);
+        [above, below].map(|side| {
+            let side = tracks::union(side).into_iter();
+            side.map(|(rows, ())| rows).collect()
+        })
+    }
+
+    /// Pixels that rows get for the lines at both edges.
+    pub fn line_room(&self) -> Vec<(Range<u32>, u32)> {
+        let sides = self.line_sides();
         let mut edges: Vec<_> = sides
             .iter()
             .flatten()
-            .flat_map(|(rows, ())| [rows.start, rows.end])
+            .flat_map(|rows| [rows.start, rows.end])
             .collect();
         edges.sort_unstable();
         edges.dedup();
-        let has = |side: &[(Range<u32>, ())], row: u32| {
-            let at = side.partition_point(|(rows, ())| rows.end <= row);
-            side.get(at).is_some_and(|(rows, ())| rows.contains(&row))
+        let has = |side: &[Range<u32>], row: u32| {
+            let at = side.partition_point(|rows| rows.end <= row);
+            side.get(at).is_some_and(|rows| rows.contains(&row))
         };
         let spans = edges.windows(2).map(|pair| {
             let count = sides.iter().filter(|side| has(side, pair[0])).count();

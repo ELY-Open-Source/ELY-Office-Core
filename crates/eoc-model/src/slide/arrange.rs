@@ -3,8 +3,8 @@ use std::sync::{Arc, LazyLock};
 
 use super::SlideId;
 use crate::{
-    Crop, Drawing, DrawingStyle, EditTarget, Model, ModelError, Object, ObjectId, Shape,
-    Transaction,
+    Crop, Drawing, DrawingStyle, EditTarget, Effects, Model, ModelError, Object, ObjectId,
+    Reflection, Shape, Transaction,
 };
 
 mod connect;

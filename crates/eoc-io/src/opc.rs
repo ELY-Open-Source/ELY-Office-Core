@@ -129,6 +129,12 @@ pub(super) fn blank(app: DocumentApp, class: Conformance) -> Result<Parts> {
     })
 }
 
+/// A Word file without styles and links, to which a test adds its own.
+#[cfg(test)]
+pub(crate) fn unstyled(class: Conformance) -> Result<Parts> {
+    build(DocumentApp::Doc, class, word::unstyled)
+}
+
 pub(crate) fn build(
     app: DocumentApp,
     class: Conformance,
@@ -188,12 +194,14 @@ pub(crate) fn declaration<'a, 's>(root: Node<'a, 's>, main: &str) -> Result<Node
     specific.or(default).ok_or(Error::InvalidPackage)
 }
 
+#[derive(Clone)]
 struct Declared {
     kind: Option<String>,
     repeated: bool,
 }
 
 /// The content types of a package, with the same answers as `declaration`.
+#[derive(Clone)]
 struct ContentTypes {
     parts: BTreeMap<String, Declared>,
     extensions: BTreeMap<String, Declared>,
@@ -334,6 +342,27 @@ impl<'a> Opc<'a> {
     }
 
     /// The main part, parsed once for every reader of this package.
+    /// The same package seen from another part, so that links and pictures are looked up beside that one.
+    pub(crate) fn view<'b>(&self, part: &'b str) -> Result<Opc<'b>>
+    where
+        'a: 'b,
+    {
+        let links = self.links.get(part).cloned().unwrap_or_default();
+        Ok(Opc {
+            class: self.class,
+            main: part,
+            parts: self.parts,
+            links: std::iter::once((part.to_owned(), links)).collect(),
+            input: self.input,
+            has_macros: self.has_macros,
+            signed: self.signed,
+            write_protected: self.write_protected,
+            content_type: self.content_type.clone(),
+            tree: parse(self.parts.text(part)?)?,
+            types: self.types.clone(),
+        })
+    }
+
     pub(crate) fn tree(&self) -> &Document<'a> {
         &self.tree
     }

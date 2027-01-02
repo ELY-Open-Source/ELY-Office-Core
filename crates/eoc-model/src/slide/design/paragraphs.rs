@@ -6,6 +6,7 @@ use super::{
 use crate::formatting::append;
 mod scripts;
 use scripts::Faces;
+pub(in crate::slide) use scripts::keep_shown;
 
 fn runs(
     paragraph: &ResolvedParagraph,

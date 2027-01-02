@@ -115,7 +115,7 @@ fn difference(places: &Places<'_>, change: &ConversionDifference) -> Value {
         PivotCache(at) | Sparkline(at) | Note(at) | HalfCharacter(at) => places.cell(*at),
         CellLook(range) => places.location(&Location::Cells(*range)),
         SheetBanners(id) | AutomaticTitle(id) | HiddenSeries(id) | SeriesNames(id)
-        | ChartWorkbook(id) => places.object(*id),
+        | ChartWorkbook(id) | GroupFrame(id) => places.object(*id),
         ChartDetail { chart, detail } => {
             let mut value = places.object(*chart);
             value["detail"] = json!(format!("{detail:?}"));

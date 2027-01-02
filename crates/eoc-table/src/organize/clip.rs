@@ -5,7 +5,7 @@ use eoc_model::{Cell, Style, StyleId, Transaction};
 use super::paste::{copy_runs, copy_style};
 use super::*;
 use crate::formula;
-use crate::rules::carry::{Carry, Way, follow};
+use crate::rules::carry::{Carry, Way, follow, without_drawn};
 use crate::structured::Written;
 use crate::workbook::{is_protected, takes_formats};
 
@@ -36,8 +36,8 @@ pub struct CopiedCells<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PasteLimits {
     pub cells: usize,
-    /// The file format can store links to other workbooks.
-    pub links: bool,
+    /// The file format can store links to other workbooks, and data bars and icon sets.
+    pub excel: bool,
 }
 
 /// The value a cell shows, also when it was calculated before its file was opened.
@@ -158,7 +158,7 @@ pub fn paste_cells(
         (source, range.table),
         (base.model(), area.table),
         copied.address,
-        limits.links,
+        limits.excel,
     );
     let mut next = to.clone();
     let guarded = is_protected(base.model(), area.table);
@@ -249,15 +249,24 @@ pub fn paste_cells(
             skip: false,
             local,
         };
-        let rules = &from.annotations().rules;
+        let mut rules = std::borrow::Cow::from(&from.annotations().rules);
+        let mut dropped = 0;
+        if !local && !limits.excel {
+            let (mut rest, count) = without_drawn(&rules, range);
+            for rule in &mut rest {
+                rule.settings.fix_colors(source.model());
+            }
+            (rules, dropped) = (rest.into(), count);
+        }
         let sheets = [range.table, area.table];
-        left_out = follow(&mut next, rules, how, |text| {
+        left_out = follow(&mut next, &rules, how, |text| {
             if local {
                 return crate::remap::localised(base.model(), text, sheets).map(Some);
             }
             let text = crate::remap::localised(source.model(), text, [range.table; 2])?;
             foreign.rule(&text)
         })?;
+        left_out += dropped;
     }
     if !copied.above.pictures.is_empty() {
         pictures::lay(

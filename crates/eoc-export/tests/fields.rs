@@ -1,3 +1,5 @@
+#[path = "support/places.rs"]
+mod places;
 #[path = "support/plain.rs"]
 mod plain;
 use std::{collections::BTreeMap, fmt::Write, num::NonZeroU32, ops::Range};
@@ -263,10 +265,17 @@ fn verify_pdf(bytes: &[u8], preview: &[OutputPage]) {
         let page = objects[child[0]];
         let stream = objects[token(page, "/Contents ")];
         let mut glyphs = expected.lines.iter().flat_map(|line| {
-            line.line
-                .clusters
-                .iter()
-                .map(move |cluster| (line, cluster))
+            let clusters = line.line.clusters.iter();
+            let starts = places::starts(
+                expected.width,
+                clusters.clone().map(|c| {
+                    let look = (c.font, c.x_size_emu, c.size_emu);
+                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+                }),
+            );
+            clusters
+                .zip(starts)
+                .map(move |(cluster, start)| (line, cluster, start))
         });
         let mut map = "";
         for op in stream.lines() {
@@ -276,7 +285,7 @@ fn verify_pdf(bytes: &[u8], preview: &[OutputPage]) {
                 map = objects[token(font, "/ToUnicode ")];
             } else if op.ends_with(" Tj") {
                 let fields: Vec<_> = op.split_ascii_whitespace().collect();
-                let (line, cluster) = glyphs.next().unwrap();
+                let (line, cluster, start) = glyphs.next().unwrap();
                 let value = &line.text[cluster.bytes.clone()];
                 let mut mapping = format!("{} <", fields[7]);
                 for unit in value.encode_utf16() {
@@ -285,8 +294,14 @@ fn verify_pdf(bytes: &[u8], preview: &[OutputPage]) {
                 mapping.push('>');
                 assert!(map.lines().any(|row| row == mapping));
                 assert_eq!(fields[6], "Tm");
-                assert_eq!(emu(fields[4]), line.x + cluster.start);
-                assert_eq!(emu(fields[5]), expected.height - line.baseline);
+                assert_eq!(emu(fields[4]), start);
+                let down = places::baseline(
+                    line.baseline,
+                    line.line.ascent,
+                    line.line.thickness,
+                    expected.height,
+                );
+                assert_eq!(emu(fields[5]), expected.height - down);
             }
         }
         assert!(glyphs.next().is_none());

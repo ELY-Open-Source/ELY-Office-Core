@@ -3,7 +3,7 @@ mod office;
 mod scan;
 mod system;
 
-pub use office::{DeclaredFont, FontKind, OfficeApp, OfficeFonts};
+pub use office::{DeclaredFont, EmojiColors, FontKind, OfficeApp, OfficeFonts};
 
 use crate::face::name_key;
 use crate::memory::{FontData, Store, held, hold};
@@ -548,6 +548,23 @@ impl Fonts {
         }
     }
 
+    /// The family that labels the rows and columns of a printed sheet where this one, its Normal font, is
+    /// missing. None where the font is there.
+    pub fn heading_family(&self, family: &str) -> Option<String> {
+        let mut key = name_key(family);
+        while let Some(other) = self.aliases.get(&key) {
+            key = other.to_owned();
+        }
+        let (other, _) = self.stand_in(&key, false)?;
+        let office = self.office(false)?;
+        // A substitute that Windows names itself does not depend on what the file says.
+        Some(if other == name_key(office.stand_in(&key)) {
+            name_key(office.heading_stand_in(&key))
+        } else {
+            other
+        })
+    }
+
     /// Whether Word takes a family for an East Asian one. An installed font says so by its code pages.
     /// For a missing one the font counts that stands in for it, and names that Word knows.
     pub fn east_asian_family(&self, family: &str) -> bool {
@@ -582,7 +599,7 @@ impl Fonts {
         let (Some(office), Some(record)) = (self.office(drawing), self.records.get(&font)) else {
             return Vec::new();
         };
-        let families = office.helpers(script, &record.names, record.info.panose);
+        let families = office.helpers(script, &record.names, &record.info);
         let best = |family: &&str| {
             let key = name_key(family);
             let named = self.records.iter().filter(|(_, r)| r.names.contains(&key));
@@ -600,14 +617,14 @@ impl Fonts {
         families.iter().filter_map(best).collect()
     }
 
-    /// Whether emoji have the colours of their font. Excel prints their outlines in black.
-    pub fn draws_colors(&self) -> bool {
-        let printer = |office: &OfficeFonts| office.measures_on_printer();
-        !self.office.as_deref().is_some_and(printer)
+    /// The colours of emoji in the program that the document follows.
+    pub fn emoji_colors(&self) -> EmojiColors {
+        let office = self.office.as_deref();
+        office.map_or(EmojiColors::Shaded, OfficeFonts::emoji)
     }
 
     /// Whether missing fonts and characters are replaced as an Office program does.
-    pub(crate) fn follows_office(&self) -> bool {
+    pub fn follows_office(&self) -> bool {
         self.office.is_some()
     }
 

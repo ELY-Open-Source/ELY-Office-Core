@@ -11,6 +11,9 @@ pub(crate) struct DocumentFonts {
     pub(crate) defaults: ScriptFonts,
     /// The other text defaults, for text without a style such as headers.
     pub(crate) format: Format,
+    /// The paragraph settings of text without a style, where a conversion to Word needs them.
+    pub(crate) flow: eoc_model::ParagraphFlow,
+    pub(crate) alignment: Option<eoc_model::Alignment>,
     /// By the key of the paragraph style.
     pub(crate) styles: BTreeMap<String, ScriptFonts>,
 }
@@ -119,4 +122,67 @@ pub(crate) fn write(parts: &mut Parts, fonts: &DocumentFonts) -> Result<()> {
     let result = edits.apply(&source)?;
     drop(tree);
     odf::add_styles(parts, result)
+}
+
+/// The text defaults of a document and the fonts of its paragraph styles. The flag says whether all
+/// of its paragraph settings are known.
+pub(crate) fn read(parts: &Parts) -> Result<(DocumentFonts, bool)> {
+    let mut result = DocumentFonts::default();
+    if !parts.contains(STYLES) {
+        return Ok((result, true));
+    }
+    let content = xml::parse(parts.text(CONTENT)?)?;
+    let sheet = xml::parse(parts.text(STYLES)?)?;
+    let fonts = text::Fonts::new(content.root_element(), Some(sheet.root_element()));
+    let mut known = true;
+    let Some(styles) = child(sheet.root_element(), OFFICE, "styles")? else {
+        return Ok((result, known));
+    };
+    let of = |node: Node<'_, '_>| -> Result<ScriptFonts> {
+        Ok(child(node, STYLE, "text-properties")?
+            .map(|props| fonts.named(props).map(|name| name.map(str::to_owned)))
+            .unwrap_or_default())
+    };
+    let default = styles.children().find(|n| {
+        n.has_tag_name((STYLE, "default-style"))
+            && n.attribute((STYLE, "family")) == Some("paragraph")
+    });
+    if let Some(default) = default {
+        result.defaults = of(default)?;
+        if let Some(props) = child(default, STYLE, "paragraph-properties")? {
+            result.alignment = properties::alignment(props);
+            match flow::read_text(props) {
+                Ok(flow) => result.flow = flow,
+                Err(Error::Unsupported) => known = false,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let all: BTreeMap<_, _> = styles
+        .children()
+        .filter(|n| kind(*n) == Some(StyleKind::Paragraph))
+        .filter_map(|n| Some((n.attribute((STYLE, "name"))?, n)))
+        .collect();
+    for (&name, &style) in &all {
+        let mut own = of(style)?;
+        if own.iter().all(Option::is_none) {
+            continue;
+        }
+        // Each script looks for its font on its own, so the style states all of them.
+        let mut next = style.attribute((STYLE, "parent-style-name"));
+        for _ in 0..256 {
+            let Some(parent) = next.and_then(|name| all.get(name)) else {
+                break;
+            };
+            for (slot, family) in own.iter_mut().zip(of(*parent)?) {
+                *slot = slot.take().or(family);
+            }
+            next = parent.attribute((STYLE, "parent-style-name"));
+        }
+        for (slot, family) in own.iter_mut().zip(&result.defaults) {
+            *slot = slot.take().or_else(|| family.clone());
+        }
+        result.styles.insert(name.to_owned(), own);
+    }
+    Ok((result, known))
 }

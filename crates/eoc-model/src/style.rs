@@ -78,6 +78,8 @@ pub struct Format {
     pub caps: Option<bool>,
     /// Show small letters as smaller capitals, unless `caps` is set.
     pub small_caps: Option<bool>,
+    /// The direction Word orders a run in. Without it a run goes from left to right, whatever its letters are.
+    pub rtl: Option<bool>,
     /// Rise of raised or lowered text in 1/100000 of the type size, as DrawingML states it.
     /// `script` names the positions of Word and Excel instead.
     pub baseline: Option<i32>,
@@ -207,6 +209,7 @@ impl Model {
             resolved.strike = resolved.strike.or(format.strike);
             resolved.caps = resolved.caps.or(format.caps);
             resolved.small_caps = resolved.small_caps.or(format.small_caps);
+            resolved.rtl = resolved.rtl.or(format.rtl);
             resolved.baseline = resolved.baseline.or(format.baseline);
             if resolved.alt_language.is_none() {
                 resolved.alt_language.clone_from(&format.alt_language);

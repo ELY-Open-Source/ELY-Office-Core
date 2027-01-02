@@ -334,7 +334,9 @@ impl Swap {
             }
             let mut pivots = table(model, owner)?.pivots().to_vec();
             for pivot in &mut pivots {
-                pivot.layout.source = self.reference(pivot.layout.source);
+                if pivot.layout.lost.is_none() {
+                    pivot.layout.source = self.reference(pivot.layout.source);
+                }
                 if intersection(pivot.output, self.range).is_some() {
                     let moved = self.whole(pivot.output);
                     pivot.output = moved.ok_or(ModelError::InvalidRange(pivot.output))?;

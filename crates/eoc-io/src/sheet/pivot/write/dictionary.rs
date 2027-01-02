@@ -32,6 +32,13 @@ impl Dictionary {
         }
         Ok(())
     }
+
+    /// Like `insert`, but the spelling of the records replaces that of the file.
+    fn respell(&mut self, item: &PivotItem, budget: &mut usize) -> Result<()> {
+        self.insert(item, budget)?;
+        self.values[self.indexes[item]].clone_from(item);
+        Ok(())
+    }
 }
 
 /// The distinct values of one source field.
@@ -343,7 +350,7 @@ fn collect(
         }
     }
     for item in cache.column(index as u32) {
-        source.items.insert(item, budget)?;
+        source.items.respell(item, budget)?;
     }
     let mut numbers = source.items.values.iter().filter_map(PivotItem::as_number);
     source.dated = dated && numbers.all(|n| datetime(n, system).is_ok())

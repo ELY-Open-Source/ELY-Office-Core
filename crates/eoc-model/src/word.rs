@@ -33,6 +33,8 @@ pub struct WordSettings {
     /// Inner cell margins and indent that a table without a style gets from the default table style.
     pub table_margins: [Option<u32>; 4],
     pub table_indent: Option<i32>,
+    /// A page border that counts from the text leaves the header or the footer outside.
+    pub borders_leave_out: [bool; 2],
 }
 
 impl WordSettings {
@@ -76,6 +78,16 @@ impl Model {
 
     pub fn set_plain_bold(&mut self, value: bool) {
         self.plain_bold = value;
+    }
+
+    /// Whether a workbook states its plain font exactly as a new one of Excel does, with the font and the
+    /// text color of the theme. Excel then labels rows and columns in a font of its own.
+    pub fn plain_of_office(&self) -> bool {
+        self.plain_of_office
+    }
+
+    pub fn set_plain_of_office(&mut self, value: bool) {
+        self.plain_of_office = value;
     }
 
     /// Set the text defaults of a source without Word settings. Its language is the document language.

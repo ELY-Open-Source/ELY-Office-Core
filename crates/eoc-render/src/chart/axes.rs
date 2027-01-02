@@ -1,6 +1,11 @@
 use super::{
-    Builder, ChartKind, LabelKind, Point, Rect, RenderError, Result, Shape, errors, ink, invalid,
-    series::Prepared, table, table::place_table, text,
+    Builder, ChartKind, LabelKind, Point, Rect, RenderError, Result, Shape,
+    depth::{Facing, Out},
+    errors, ink, invalid,
+    series::Prepared,
+    table,
+    table::place_table,
+    text,
 };
 use crate::MAX_EMU;
 use eoc_model::format::DateSystem;
@@ -193,7 +198,7 @@ pub(super) struct Field {
 
 /// The distance between an axis and its labels in ems. The same in Excel and PowerPoint 16.0.20625
 /// for sizes from 9 to 24 points.
-const BELOW: f64 = 0.635;
+pub(super) const BELOW: f64 = 0.635;
 const BESIDE: f64 = 0.928;
 /// How many points labels stick out of the space around the plot, and the ends of an upright axis.
 pub(super) const OVERHANG: f64 = 4.5;
@@ -317,6 +322,8 @@ struct Room {
     spacing: f64,
     digit: f64,
     across: bool,
+    /// Along an edge of a box in perspective.
+    slanted: bool,
 }
 
 impl Room {
@@ -327,6 +334,8 @@ impl Room {
             let label = first.max(last).max(6. * self.digit) * self.em;
             let beyond = (last * 0.5 + 2.8 * self.digit) * self.em - 4.6 * self.point;
             (self.length + beyond) / (1.25 * label)
+        } else if self.slanted {
+            (self.length / self.em - 2.11) / 1.11
         } else {
             let margin = (4. * self.point + 0.65 * self.em).min(10. * self.point);
             (self.length - margin) / (self.spacing * self.em)
@@ -694,6 +703,8 @@ impl Builder<'_> {
         } else {
             (0.5, 1.2)
         };
+        let facing = self.chart.look.view.as_ref().and_then(Facing::of);
+        let level = across && facing.is_none_or(|facing| facing.labels(true, false) == Out::Below);
         let room = Room {
             length: if across {
                 area.right - area.left
@@ -704,7 +715,8 @@ impl Builder<'_> {
             point: ink::PX_PER_PT,
             spacing,
             digit,
-            across,
+            across: level,
+            slanted: facing.is_some(),
         };
         let own = self.chart.series.iter();
         let percent = own
@@ -712,7 +724,7 @@ impl Builder<'_> {
             .any(|series| series.stacking == Stacking::Percent);
         scale(low, high, padding, &axis.look.scale, &mut |size, ends| {
             let mut widths = [0.; 2];
-            if across && labelled {
+            if level && labelled {
                 let span = (ends[1] - ends[0]).max(size);
                 for (width, value) in widths.iter_mut().zip(ends) {
                     let text = self.value_text(axis, slot, percent, value, span);
@@ -744,6 +756,7 @@ impl Builder<'_> {
         let chart = self.chart;
         let outer = self.plot;
         let mut room = outer;
+        let facing = chart.look.view.as_ref().and_then(Facing::of);
         let mut ends = Vec::new();
         self.grid = None;
         if let Some(axes) = self.axes[0].filter(|_| chart.look.table.is_some()) {
@@ -779,10 +792,12 @@ impl Builder<'_> {
                     labels.clear();
                     tiers.clear();
                 }
-                let reach = self.reach(axis, x, &labels, tiers.len())?;
+                let far = side(axes, axis, x, i != 0, scattered).far;
+                let edge = facing.map(|facing| facing.labels(x, !x && far));
+                let below = edge.map_or(x, |out| out == Out::Below);
+                let reach = self.reach(axis, below, &labels, tiers.len())?;
                 let out = if tiers.is_empty() { OVERHANG } else { 6. } * self.pt();
                 let mut extent = (reach.end - out).max(0.);
-                let far = side(axes, axis, x, i != 0, scattered).far;
                 let mut below = 0.;
                 if let Some(grid) = self.grid.as_mut().filter(|_| tabled) {
                     // The column of names lies where the labels on the left are.
@@ -803,7 +818,8 @@ impl Builder<'_> {
                 } else {
                     0.
                 };
-                if reach.level && !labels.is_empty() {
+                let beside = x && edge.is_some_and(|out| out != Out::Below);
+                if reach.level && !labels.is_empty() && !beside {
                     for (place, half) in reach.halves {
                         ends.push((x, axes.fraction(x, place), half));
                     }
@@ -824,6 +840,13 @@ impl Builder<'_> {
                     .filter(|&at| at_edge(at))
                     .map_or(0., |_| extent);
                 let counted = place.labels.map_or(0., |_| extent);
+                if let Some(out) = edge {
+                    if let Some((out, size)) = self.edge_space(axis, x, out, counted) {
+                        edges::beside_box(out, size + title, outer, &mut self.plot);
+                        edges::beside_box(out, size + title, outer, &mut room);
+                    }
+                    continue;
+                }
                 for (area, size) in [(&mut self.plot, taken), (&mut room, counted)] {
                     match (x, place.far) {
                         (true, false) => area.bottom -= size + title,
@@ -834,11 +857,15 @@ impl Builder<'_> {
                 }
             }
         }
-        let names = self.row_names_width()?;
+        let names = self.row_names_space()?;
         let sticks = ENDS * self.pt();
         let lead = table::LEAD * self.pt();
         for area in [&mut self.plot, &mut room] {
-            area.right -= names;
+            match names {
+                Some((out, size)) if facing.is_some() => edges::beside_box(out, size, outer, area),
+                Some((_, size)) => area.right -= size,
+                None => {}
+            }
             // The lower edge of a table stays where it is, however large the labels of the axis are.
             if let Some((axes, grid)) = self.axes[0].zip(self.grid.as_ref()) {
                 place_table(axes, outer, grid, lead, area);
@@ -867,8 +894,14 @@ impl Builder<'_> {
             self.choose(series, room)?;
             room = self.surround()?;
             // The steps follow the front of a box, which is smaller than its room.
-            if let Some((front, _)) = self.boxed_plot()? {
+            if let Some((front, depth)) = self.boxed_plot()? {
                 room = front;
+                if let Some(facing) = depth.facing() {
+                    let [wide, high] =
+                        [true, false].map(|x| depth.span(depth.edge(facing, front, x, false)));
+                    room.right = room.left + wide;
+                    room.bottom = room.top + high;
+                }
             }
         }
         self.plot.validate()?;
@@ -1167,7 +1200,8 @@ impl Builder<'_> {
                     if !x && depth.turned() {
                         std::mem::swap(&mut a, &mut b);
                     }
-                    let mut line = vec![a, depth.at(a, 1.), depth.at(b, 1.)];
+                    let [near, wall] = depth.ends();
+                    let mut line = vec![depth.at(a, near), depth.at(a, wall), depth.at(b, wall)];
                     if x && depth.below() {
                         line.remove(0);
                     }
@@ -1201,6 +1235,9 @@ impl Builder<'_> {
     fn axis(&mut self, slot: usize, axes: ChartAxes, axis: &Axis, x: bool) -> Result<()> {
         let mut plot = self.plot;
         if let Some(depth) = self.depth {
+            if let Some(facing) = depth.facing() {
+                return self.edge_axis(slot, (axes, axis, x), (depth, facing));
+            }
             if x && depth.below() {
                 return Ok(());
             }
@@ -1482,5 +1519,6 @@ fn dates(domain: Domain, stored: &AxisScale, [left, right]: [f64; 2], between: b
     }
 }
 
+mod edges;
 #[cfg(test)]
 mod tests;

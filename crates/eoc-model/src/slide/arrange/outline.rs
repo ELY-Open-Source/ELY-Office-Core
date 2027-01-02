@@ -11,6 +11,11 @@ pub struct SlideTransform {
 }
 
 impl SlideTransform {
+    /// The steps on the slide for one unit along each edge of the object.
+    pub fn axes(&self) -> [Point; 2] {
+        [self.x, self.y]
+    }
+
     pub(super) fn new(frame: Frame, rect: SlideRect) -> Self {
         Self {
             origin: frame.at([-0.5, -0.5]),
@@ -61,6 +66,15 @@ impl SlideTransform {
     /// Slide EMU covered by one object EMU along each of the object's axes.
     pub fn zoom(self) -> [f64; 2] {
         [self.x, self.y].map(|v| v[0].hypot(v[1]))
+    }
+
+    /// The same map for an object that was already enlarged by `zoom`.
+    pub fn enlarged(self, [x, y]: [f64; 2]) -> Self {
+        Self {
+            origin: self.origin,
+            x: self.x.map(|v| v / x),
+            y: self.y.map(|v| v / y),
+        }
     }
 
     /// An odd number of flips. Text ignores the mirroring.

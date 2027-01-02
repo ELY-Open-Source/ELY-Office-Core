@@ -214,6 +214,29 @@ impl Model {
         self.add_issue(issue, None)
     }
 
+    /// Goes back to the issues before a header was read. Only names of settings that are not drawn stay, without
+    /// an object, because nothing in a header may lock the body.
+    pub fn settle_header_issues(&mut self, before: &Self) -> Result<(), ModelError> {
+        let mut named = Vec::new();
+        for (key, rows) in &self.issues {
+            let known = before.issues.get(key).map_or(0, |rows| rows.len());
+            named.extend(
+                rows.iter()
+                    .skip(known)
+                    .filter(|issue| issue.kind == DiagnosticKind::UnknownLayoutOption)
+                    .cloned(),
+            );
+        }
+        self.issues = before.issues.clone();
+        for mut issue in named {
+            if let Location::Source { object, .. } = &mut issue.location {
+                *object = None;
+                self.add_issue(issue, None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Names a setting of text that is kept in the source but not drawn. The location has no object
     /// for text outside the body, such as a header or a note.
     pub fn report_text_setting(
@@ -607,6 +630,12 @@ pub struct WordFonts {
 }
 
 impl WordFonts {
+    /// The family of a number in a run from right to left.
+    fn number<'a>(&'a self, theme: Option<&'a Theme>) -> Option<&'a str> {
+        let bound = self.theme_slots[0].and_then(|slot| theme.map(|theme| theme.font(slot)));
+        bound.or(self.ascii.as_deref())
+    }
+
     /// The declared family for one character by ISO/IEC 29500-1 §17.3.2.26. A paragraph mark is U+000D.
     pub fn family<'a>(&'a self, c: char, theme: Option<&'a Theme>) -> Option<&'a str> {
         let face = |at: usize, raw: &'a Option<Arc<str>>| {
@@ -618,7 +647,9 @@ impl WordFonts {
         let ansi = face(1, &self.ansi);
         let asian = face(2, &self.asian);
         if self.cs || self.rtl {
-            return face(3, &self.complex);
+            // Word 16.0.20625 takes this font where neither the run nor the theme names one.
+            let unnamed = (!self.inherit_missing).then_some("Times New Roman");
+            return face(3, &self.complex).or(unnamed);
         }
         if asian == Some("Times New Roman") && ascii.is_some() && ascii == ansi {
             return ascii;
@@ -810,6 +841,7 @@ impl Model {
         let styled = self.styled_formats(id, direct)?;
         let runs = self.font_runs((id, None), value);
         let mut resolve = run_at(
+            value,
             self.theme(),
             inherited.font_family.as_deref(),
             runs.as_deref(),
@@ -1094,15 +1126,57 @@ fn check_font(
     }
 }
 
+/// Finds the numbers of right-to-left runs, which Word 16.0.20625 sets in the normal font: digits with
+/// the points and commas between them, but not behind Latin letters.
+#[derive(Default)]
+struct Numbers {
+    run: Option<usize>,
+    latin: bool,
+}
+
+impl Numbers {
+    /// Visits ascending offsets of `text`.
+    fn holds(&mut self, text: &str, run: &Range<usize>, at: usize, c: char) -> bool {
+        if self.run.replace(run.start) != Some(run.start) {
+            self.latin = false;
+        }
+        if c.is_alphabetic() {
+            self.latin = !matches!(
+                c as u32,
+                0x590..=0x8ff
+                    | 0xfb1d..=0xfdff
+                    | 0xfe70..=0xfeff
+                    | 0x10800..=0x10fff
+                    | 0x1e800..=0x1efff
+            );
+        }
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        let between = |before: &str, after: &str| {
+            digit(before.chars().next_back()) && digit(after.chars().nth(1))
+        };
+        let joined = matches!(c, '.' | ',')
+            && text
+                .get(run.start..at)
+                .zip(text.get(at..run.end.min(text.len())))
+                .is_some_and(|(before, after)| between(before, after));
+        !self.latin && (c.is_ascii_digit() || joined)
+    }
+}
+
+/// The family of a character, its direct format, and whether Word sets it upright in spite of it.
+type Resolved<'a> = (Option<&'a str>, Option<&'a Format>, bool);
+
 // Both callers visit ascending byte offsets. Diagnostics visit scalars and layout visits graphemes.
 fn run_at<'a>(
+    text: &'a str,
     theme: Option<&'a Theme>,
     inherited: Option<&'a str>,
     runs: Option<&'a FontRuns>,
     formats: &'a [TextFormat],
     explicit: &'a [TextFormat],
     fallback: Option<&'a WordFonts>,
-) -> impl FnMut(usize, char) -> (Option<&'a str>, Option<&'a Format>) + 'a {
+) -> impl FnMut(usize, char) -> Resolved<'a> + 'a {
+    let mut numbers = Numbers::default();
     let mut overrides = formats.iter().peekable();
     let mut source = runs
         .into_iter()
@@ -1120,6 +1194,13 @@ fn run_at<'a>(
             .map(|s| &s.format);
         let raw = source.peek().copied().filter(|s| s.bytes.start <= at);
         let styled = direct.and_then(|f| f.font_family.as_deref());
+        let word = raw.and_then(|run| match &run.source {
+            FontSource::Word(faces) if faces.rtl => Some((run, faces)),
+            _ => None,
+        });
+        let number = word.is_some_and(|(run, _)| numbers.holds(text, &run.bytes, at, ch));
+        // Word slants the letters of such a run only if it is one of a complex script as well.
+        let upright = word.is_some_and(|(_, faces)| !faces.cs && !number);
         let family = if let Some(run) = raw {
             while direct_fonts.next_if(|s| s.bytes.end <= at).is_some() {}
             direct_fonts
@@ -1128,6 +1209,9 @@ fn run_at<'a>(
                 .filter(|s| s.bytes.start <= at)
                 .and_then(|s| s.format.font_family.as_deref())
                 .or_else(|| match &run.source {
+                    FontSource::Word(faces) if number => {
+                        faces.number(theme).or(styled).or(inherited)
+                    }
                     FontSource::Single(name) => Some(name.as_ref()),
                     FontSource::Word(faces) if faces.inherit_missing => {
                         faces.family(ch, theme).or(styled).or(inherited)
@@ -1140,7 +1224,7 @@ fn run_at<'a>(
                 .or(inherited)
                 .or_else(|| fallback.and_then(|faces| faces.family(ch, theme)))
         };
-        (family, direct)
+        (family, direct, upright)
     }
 }
 
@@ -1242,6 +1326,7 @@ impl Model {
             return Ok(result);
         }
         let mut resolve = run_at(
+            value,
             self.theme(),
             inherited.font_family.as_deref(),
             runs.as_deref(),
@@ -1249,7 +1334,7 @@ impl Model {
             direct,
             fallback,
         );
-        let mut active: Option<(Option<&str>, Option<&Format>)> = None;
+        let mut active: Option<Resolved<'_>> = None;
         let mut start = 0;
         let points = value
             .grapheme_indices(true)
@@ -1258,8 +1343,11 @@ impl Model {
             if active == next {
                 continue;
             }
-            if let Some((family, direct)) = active {
-                let format = effective(&inherited, direct.unwrap_or(&blank), family);
+            if let Some((family, direct, upright)) = active {
+                let mut format = effective(&inherited, direct.unwrap_or(&blank), family);
+                if upright && format.italic == Some(true) {
+                    format.italic = Some(false);
+                }
                 if format != blank {
                     if let Some(last) = result.last_mut()
                         && last.bytes.end == start
@@ -1287,7 +1375,7 @@ impl Model {
 fn check_runs<'a>(
     issues: &mut Vec<Diagnostic>,
     fonts: &BTreeMap<String, BTreeSet<char>>,
-    text: &str,
+    text: &'a str,
     (inherited, theme, fallback): (Option<&'a str>, Option<&'a Theme>, Option<&'a WordFonts>),
     runs: Option<&'a FontRuns>,
     (formats, explicit): (&'a [TextFormat], &'a [TextFormat]),
@@ -1311,7 +1399,7 @@ fn check_runs<'a>(
     {
         switch(0, inherited);
     } else {
-        let mut resolve = run_at(theme, inherited, runs, formats, explicit, fallback);
+        let mut resolve = run_at(text, theme, inherited, runs, formats, explicit, fallback);
         for (at, ch) in text.char_indices().filter(|(_, ch)| !ch.is_control()) {
             switch(at, resolve(at, ch).0);
         }

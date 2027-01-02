@@ -1,5 +1,6 @@
 use eoc_model::{
-    Column, DocumentGrid, GridKind, NumberFormat, Orientation, Page, Section, SectionBreak,
+    Column, DocumentGrid, GridKind, LineNumbers, LineRestart, NumberFormat, Orientation, Page,
+    Section, SectionBreak, Theme,
 };
 use roxmltree::Node;
 
@@ -43,11 +44,29 @@ fn integer(raw: &str) -> Result<u32> {
     raw.trim_ascii().parse().map_err(|_| Error::InvalidPackage)
 }
 
-fn dimensions(node: Node<'_, '_>, w: &str, mirror: bool) -> Result<Page> {
-    let mut page = Page {
+/// The page that Word 16.0.20625 takes where a file names no size and no margins.
+fn unnamed(mirror: bool) -> Page {
+    Page {
+        width: 12240,
+        height: 15840,
+        left: 1800,
+        right: 1800,
         mirror,
         ..Page::default()
-    };
+    }
+}
+
+/// The section of text behind which the file has no section properties.
+pub(super) fn implied(flags: Flags) -> Section {
+    Section {
+        page: unnamed(flags.mirror),
+        different_even: flags.even,
+        ..Section::default()
+    }
+}
+
+fn dimensions(node: Node<'_, '_>, w: &str, mirror: bool) -> Result<Page> {
+    let mut page = unnamed(mirror);
     if let Some(size) = one(node, w, "pgSz")? {
         page.width = measure(size.attribute((w, "w")), page.width)?;
         page.height = measure(size.attribute((w, "h")), page.height)?;
@@ -138,7 +157,33 @@ pub(super) fn grid_name(kind: &GridKind) -> &'static str {
     }
 }
 
-pub(super) fn read(node: Node<'_, '_>, w: &str, flags: Flags) -> Result<Section> {
+/// Nothing for a section that states no step, for which Word shows no numbers.
+fn line_numbers(node: Node<'_, '_>, w: &str) -> Result<Option<LineNumbers>> {
+    let attr = |key| node.attribute((w, key));
+    let every = attr("countBy").map(integer).transpose()?.unwrap_or(0);
+    let every = u16::try_from(every).map_err(|_| Error::InvalidPackage)?;
+    if every == 0 {
+        return Ok(None);
+    }
+    Ok(Some(LineNumbers {
+        every,
+        start: attr("start").map(integer).transpose()?.unwrap_or(0),
+        distance: Some(measure(attr("distance"), 0u32)?).filter(|&twips| twips > 0),
+        restart: match attr("restart") {
+            None | Some("newPage") => LineRestart::Page,
+            Some("newSection") => LineRestart::Section,
+            Some("continuous") => LineRestart::Never,
+            _ => return Err(Error::InvalidPackage),
+        },
+    }))
+}
+
+pub(super) fn read(
+    node: Node<'_, '_>,
+    w: &str,
+    flags: Flags,
+    theme: Option<&Theme>,
+) -> Result<Section> {
     let mut section = Section {
         notes: super::notes::read(node, w)?,
         vertical_alignment: match one(node, w, "vAlign")? {
@@ -155,6 +200,12 @@ pub(super) fn read(node: Node<'_, '_>, w: &str, flags: Flags) -> Result<Section>
         different_first: flag(node, w, "titlePg")?,
         different_even: flags.even,
         grid: one(node, w, "docGrid")?.map(|n| grid(n, w)).transpose()?,
+        borders: one(node, w, "pgBorders")?
+            .and_then(|node| crate::word::flow::page_borders(node, w, theme)),
+        line_numbers: match one(node, w, "lnNumType")? {
+            Some(node) => line_numbers(node, w)?,
+            None => None,
+        },
         ..Section::default()
     };
     if let Some(kind) = one(node, w, "type")? {
@@ -189,6 +240,14 @@ pub(super) fn break_name(value: SectionBreak) -> &'static str {
         SectionBreak::NextColumn => "nextColumn",
         SectionBreak::OddPage => "oddPage",
         SectionBreak::EvenPage => "evenPage",
+    }
+}
+
+pub(super) fn restart_name(value: LineRestart) -> &'static str {
+    match value {
+        LineRestart::Page => "newPage",
+        LineRestart::Section => "newSection",
+        LineRestart::Never => "continuous",
     }
 }
 

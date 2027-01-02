@@ -2,10 +2,11 @@
 //! A cache names its table or pivot tables, and their filters hold the choice. For pivot tables the
 //! cache repeats it, and Excel takes that copy when it refreshes them.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use eoc_model::{
-    DateSystem, Model, Object, ObjectId, PivotItem, PivotSource, SheetDrawing, SheetGraphic,
-    Slicer, SlicerMarks, SlicerSource, Timeline, TimelineLevel,
+    DateSystem, Model, Object, ObjectId, PivotItem, PivotRest, PivotSource, SheetDrawing,
+    SheetGraphic, Slicer, SlicerMarks, SlicerSource, Timeline, TimelineLevel,
 };
 use roxmltree::Node;
 
@@ -18,8 +19,10 @@ use crate::xml::{self, Edits, escape};
 use crate::{Error, Parts, Result};
 
 mod build;
+mod styles;
 pub(super) use build::attach;
-use build::{add_caches, pivot_list};
+use build::{add_caches, listed, pivot_list};
+pub(super) use styles::looks;
 
 const SLICER: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 const TABLE: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
@@ -79,7 +82,13 @@ fn pivots(cache: Node<'_, '_>, tabs: &BTreeMap<String, ObjectId>) -> Result<Opti
         .children()
         .find(|n| n.has_tag_name((ns, "pivotTables")))
     else {
-        return Ok(None);
+        let field = decode_name(cache.attribute("sourceName").ok_or(Error::InvalidXml)?)?;
+        let (pivots, rest) = (Vec::new(), None);
+        return Ok(Some(PivotSource {
+            pivots,
+            field,
+            rest,
+        }));
     };
     let mut pivots = Vec::new();
     for node in list
@@ -93,7 +102,11 @@ fn pivots(cache: Node<'_, '_>, tabs: &BTreeMap<String, ObjectId>) -> Result<Opti
         pivots.push((sheet, decode_name(required("name")?)?));
     }
     let field = decode_name(cache.attribute("sourceName").ok_or(Error::InvalidXml)?)?;
-    Ok((!pivots.is_empty()).then_some(PivotSource { pivots, field }))
+    Ok((!pivots.is_empty()).then_some(PivotSource {
+        pivots,
+        field,
+        rest: None,
+    }))
 }
 
 fn targets(book: &Opc<'_>, from: &str, kind: &str) -> Result<Vec<String>> {
@@ -215,6 +228,47 @@ struct Settings {
     marks: SlicerMarks,
 }
 
+/// Reads the state of a cache whose pivot tables are gone. Returns whether the source is complete.
+fn completed(book: &Opc<'_>, root: Node<'_, '_>, source: &mut PivotSource) -> Result<bool> {
+    if !source.pivots.is_empty() {
+        return Ok(true);
+    }
+    let system = super::settings::read(book)?.date_system;
+    let mut rest = PivotRest::default();
+    if root.tag_name().namespace() == Some(TABLE) {
+        let state = within(root, "state").ok_or(Error::InvalidXml)?;
+        let days = |name: &str| {
+            let node = within(state, name)?;
+            let end = |key| node.attribute(key).and_then(|text| day(text, system));
+            Some([end("startDate")?, end("endDate")?])
+        };
+        rest.days = days("selection");
+        // The bounds end with the first day of a year, and `timelines::bounds` adds one day to the last.
+        rest.bounds = days("bounds").map(|[first, end]| [first, end - 2]);
+        source.rest = Some(Arc::new(rest));
+        return Ok(true);
+    }
+    let node = |name: &str| root.descendants().find(|n| n.has_tag_name((SLICER, name)));
+    let (Some(tabular), Some(list)) = (node("tabular"), node("items")) else {
+        return Ok(false);
+    };
+    let id = tabular.attribute("pivotCacheId").ok_or(Error::InvalidXml)?;
+    let (shared, format) = match shared_field(book, id, &source.field, system, book.parts) {
+        Err(Error::Unrepresentable) => return Ok(false),
+        found => found?,
+    };
+    for item in list.children().filter(|n| n.has_tag_name((SLICER, "i"))) {
+        let place = number(item.attribute("x").ok_or(Error::InvalidXml)?)?;
+        let value = shared.get(place as usize).ok_or(Error::InvalidXml)?;
+        rest.items
+            .push((value.clone(), flag(item, "s")? == Some(true)));
+    }
+    let code = super::pivot::format_code(book, system, format);
+    rest.format = code?.unwrap_or_else(|| "General".into());
+    source.rest = Some(Arc::new(rest));
+    Ok(true)
+}
+
 /// Reads the slicers of a worksheet.
 pub(super) fn read(book: &Opc<'_>, path: &str, sheets: &[(ObjectId, &str)]) -> Result<Slicers> {
     let parts = targets(book, path, "slicer")?;
@@ -229,7 +283,12 @@ pub(super) fn read(book: &Opc<'_>, path: &str, sheets: &[(ObjectId, &str)]) -> R
         if !root.has_tag_name((SLICER, "slicerCacheDefinition")) {
             return Err(Error::InvalidXml);
         }
-        if let Some(found) = cached(root, &tabs)? {
+        if let Some(mut found) = cached(root, &tabs)? {
+            if let SlicerSource::Pivots(source) = &mut found.0
+                && !completed(book, root, source)?
+            {
+                continue;
+            }
             let name = root.attribute("name").ok_or(Error::InvalidXml)?;
             caches.insert(name.to_owned(), found);
         }
@@ -285,7 +344,10 @@ pub(super) fn timelines(
     for part in targets(book, book.main, "timelineCache")? {
         let doc = xml::parse(book.xml(&part)?)?;
         let root = doc.root_element();
-        if let Some(source) = pivots(root, &tabs)? {
+        if let Some(mut source) = pivots(root, &tabs)? {
+            if !completed(book, root, &mut source)? {
+                continue;
+            }
             let name = root.attribute("name").ok_or(Error::InvalidXml)?;
             caches.insert(name.to_owned(), source);
         }
@@ -508,6 +570,17 @@ fn shared_items(
     system: DateSystem,
     out: &Parts,
 ) -> Result<Vec<PivotItem>> {
+    Ok(shared_field(book, cache, field, system, out)?.0)
+}
+
+/// The same with the number of the format of the field. The items of a group stand for its values.
+fn shared_field(
+    book: &Opc<'_>,
+    cache: &str,
+    field: &str,
+    system: DateSystem,
+    out: &Parts,
+) -> Result<(Vec<PivotItem>, u32)> {
     let staged = Opc::open(out)?;
     let ns = book.class.sheet();
     for part in targets(&staged, staged.main, "pivotCacheDefinition")? {
@@ -525,13 +598,53 @@ fn shared_items(
             if decode_name(node.attribute("name").ok_or(Error::InvalidXml)?)? != field {
                 continue;
             }
-            let list = child(node, "sharedItems")?.ok_or(Error::Unrepresentable)?;
+            let group = child(node, "fieldGroup")?;
+            let list = match group.map_or(Ok(None), |group| child(group, "groupItems"))? {
+                Some(keys) => keys,
+                None => child(node, "sharedItems")?.ok_or(Error::Unrepresentable)?,
+            };
             let mut budget = crate::MAX_EXPANDED_BYTES;
-            return super::pivot::items(list, system, &mut budget);
+            let format = node.attribute("numFmtId").map_or(Ok(0), number)?;
+            return Ok((super::pivot::items(list, system, &mut budget)?, format));
         }
     }
     // Excel would repair a slicer whose pivot tables have no such cache any more.
     Err(Error::Unrepresentable)
+}
+
+/// The fields that slicers and timelines hold: the worksheet, the pivot table, the field in small
+/// letters, and whether a timeline does.
+pub(super) type Held = BTreeSet<(String, String, String, bool)>;
+
+pub(super) fn held(book: &Opc<'_>) -> Result<Held> {
+    let mut all = Held::new();
+    let (doc, paths) = super::worksheets(book)?;
+    let list = child(doc.root_element(), "sheets")?.ok_or(Error::InvalidXml)?;
+    let tabs = super::children(list, "sheet").zip(&paths);
+    let tabs: BTreeMap<_, _> = tabs
+        .filter_map(|(tab, path)| Some((tab.attribute("sheetId")?, path)))
+        .collect();
+    for (ns, kind, timed) in [
+        (SLICER, "slicerCache", false),
+        (TABLE, "timelineCache", true),
+    ] {
+        for part in targets(book, book.main, kind)? {
+            let cache = xml::parse(book.xml(&part)?)?;
+            let Some(field) = cache.root_element().attribute("sourceName") else {
+                continue;
+            };
+            let field = decode_name(field)?.to_lowercase();
+            let pivots = cache.descendants();
+            for pivot in pivots.filter(|n| n.has_tag_name((ns, "pivotTable"))) {
+                let tab = pivot.attribute("tabId").and_then(|tab| tabs.get(tab));
+                if let (Some(path), Some(name)) = (tab, pivot.attribute("name")) {
+                    let name = decode_name(name)?.to_lowercase();
+                    all.insert(((*path).clone(), name, field.clone(), timed));
+                }
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// The items that every cache over pivot tables stores as without data.
@@ -595,6 +708,10 @@ fn items(
     let id = tabular.attribute("pivotCacheId").ok_or(Error::InvalidXml)?;
     let system = after.calculation_settings().date_system;
     let shared = shared_items(book, id, &fields.field, system, out)?;
+    let stored: BTreeSet<_> = shared.iter().collect();
+    if !choices.keys().all(|item| stored.contains(item)) {
+        return Err(Error::Unrepresentable);
+    }
     // A stored item without records keeps its place, chosen only while nothing narrows the field.
     let all = choices.values().all(|chosen| *chosen);
     let state = |place: u32| -> Result<bool> {
@@ -750,6 +867,174 @@ fn linked_now(
     }
 }
 
+/// The number by which slicers and timelines name a pivot cache.
+fn numbered(part: Node<'_, '_>) -> Result<Option<u32>> {
+    let mut nodes = part.descendants();
+    let found = nodes.find_map(|node| node.attribute("pivotCacheId"));
+    found.map(number).transpose()
+}
+
+/// The pivot cache in the file for every slicer or timeline whose last pivot table is gone, by the name
+/// of its own cache. These parts stay, because they hold its items.
+pub(super) fn spared(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+) -> Result<BTreeMap<String, String>> {
+    let mut alone = BTreeMap::new();
+    for (cache, source) in controlled(after) {
+        if let SlicerSource::Pivots(PivotSource {
+            rest: Some(rest), ..
+        }) = source
+        {
+            alone.insert(cache, rest);
+        }
+    }
+    let mut found = BTreeMap::new();
+    if alone.is_empty() {
+        return Ok(found);
+    }
+    let mut definitions = BTreeMap::new();
+    for part in targets(book, book.main, "pivotCacheDefinition")? {
+        if let Some(number) = numbered(xml::parse(book.xml(&part)?)?.root_element())? {
+            definitions.insert(number, part);
+        }
+    }
+    for [_, kind, ..] in KINDS {
+        for part in targets(book, book.main, kind)? {
+            let doc = xml::parse(book.xml(&part)?)?;
+            let root = doc.root_element();
+            let own = root
+                .attribute("name")
+                .filter(|name| alone.contains_key(name));
+            if let (Some(name), Some(number)) = (own, numbered(root)?)
+                && let Some(definition) = definitions.get(&number)
+            {
+                found.insert(name.to_owned(), definition.clone());
+            }
+        }
+    }
+    let (_, paths) = super::worksheets(book)?;
+    for (cache, rest) in alone {
+        // An object that is new in the file finds the cache by the report it had last.
+        let report = rest.report.as_ref().filter(|_| !found.contains_key(cache));
+        let Some(last) = report.map(|report| report.layout.anchor) else {
+            continue;
+        };
+        let place = before.order().iter().position(|id| *id == last.table);
+        if let Some(path) = place.and_then(|index| paths.get(index))
+            && let Some(definition) = super::pivot::definition_at(book, path, last)?
+        {
+            found.insert(cache.to_owned(), definition);
+        }
+    }
+    Ok(found)
+}
+
+/// Where the workbook lists a pivot cache.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Listed {
+    Reports,
+    Slicers,
+    Timelines,
+    Nowhere,
+}
+
+/// Lists every pivot cache where Excel expects it: with the reports, or in an extension for slicers or for
+/// timelines that have no report left. A cache that only such an object needed goes with the last one.
+pub(super) fn lists(book: &Opc<'_>, out: &mut Parts) -> Result<()> {
+    const DEFINITION: &str =
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
+    const RECORDS: &str =
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
+    let (ns, rel) = (book.class.sheet(), book.class.rel());
+    let mut changes = Vec::new();
+    {
+        let staged = Opc::open(out)?;
+        let caches = linked(&staged, staged.main, "pivotCacheDefinition")?;
+        if caches.is_empty() {
+            return Ok(());
+        }
+        let named = |kind: &str| -> Result<BTreeSet<u32>> {
+            let mut all = BTreeSet::new();
+            for part in targets(&staged, staged.main, kind)? {
+                all.extend(numbered(xml::parse(staged.xml(&part)?)?.root_element())?);
+            }
+            Ok(all)
+        };
+        let (slicers, timelines) = (named(KINDS[0][1])?, named(KINDS[1][1])?);
+        let main = xml::parse(staged.xml(staged.main)?)?;
+        for (id, part) in caches {
+            let mut entries = main.descendants();
+            let entry = entries.find(|node| {
+                node.has_tag_name((ns, "pivotCache")) && node.attribute((rel, "id")) == Some(&*id)
+            });
+            let Some(entry) = entry else {
+                continue;
+            };
+            let list = entry.parent_element().ok_or(Error::InvalidXml)?;
+            let now = match list.tag_name().namespace() {
+                Some(SLICER) => Listed::Slicers,
+                Some(TABLE) => Listed::Timelines,
+                _ => Listed::Reports,
+            };
+            let mut reports = false;
+            for from in staged.links.keys().filter(|from| *from != staged.main) {
+                reports |= targets(&staged, from, "pivotCacheDefinition")?.contains(&part);
+            }
+            let number = numbered(xml::parse(staged.xml(&part)?)?.root_element())?;
+            let has = |all: &BTreeSet<u32>| number.is_some_and(|number| all.contains(&number));
+            let wanted = if reports {
+                Listed::Reports
+            } else if has(&slicers) {
+                Listed::Slicers
+            } else if has(&timelines) {
+                Listed::Timelines
+            } else if now == Listed::Reports {
+                // Nobody knows why the file has it.
+                continue;
+            } else {
+                Listed::Nowhere
+            };
+            if now != wanted {
+                let key = entry.attribute("cacheId").ok_or(Error::InvalidXml)?;
+                let records = linked(&staged, &part, "pivotCacheRecords")?;
+                changes.push((id, part, key.to_owned(), records, wanted));
+            }
+        }
+    }
+    for (id, part, key, records, wanted) in changes {
+        let mut text = unlisted(out.text(book.main)?, rel, &id)?;
+        let entry =
+            format!(r#"<pivotCache xmlns="{ns}" xmlns:r="{rel}" cacheId="{key}" r:id="{id}"/>"#);
+        match wanted {
+            Listed::Slicers => {
+                let list = format!(r#"<x14:pivotCaches xmlns:x14="{SLICER}">|</x14:pivotCaches>"#);
+                let uri = "{876F7934-8845-4945-9796-88D515C7AA90}";
+                text = listed(&text, ns, uri, &list, &entry)?;
+            }
+            Listed::Timelines => {
+                let list = format!(
+                    r#"<x15:timelineCachePivotCaches xmlns:x15="{TABLE}">|</x15:timelineCachePivotCaches>"#
+                );
+                let uri = "{A2CB5862-8E78-49c6-8D9D-AF26E26ADB89}";
+                text = listed(&text, ns, uri, &list, &entry)?;
+            }
+            // A report never comes back to a cache without one.
+            Listed::Reports => return Err(Error::Unrepresentable),
+            Listed::Nowhere => {}
+        }
+        out.set(book.main, text)?;
+        if wanted == Listed::Nowhere {
+            for (link, records) in records {
+                discard(out, &part, &link, &records, RECORDS)?;
+            }
+            discard(out, book.main, &id, &part, DEFINITION)?;
+        }
+    }
+    Ok(())
+}
+
 fn names(model: &Model) -> Vec<(ObjectId, &str)> {
     let order = model.order().iter();
     order
@@ -766,7 +1051,7 @@ pub(super) fn sources(
     out: &mut Parts,
 ) -> Result<()> {
     drop_caches(book, [before, after], out)?;
-    add_caches(book, after, out)?;
+    add_caches(book, [before, after], out)?;
     let (tabs, now) = (tabs(book, &names(before))?, controlled(after));
     for part in targets(book, book.main, "slicerCache")? {
         if !out.contains(&part) {
@@ -943,7 +1228,7 @@ pub(super) fn same_field(a: &SlicerSource, b: &SlicerSource) -> bool {
 /// Whether two sources have no pivot table in common, so that their records may differ.
 fn apart(a: &SlicerSource, b: &SlicerSource) -> bool {
     matches!((a, b), (SlicerSource::Pivots(a), SlicerSource::Pivots(b))
-        if !a.pivots.iter().any(|pivot| b.pivots.contains(pivot)))
+        if !b.pivots.is_empty() && !a.pivots.iter().any(|pivot| b.pivots.contains(pivot)))
 }
 
 /// The text of a cache with the pivot tables that its objects control now, if they are others.
@@ -956,22 +1241,26 @@ fn relinked(
 ) -> Result<Option<String>> {
     let doc = xml::parse(source)?;
     let root = doc.root_element();
-    if pivots(root, tabs)?.is_none_or(|old| old == *fields) {
+    if pivots(root, tabs)?.is_none_or(|old| old.pivots == fields.pivots) {
         return Ok(None);
     }
     let ns = root.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    let old = root
+        .children()
+        .find(|n| n.has_tag_name((ns, "pivotTables")));
+    if fields.pivots.is_empty() {
+        let mut edits = Edits::default();
+        edits.replace(old.ok_or(Error::InvalidXml)?.range(), String::new());
+        return edits.apply(source).map(Some);
+    }
     let mut nodes = root.descendants();
     let stored = nodes.find_map(|node| node.attribute("pivotCacheId"));
     let (list, number) = pivot_list(book, after, ns, fields, out)?;
     if stored != Some(&*number.to_string()) {
         return Err(Error::Unrepresentable);
     }
-    let node = root
-        .children()
-        .find(|n| n.has_tag_name((ns, "pivotTables")))
-        .ok_or(Error::InvalidXml)?;
     let mut edits = Edits::default();
-    edits.set_inner(node, list)?;
+    edits.set_inner(old.ok_or(Error::InvalidXml)?, list)?;
     edits.apply(source).map(Some)
 }
 

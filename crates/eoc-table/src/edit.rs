@@ -1,5 +1,6 @@
 mod decimals;
 mod look;
+mod spread;
 pub(crate) use decimals::format_letters;
 pub use decimals::{change_decimals, decimal_places};
 pub use look::{BorderEdit, set_borders, set_font, set_rich_text, update_look};
@@ -8,7 +9,7 @@ use crate::rules::carry::{Carry, Way, follow};
 use crate::structured::{Written, settle};
 use crate::{
     formula,
-    workbook::{table, takes_formats},
+    workbook::{is_protected, table, takes_formats},
 };
 use eoc_model::{
     Cell, CellAddress, CellRange, CellValue, EditTarget, ModelError, Object, ObjectId, Table,
@@ -226,7 +227,8 @@ fn write_array(
     if sheet
         .pivots()
         .iter()
-        .any(|p| crate::calculation::overlaps(p.output, range))
+        .flat_map(|pivot| pivot.areas())
+        .any(|own| crate::calculation::overlaps(own, range))
     {
         return Err(ModelError::InvalidRange(range));
     }
@@ -344,6 +346,9 @@ fn continued(source: CellRange, filled: CellRange) -> CellRange {
     }
 }
 
+/// Repeats the source over the destination as Ctrl+D and Ctrl+R do in Excel: contents without series, the whole look, merged
+/// cells, conditional formats, validations and links. Notes stay behind. A protected worksheet that refuses formats
+/// takes the contents only.
 pub fn fill(
     tx: &mut Transaction<'_>,
     source: CellRange,
@@ -361,7 +366,13 @@ pub fn fill(
         return Err(ModelError::ResourceLimit);
     }
     let groups = crate::remap::fill_groups(from, target, source, destination)?;
+    let guarded = is_protected(tx.model(), destination.table);
     let contents_only = !takes_formats(tx.model(), destination.table);
+    let spread = spread::Spread {
+        source,
+        destination,
+    };
+    let merges = spread.merges(from)?;
     let mut result = target.clone();
     if !result.formula_regions().is_empty() {
         result.set_formula_regions(Vec::new()).map_err(error)?;
@@ -375,27 +386,20 @@ pub fn fill(
                 source.first_column + from_line(j, right, source.column_count),
             );
             let (row, column) = (destination.first_row + i, destination.first_column + j);
-            for (sheet, id, r, c) in [
-                (from, source.table, r, c),
-                (target, destination.table, row, column),
-            ] {
-                if !sheet.is_anchor(r, c)
-                    || sheet
-                        .cell(r, c)
-                        .is_some_and(|v| v.row_span != 1 || v.column_span != 1)
-                {
-                    return Err(ModelError::InvalidCell(CellAddress {
-                        table: id,
-                        row: r,
-                        column: c,
-                    }));
-                }
-            }
             let at = CellAddress {
                 table: destination.table,
                 row,
                 column,
             };
+            if (source.table, r, c) == (at.table, row, column) {
+                continue;
+            }
+            // Excel fills nothing when the destination holds merged cells.
+            if !target.is_anchor(row, column)
+                || target.cell(row, column).is_some_and(Cell::is_merged)
+            {
+                return Err(ModelError::InvalidCell(at));
+            }
             tx.model().check_edit_target(EditTarget::Cell(at))?;
             let Some(cell) = from.cell(r, c) else {
                 if contents_only {
@@ -404,6 +408,9 @@ pub fn fill(
                         .map_err(error)?;
                 } else {
                     result.remove(row, column);
+                    result
+                        .set_number_format(row, column, from.number_format(r, c).map(str::to_owned))
+                        .map_err(error)?;
                 }
                 continue;
             };
@@ -435,7 +442,8 @@ pub fn fill(
                     Cell {
                         text,
                         style,
-                        ..cell.clone()
+                        row_span: 1,
+                        column_span: 1,
                     },
                     value,
                 )
@@ -450,18 +458,34 @@ pub fn fill(
             }
         }
     }
-    let how = Carry {
-        from: source,
-        to: destination,
-        way: Way::Fill,
-        validations: true,
-        skip: false,
-        local: true,
-    };
-    let rules = &from.annotations().rules;
-    let sheets = [source.table, destination.table];
-    let read = |text: &str| crate::remap::localised(tx.model(), text, sheets).map(Some);
-    follow(&mut result, rules, how, read)?;
+    let links = !guarded || tx.model().sheet_permissions(destination.table).insert_links;
+    spread.links(from, &mut result, links && !contents_only)?;
+    if !contents_only {
+        spread.looks(from, &mut result, !guarded)?;
+        for area in merges {
+            result
+                .merge(
+                    area.first_row,
+                    area.first_column,
+                    area.row_count,
+                    area.column_count,
+                )
+                .map_err(error)?;
+        }
+        let how = Carry {
+            from: source,
+            to: destination,
+            way: Way::Fill,
+            // Excel leaves the validations of a protected worksheet as they are.
+            validations: !guarded,
+            skip: false,
+            local: true,
+        };
+        let rules = &from.annotations().rules;
+        let sheets = [source.table, destination.table];
+        let read = |text: &str| crate::remap::localised(tx.model(), text, sheets).map(Some);
+        follow(&mut result, rules, how, read)?;
+    }
     if !groups.is_empty() {
         result.set_formula_regions(groups).map_err(error)?;
         crate::remap::validate_tables(tx.model(), destination.table, &result)?;

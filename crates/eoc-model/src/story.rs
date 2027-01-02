@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crate::{
     CellAddress, CellDirection, CellLayout, Format, Model, ModelError, Object, ObjectId,
-    ParagraphFlow, ParagraphFormat, ParagraphProperties, Table, TableError, TextFormat,
-    Transaction,
+    ParagraphFlow, ParagraphFormat, ParagraphProperties, RunningPages, Table, TableError,
+    TextFormat, Transaction,
 };
 
 const MAX_DEPTH: usize = 16;
@@ -18,6 +18,12 @@ const MAX_DEPTH: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoryId {
     Cell(CellAddress),
+    /// A header or footer of the section that this paragraph opens. The plain runs of the section stay beside it.
+    Header {
+        section: ObjectId,
+        footer: bool,
+        pages: RunningPages,
+    },
 }
 
 impl StoryId {
@@ -25,6 +31,7 @@ impl StoryId {
     pub fn holder(self) -> ObjectId {
         match self {
             Self::Cell(cell) => cell.table,
+            Self::Header { section, .. } => section,
         }
     }
 
@@ -32,6 +39,7 @@ impl StoryId {
     fn emptied(self) -> ModelError {
         match self {
             Self::Cell(cell) => ModelError::CellContent(cell),
+            Self::Header { .. } => ModelError::InvalidLocation,
         }
     }
 }
@@ -107,6 +115,11 @@ impl Model {
         self.walk_from(self.order())
     }
 
+    /// These blocks and everything in the cells of their tables.
+    pub fn walk_blocks<'a>(&'a self, roots: &'a [ObjectId]) -> Walk<'a> {
+        self.walk_from(roots)
+    }
+
     fn walk_from<'a>(&'a self, roots: &'a [ObjectId]) -> Walk<'a> {
         Walk {
             model: self,
@@ -124,7 +137,10 @@ impl Model {
 
     /// The cell that holds this block directly.
     pub fn cell_of(&self, id: ObjectId) -> Option<CellAddress> {
-        self.story_of(id).map(|StoryId::Cell(cell)| cell)
+        match self.story_of(id)? {
+            StoryId::Cell(cell) => Some(cell),
+            StoryId::Header { .. } => None,
+        }
     }
 
     /// The layout of the cell around a block, which also holds what its table style gives to text.
@@ -158,12 +174,101 @@ impl Model {
                 };
                 Ok(table.story(cell.row, cell.column))
             }
+            StoryId::Header {
+                section,
+                footer,
+                pages,
+            } => {
+                let blocks = self.running.get(&(section, footer, pages));
+                Ok(blocks.map_or(&[], Vec::as_slice))
+            }
         }
+    }
+
+    /// Whether every block of a header or footer still says what it said before, perhaps in another section.
+    /// Writers ask this as long as they cannot write such blocks.
+    pub fn keeps_running_blocks(&self, before: &Self) -> bool {
+        self.running.iter().all(|(key, blocks)| {
+            let first = blocks.first().and_then(|&id| before.running_story(id));
+            let known = match first {
+                Some(story) => before
+                    .story(story)
+                    .is_ok_and(|old| old == blocks.as_slice()),
+                // Blocks that were added to a section of the file have no part yet.
+                None => before.section(key.0).is_none(),
+            };
+            known
+                && self.walk_from(blocks).all(|id| {
+                    let old = before.objects.get(&id);
+                    old.is_none_or(|old| self.objects.get(&id) == Some(old))
+                })
+        })
+    }
+
+    /// Whether any header or footer is held as blocks.
+    pub fn has_running_stories(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    /// The header or footer that holds this block at any depth.
+    pub fn running_story(&self, mut id: ObjectId) -> Option<StoryId> {
+        loop {
+            match self.story_of(id)? {
+                StoryId::Cell(cell) => id = cell.table,
+                story @ StoryId::Header { .. } => return Some(story),
+            }
+        }
+    }
+
+    /// Removes a header or footer with all its blocks.
+    pub(crate) fn drop_running(
+        &mut self,
+        key: (ObjectId, bool, RunningPages),
+    ) -> Result<(), ModelError> {
+        if let Some(blocks) = self.running.remove(&key) {
+            self.discard(&blocks)?;
+        }
+        Ok(())
+    }
+
+    /// Headers of a section go with its settings to another paragraph, except those that `keep` refuses.
+    pub(crate) fn move_headers(
+        &mut self,
+        from: ObjectId,
+        to: ObjectId,
+        keep: impl Fn(bool, RunningPages) -> bool,
+    ) -> Result<(), ModelError> {
+        for footer in [false, true] {
+            for pages in [RunningPages::Odd, RunningPages::Even, RunningPages::First] {
+                let key = (from, footer, pages);
+                if !keep(footer, pages) {
+                    self.drop_running(key)?;
+                } else if from != to
+                    && let Some(blocks) = self.running.remove(&key)
+                {
+                    let story = StoryId::Header {
+                        section: to,
+                        footer,
+                        pages,
+                    };
+                    for &id in &blocks {
+                        self.owners.insert(id, Owner::Story(story));
+                    }
+                    self.running.insert((to, footer, pages), blocks);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn story_mut(&mut self, story: StoryId) -> Result<&mut Vec<ObjectId>, ModelError> {
         match story {
             StoryId::Cell(cell) => Ok(self.table_mut(cell.table)?.story_mut(cell.row, cell.column)),
+            StoryId::Header {
+                section,
+                footer,
+                pages,
+            } => Ok(self.running.entry((section, footer, pages)).or_default()),
         }
     }
 
@@ -200,7 +305,7 @@ impl Model {
         }
     }
 
-    fn document_table(&self, id: ObjectId) -> Result<&Table, ModelError> {
+    pub(crate) fn document_table(&self, id: ObjectId) -> Result<&Table, ModelError> {
         match self.object(id)? {
             Object::Table(table)
                 if self.slide_of(id)?.is_none()
@@ -221,6 +326,46 @@ impl Model {
             holder = story.holder();
         }
         depth
+    }
+
+    /// Puts an object under an id that another state of the same document has given it.
+    pub(crate) fn insert_as(
+        &mut self,
+        id: ObjectId,
+        object: Object,
+        place: Place,
+    ) -> Result<(), ModelError> {
+        if self.entry(id).is_ok() {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.validate(None, &object, None)?;
+        match place {
+            Place::Body(index) => {
+                self.store(id, object, None);
+                self.edit_order().insert(index, id);
+            }
+            Place::Story { story, index } => {
+                self.store(id, object, None);
+                self.attach(story, index, id)?;
+            }
+            Place::ChartData(_) => return Err(ModelError::InvalidLocation),
+        }
+        Ok(())
+    }
+
+    /// Gives the text of a paragraph its runs, also where they are those of a divided one.
+    pub(crate) fn rebind(
+        &mut self,
+        id: ObjectId,
+        runs: crate::runs::Runs,
+    ) -> Result<(), ModelError> {
+        let entry = self.objects.get_mut(&id);
+        let entry = entry.ok_or(ModelError::MissingObject(id))?;
+        match &mut entry.divided {
+            Some(divided) => Arc::make_mut(divided).bind(runs),
+            None => entry.runs = runs,
+        }
+        Ok(())
     }
 
     fn attach(&mut self, story: StoryId, index: usize, id: ObjectId) -> Result<(), ModelError> {
@@ -249,6 +394,12 @@ impl Model {
                     return Err(ModelError::InvalidCell(cell));
                 }
                 Ok(table.story(row, column).len())
+            }
+            StoryId::Header { section, .. } => {
+                if self.paragraph_properties(section)?.section.is_none() {
+                    return Err(ModelError::InvalidLocation);
+                }
+                Ok(self.story(story)?.len())
             }
         }
     }

@@ -13,7 +13,13 @@ fn alike(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-fn names(item: &PivotItem, wanted: &Value, culture: Culture) -> bool {
+/// An item answers to its caption and to its own name.
+fn names(field: &PivotField, item: &PivotItem, wanted: &Value, culture: Culture) -> bool {
+    if let (Some(caption), Value::Text(wanted)) = (field.caption(item), wanted)
+        && alike(caption, wanted)
+    {
+        return true;
+    }
     match (item.value(), wanted) {
         (Value::Number(n), wanted) => scalar::numeric(wanted, culture).is_ok_and(|w| w == n),
         (Value::Text(text), Value::Text(wanted)) => alike(&text, wanted),
@@ -82,7 +88,8 @@ fn line(
                 .path
                 .iter()
                 .zip(wanted)
-                .all(|(item, wanted)| names(item, wanted, culture))
+                .zip(fields)
+                .all(|((item, wanted), field)| names(field, item, wanted, culture))
     })
 }
 
@@ -114,7 +121,8 @@ fn spoken(
                 let level = item
                     .path
                     .iter()
-                    .position(|item| names(item, &word, culture))?;
+                    .zip(fields.iter())
+                    .position(|(item, field)| names(field, item, &word, culture))?;
                 Some(fields.get(level)?.field)
             })
         });
@@ -154,14 +162,11 @@ pub(super) fn total(engine: &mut Engine<'_>, args: Args) -> Checked<Operand> {
         .pivots()
         .iter()
         .find(|pivot| {
-            let output = pivot.output;
-            let pages = pivot.layout.pages.len() as u32;
-            let gap = u32::from(pages > 0 && pivot.layout.report.is_some());
-            let filters = pages + gap;
-            (output.first_row + filters..output.first_row + output.row_count)
-                .contains(&area.first_row)
-                && (output.first_column..output.first_column + output.column_count)
-                    .contains(&area.first_column)
+            let (output, report) = (pivot.output, pivot.layout.report.is_some());
+            let pages = pivot.layout.page_size().0;
+            let filters = pages + u32::from(pages > 0 && report);
+            area.first_row >= output.first_row + filters
+                && pivot.covers(area.first_row, area.first_column)
         })
         .ok_or_else(absent)?;
     engine.dependency(pivot.output)?;
@@ -205,7 +210,7 @@ pub(super) fn total(engine: &mut Engine<'_>, args: Args) -> Checked<Operand> {
         let wanted = path(std::slice::from_ref(field), titles, &mut pairs)?;
         let shown = match (wanted.as_slice(), field.include.as_deref()) {
             ([], _) => true,
-            ([wanted], Some([only])) => names(only, wanted, culture),
+            ([wanted], Some([only])) => names(field, only, wanted, culture),
             _ => false,
         };
         if !shown {

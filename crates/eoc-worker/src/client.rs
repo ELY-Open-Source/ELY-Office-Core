@@ -917,7 +917,7 @@ impl Worker {
         self.open_shared(session, source, Some(credential))
     }
 
-    fn open_shared(
+    pub(super) fn open_shared(
         &mut self,
         session: SessionHandle,
         source: &ResourceRef,

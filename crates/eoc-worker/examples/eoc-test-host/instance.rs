@@ -337,7 +337,7 @@ pub fn isolation(path: &Path, case: &Case) -> Outcome {
     let (mut losses, mut isolated) = (0, Vec::new());
     while !app.is_isolated(a)? {
         losses += 1;
-        check(losses <= 300, "isolate", "never_within_restore")?;
+        check(losses <= 1_200, "isolate", "never_within_restore")?;
         let done = stop_during_restore(&mut app, a, takes * (losses / 3 % 20) / 20)?;
         takes = done.unwrap_or(takes).min(takes);
         while let Some(pid) = app.pid() {

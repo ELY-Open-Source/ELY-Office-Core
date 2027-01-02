@@ -520,6 +520,7 @@ fn clips_shadows_and_frames_of_tables_bound_the_hit_area() {
                 offset_emu: [0, 50 * PX],
                 blur_emu: 0,
                 rgba: RED,
+                ..Shadow::default()
             }),
             ..Default::default()
         },

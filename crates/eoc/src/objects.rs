@@ -31,15 +31,12 @@ impl BoundSnapshot {
                 )
                 .pop()
             });
-        let layout = if model.equation_stands_alone(id)? {
-            math::display
-        } else {
-            math::layout
-        };
-        layout(
+        math::sized(
             equation,
+            model.equation_sizes(id)?,
             fonts,
             inherited.as_ref().map_or(style, |r| &r.style),
+            model.equation_stands_alone(id)?,
         )
     }
 }

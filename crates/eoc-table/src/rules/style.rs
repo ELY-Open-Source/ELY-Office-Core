@@ -96,7 +96,7 @@ impl Evaluator<'_> {
             if !threshold.is_finite() || result.last().is_some_and(|&(last, _)| last > threshold) {
                 return Err(RuleError::InvalidRule);
             }
-            result.push((threshold, stop.rgb));
+            result.push((threshold, stop.color.rgb(self.snapshot.model())));
         }
         Ok(Scale(result))
     }

@@ -11,15 +11,23 @@ use regex::Regex;
 
 const HEADER: &str = include_str!("../include/eoc.h");
 const TYPES: &str = include_str!("../src/abi.rs");
-const SOURCES: [&str; 8] = [
+const SOURCES: [&str; 16] = [
     include_str!("../src/lib.rs"),
     include_str!("../src/buffer.rs"),
     include_str!("../src/document.rs"),
     include_str!("../src/engine.rs"),
+    include_str!("../src/find.rs"),
+    include_str!("../src/input.rs"),
+    include_str!("../src/quota.rs"),
     include_str!("../src/snapshot.rs"),
     include_str!("../src/task.rs"),
     include_str!("../src/view.rs"),
     include_str!("../src/worker.rs"),
+    include_str!("../src/worker/background.rs"),
+    include_str!("../src/worker/clip.rs"),
+    include_str!("../src/worker/content.rs"),
+    include_str!("../src/worker/input.rs"),
+    include_str!("../src/worker/view.rs"),
 ];
 
 macro_rules! layouts {
@@ -96,7 +104,7 @@ fn rust_layout() -> BTreeSet<String> {
         }
         eoc_task_info {
             size, version, kind, state, status, result, waited_ns, running_ns, phase, checkpoints,
-            read_bytes, written_bytes, revision, failed_cells,
+            read_bytes, written_bytes, revision, failed_cells, replaced,
         }
         eoc_selection { size, version, target, anchor, focus }
         eoc_viewport {
@@ -114,10 +122,35 @@ fn rust_layout() -> BTreeSet<String> {
         eoc_worker_state { size, version, document, revision, object_count }
         eoc_worker_file_options { size, version, path, path_length, credential, credential_length }
         eoc_worker_document_info {
-            size, version, document, revision, saved_revision, modified, read_only, has_file, recovered,
-            unsettled, reserved,
+            size, version, document, revision, saved_revision, object_count, app, input, format, variant,
+            modified, read_only, can_undo, can_redo, has_file, recovered, unsettled, reserved,
         }
         eoc_worker_lost { size, version, branch, document, path, status, reserved }
+        eoc_worker_hit { size, version, target, offset, kind, reserved }
+        eoc_worker_mark { size, version, target, corners, kind, reserved }
+        eoc_view_info {
+            size, version, revision, targets, ranges, composition, focused, can_go_back,
+        }
+        eoc_find_options {
+            size, version, expected, pattern, replacement, flags, scope, target, start, end,
+        }
+        eoc_worker_clip { size, version, clip, pictures, left_out, lost_changes, confidential }
+        eoc_clip_part { size, version, data, start, end, left_out }
+        eoc_clip_source {
+            size, version, format, year, data, length, start, end, locale, locale_length,
+        }
+        eoc_worker_pasted {
+            size, version, revision, left_out, changed_rules, lost_changes, reserved,
+        }
+        eoc_quotas {
+            size, version, memory, document_memory, task_memory, temporary_disk, high, low,
+            reserved_memory, retained_scratch, reclaim_ms, recovery_ms,
+        }
+        eoc_engine_usage {
+            size, version, memory, peak_memory, temporary_disk, running_tasks, queued_tasks,
+            pressure, reserved,
+        }
+        eoc_task_usage { size, version, held_bytes, peak_bytes, cancel_requested, reserved }
     }
 }
 

@@ -57,7 +57,8 @@ fn read(
 ) -> Result<()> {
     let mut groups = Reader::new(*remaining);
     groups.rows(sheet, 0, metadata)?;
-    groups.finish(table, remaining)
+    groups.finish(table, remaining)?;
+    Ok(())
 }
 
 #[test]

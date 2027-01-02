@@ -1,10 +1,13 @@
 //! Bars with depth. The front of their box is the plot area, and depth is a slanted shift.
 
 use super::{
-    Builder, ChartHit, ChartPoint, LabelKind, Point, Rect, Result, Shape, axes::OVERHANG, ink::Ink,
+    Builder, ChartHit, ChartPoint, LabelKind, Point, Rect, Result, Shape,
+    axes::{BELOW, OVERHANG},
+    depth::{Depth, Facing, Out, Space, cross, dot, middle, minus, unit},
+    ink::Ink,
     invalid,
 };
-use eoc_model::{Axis, BarShape, TickLabels, View3d};
+use eoc_model::{Axis, BarShape, TickLabels};
 use std::cmp::Ordering;
 use std::f64::consts::TAU;
 
@@ -18,102 +21,6 @@ const NAMES: f64 = 1.17;
 const NAMES_TAKEN: f64 = 0.61;
 /// Sides that stand in for a round body.
 const SIDES: usize = 64;
-
-/// Light on a face by the parts of its normal to the right, up and to the front.
-/// Measured in Excel 16.0.20625, like the highlight.
-const AMBIENT: f64 = 0.3745;
-const LIGHT: Space = [0.2655, 0.3855, 0.6255];
-const HIGHLIGHT: f64 = 42.;
-const SHARPNESS: i32 = 33;
-
-/// Right, up and to the front.
-type Space = [f64; 3];
-
-/// The depth of the box behind the plot area.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Depth {
-    length: f64,
-    /// How far one pixel of depth moves to the right and up.
-    right: f64,
-    up: f64,
-    rows: usize,
-    gap: f64,
-}
-
-impl Depth {
-    /// A point moved to a part of the depth, which is 0 in front and 1 at the back.
-    pub fn at(self, p: Point, part: f64) -> Point {
-        Point {
-            x: p.x + self.right * self.length * part,
-            y: p.y - self.up * self.length * part,
-        }
-    }
-
-    /// The middle and the half size of a body along the depth.
-    fn row(self, row: usize) -> [f64; 2] {
-        let slot = self.length / self.rows as f64;
-        [(row as f64 + 0.5) * slot, 0.5 * slot / (1. + self.gap)]
-    }
-
-    /// The part of the depth where the bodies of a row begin.
-    pub fn front(self, row: usize) -> f64 {
-        let [middle, half] = self.row(row);
-        (middle - half) / self.length
-    }
-
-    fn project(self, [right, up, front]: Space) -> Point {
-        Point {
-            x: right - self.right * front,
-            y: self.up * front - up,
-        }
-    }
-
-    /// Seen from the other side, the value axis stands at the back.
-    pub fn turned(self) -> bool {
-        self.right < 0.
-    }
-
-    /// Seen from below, the floor and everything along it are hidden.
-    pub fn below(self) -> bool {
-        self.up < 0.
-    }
-
-    fn faces(self, normal: Space) -> bool {
-        dot(normal, [self.right, self.up, 1.]) > 1e-9
-    }
-
-    fn lit(self, rgba: [u8; 4], normal: Space) -> [u8; 4] {
-        let view = unit([self.right, self.up, 1.]);
-        let sun = unit(LIGHT);
-        let half = unit([0, 1, 2].map(|i| view[i] + sun[i]));
-        let light = AMBIENT + dot(normal, LIGHT).max(0.);
-        let shine = HIGHLIGHT * dot(normal, half).max(0.).powi(SHARPNESS);
-        let [r, g, b, a] = rgba;
-        let [r, g, b] = [r, g, b].map(|c| (f64::from(c) * light + shine).round().min(255.) as u8);
-        [r, g, b, a]
-    }
-}
-
-fn dot(a: Space, b: Space) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn minus(a: Space, b: Space) -> Space {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross(a: Space, b: Space) -> Space {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn unit(a: Space) -> Space {
-    let length = dot(a, a).sqrt();
-    a.map(|v| v / length)
-}
 
 /// One bar before it is drawn, in pixels of the front of the box.
 #[derive(Clone, Copy, Debug)]
@@ -134,25 +41,23 @@ pub(super) struct Body {
 impl Body {
     /// Bodies farther away come first, and then those that the next one hides in part.
     fn order(&self, other: &Self, depth: Depth) -> Ordering {
-        let [right, up] = [depth.right, depth.up].map(|slant| if slant < 0. { -1. } else { 1. });
         let key = |body: &Self| {
-            let low = body.ends[0].min(body.ends[1]);
-            let high = body.ends[0].max(body.ends[1]);
-            if body.horizontal {
-                (
-                    -up * body.across[0],
-                    right * if right < 0. { high } else { low },
-                )
+            // Right, up and to the front.
+            let (beside, along, ends) = if body.horizontal {
+                (-body.across[0], 0, body.ends)
             } else {
-                (
-                    right * body.across[0],
-                    -up * if up < 0. { low } else { high },
-                )
-            }
+                (body.across[0], 1, body.ends.map(|end| -end))
+            };
+            let front = -depth.row(body.row)[0];
+            [
+                depth.near(2, [front; 2]),
+                depth.near(1 - along, [beside; 2]),
+                depth.near(along, ends),
+            ]
         };
-        let ((a, b), (c, d)) = (key(self), key(other));
-        let rows = other.row.cmp(&self.row);
-        rows.then(a.total_cmp(&c)).then(b.total_cmp(&d))
+        let (own, next) = (key(self), key(other));
+        let places = own.iter().zip(next);
+        places.fold(Ordering::Equal, |order, (a, b)| order.then(a.total_cmp(&b)))
     }
 
     /// The outline at one end, as far as the body is still wide there.
@@ -176,13 +81,6 @@ impl Body {
     }
 }
 
-fn middle(points: &[Space]) -> Space {
-    let sum = points.iter().fold([0.; 3], |sum, p| {
-        [sum[0] + p[0], sum[1] + p[1], sum[2] + p[2]]
-    });
-    sum.map(|v| v / points.len() as f64)
-}
-
 impl Builder<'_> {
     fn rows_axis(&self) -> Option<&Axis> {
         let look = &self.chart.look;
@@ -191,23 +89,29 @@ impl Builder<'_> {
         (!axis.hidden && axis.look.labels != TickLabels::None).then_some(axis)
     }
 
-    /// The space on the right that the names of series behind each other need.
-    pub(super) fn row_names_width(&mut self) -> Result<f64> {
-        // Names on the left share the space of the value axis.
-        let beside = |view: View3d| (0..=90).contains(&view.rotation);
-        let Some(axis) = self
-            .rows_axis()
-            .filter(|_| self.chart.look.view.is_some_and(beside))
-        else {
-            return Ok(0.);
+    /// The side on which the names of series behind each other need space, and how much.
+    pub(super) fn row_names_space(&mut self) -> Result<Option<(Out, f64)>> {
+        let (Some(axis), Some(view)) = (self.rows_axis(), self.chart.look.view) else {
+            return Ok(None);
+        };
+        let out = match Facing::of(&view) {
+            Some(facing) => facing.names(),
+            None if (0..=90).contains(&view.rotation) => Out::Right,
+            // Names on the left share the space of the value axis.
+            None => return Ok(None),
         };
         let font = self.font(&axis.look.text, self.em * 0.8);
         let data = self.data;
+        let over = OVERHANG * self.pt();
+        if out == Out::Below {
+            let line = self.measure("0", &font)?.1;
+            return Ok(Some((out, ((BELOW + line) * font.em - over).max(0.))));
+        }
         let mut wide = 0_f64;
         for row in &data.series {
             wide = wide.max(self.measure(&row.name, &font)?.0 * font.em);
         }
-        Ok((wide + NAMES_TAKEN * font.em - OVERHANG * self.pt()).max(0.))
+        Ok(Some((out, (wide + NAMES_TAKEN * font.em - over).max(0.))))
     }
 
     /// The names stand beside the floor at the middle of their rows.
@@ -218,11 +122,16 @@ impl Builder<'_> {
         if depth.below() {
             return Ok(());
         }
+        if let Some(facing) = depth.facing() {
+            let axis = axis.clone();
+            return self.edge_names(&axis, depth, facing);
+        }
         let mut font = self.font(&axis.look.text, self.em * 0.8);
         let turn = font.angle.take().unwrap_or(0.);
         let data = self.data;
         let line = self.measure("0", &font)?.1 * font.em;
-        let step = (depth.up * depth.length / depth.rows as f64).abs();
+        let corner = Point { x: 0., y: 0. };
+        let step = (depth.at(corner, 1.).y / depth.rows as f64).abs();
         // Names closer than a line leave some out.
         let skip = (line / step)
             .ceil()
@@ -291,6 +200,11 @@ impl Builder<'_> {
             tall *= ((categories + rows as f64) / 2.).floor() / categories;
         }
         let deep = share * if axes.horizontal { tall } else { 1. };
+        if let Some(facing) = Facing::of(&view) {
+            let (front, depth) = Depth::seen(&view, facing, [tall, deep], room, rows, gap);
+            front.validate()?;
+            return Ok(Some((front, depth)));
+        }
         let behind = [right, up].map(|slant| slant.abs() * (deep + BEHIND));
         let size = [1. + 2. * BORDER + behind[0], tall + 2. * BORDER + behind[1]];
         let scale = (wide / size[0]).min(high / size[1]);
@@ -307,13 +221,7 @@ impl Builder<'_> {
             bottom,
         };
         front.validate()?;
-        let depth = Depth {
-            length,
-            right,
-            up,
-            rows,
-            gap,
-        };
+        let depth = Depth::slanted(length, [right, up], rows, gap);
         Ok(Some((front, depth)))
     }
 
@@ -367,7 +275,10 @@ impl Builder<'_> {
             (!flat).then(|| unit(normal.map(|v| v * dot(normal, out).signum())))
         };
         let shown: Vec<Option<Space>> = (0..count)
-            .map(|i| normal(i).filter(|&n| depth.faces(n)))
+            .map(|i| {
+                let at = middle(&[near[i], near[(i + 1) % count], far[i]]);
+                normal(i).filter(|&n| depth.faces(n, at))
+            })
             .collect();
         let (ink, pen) = self.bar_look(point);
         let hidden = |i: usize| shown[(i + count - 1) % count].is_none();
@@ -399,7 +310,7 @@ impl Builder<'_> {
         });
         for (ring, normal) in [(&near, axis.map(|v| -v)), (&far, axis)] {
             let size = minus(ring[0], middle(ring));
-            if depth.faces(normal) && dot(size, size) > 1e-6 {
+            if depth.faces(normal, ring[0]) && dot(size, size) > 1e-6 {
                 self.face(point, ring, normal, &ink)?;
                 if let Some(pen) = &pen {
                     self.edges(point, ring, pen)?;
@@ -409,11 +320,18 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn face(&mut self, point: ChartPoint, face: &[Space], normal: Space, ink: &Ink) -> Result<()> {
+    pub(super) fn face(
+        &mut self,
+        point: ChartPoint,
+        face: &[Space],
+        normal: Space,
+        ink: &Ink,
+    ) -> Result<()> {
         let depth = self.depth.ok_or_else(invalid)?;
         let Some(rgba) = ink.plain() else {
             return Ok(());
         };
+        let at = middle(face);
         let points: Vec<_> = face.iter().map(|&p| depth.project(p)).collect();
         let mut area = Rect {
             left: f64::INFINITY,
@@ -429,7 +347,7 @@ impl Builder<'_> {
         }
         let gradient = ink.gradient(area).map(|mut gradient| {
             for stop in &mut gradient.stops {
-                stop.rgba = depth.lit(stop.rgba, normal);
+                stop.rgba = depth.lit(stop.rgba, normal, at);
             }
             gradient
         });
@@ -437,11 +355,16 @@ impl Builder<'_> {
             series: point.series,
             point: Some(point.point),
         };
-        let rgba = depth.lit(rgba, normal);
+        let rgba = depth.lit(rgba, normal, at);
         self.filled(Shape::Polygon(points), rgba, gradient, Some(hit), hit.point)
     }
 
-    fn edges(&mut self, point: ChartPoint, face: &[Space], pen: &super::ink::Pen) -> Result<()> {
+    pub(super) fn edges(
+        &mut self,
+        point: ChartPoint,
+        face: &[Space],
+        pen: &super::ink::Pen,
+    ) -> Result<()> {
         let depth = self.depth.ok_or_else(invalid)?;
         let points = face.iter().map(|&p| depth.project(p)).collect();
         let hit = ChartHit {

@@ -409,6 +409,8 @@ impl Page<'_, '_, '_> {
             if design != BoxDesign::default() {
                 model.set_box_design(id, design)?;
             }
+            // These files name one font for all letters of a run.
+            model.keep_shown_fonts(id, &formats)?;
         }
         Ok(Some(id))
     }

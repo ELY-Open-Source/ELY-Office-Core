@@ -394,3 +394,49 @@ fn unparsed_or_repeated_annotations_are_not_lost_by_confirming_a_copy() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn a_note_box_keeps_its_place_and_size_in_both_classes() -> Result<()> {
+    const ANCHOR: &str = "<x:Anchor>2, 128, 0, 5, 5, 64, 6, 13</x:Anchor>";
+    let drawing = "xl/vmlDrawing1.vml";
+    let plain = source(Xlsx(Transitional))?;
+    let shapes = part(&plain, drawing)?;
+    let moved = shapes.replace("<x:Anchor>2, 0, 1, 0, 4, 0, 5, 0</x:Anchor>", ANCHOR);
+    assert_ne!(moved, shapes);
+    let bytes = with_parts(&plain, &[(drawing, moved.as_bytes())])?;
+    let corners = |state: &Snapshot| {
+        let model = state.model();
+        let table = model.sheet_by_name("S2").map(|_| model.order()[0]).unwrap();
+        let (cell, id) = model.cell_comments(table).next().unwrap();
+        let place = model.cell_note_box(id).unwrap().unwrap();
+        place.at((cell.row, cell.column)).map(|corner| {
+            let [x, y] = corner.offset.map(|n| n / 9525);
+            (corner.row, corner.column, x, y)
+        })
+    };
+    let expected = [(0, 2, 128, 5), (6, 5, 64, 13)];
+    let (package, document) = Package::open(&bytes)?;
+    let state = document.snapshot()?;
+    assert_eq!(corners(&state), expected);
+
+    let strict = package
+        .plan_conversion(&state, Xlsx(Strict))?
+        .encode_confirmed()?;
+    let (package, document) = Package::open(&strict)?;
+    let state = document.snapshot()?;
+    assert_eq!(corners(&state), expected);
+    let back = package
+        .plan_conversion(&state, Xlsx(Transitional))?
+        .encode_confirmed()?;
+    assert!(part(&back, drawing)?.contains(ANCHOR));
+
+    let down = document.edit(state.version(), |tx| {
+        let sheet = tx.model().order()[0];
+        edit::resize(tx, sheet, edit::Axis::Rows, 0, 3, edit::Resize::Insert)
+    })?;
+    let expected = [(3, 2, 128, 5), (9, 5, 64, 13)];
+    assert_eq!(corners(&down), expected);
+    let saved = package.encode(&down)?;
+    assert_eq!(corners(&reopened(&saved, Xlsx(Strict))?), expected);
+    Ok(())
+}

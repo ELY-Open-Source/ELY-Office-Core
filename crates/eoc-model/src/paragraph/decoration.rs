@@ -86,6 +86,48 @@ impl ParagraphBorders {
     }
 }
 
+/// The pages of a section that show its border.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BorderPages {
+    #[default]
+    All,
+    First,
+    NotFirst,
+}
+
+/// Borders around the pages of a section, ECMA-376-1 §17.6.10. Only the four sides are used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PageBorders {
+    pub lines: ParagraphBorders,
+    /// Distances count from the text and not from the edge of the paper.
+    pub from_text: bool,
+    pub pages: BorderPages,
+    pub behind_text: bool,
+    /// The lower and the right side run from outside to inside like the other two.
+    pub mirrored: bool,
+}
+
+/// Where the count of lines begins again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineRestart {
+    #[default]
+    Page,
+    Section,
+    Never,
+}
+
+/// Numbers beside the lines of a section, ECMA-376-1 §17.6.8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LineNumbers {
+    /// Each line whose number is a multiple of this one shows it.
+    pub every: u16,
+    /// The number before the first line.
+    pub start: u32,
+    /// From the text in twips. Without it Word chooses the distance.
+    pub distance: Option<u32>,
+    pub restart: LineRestart,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ShadePattern {
     #[default]

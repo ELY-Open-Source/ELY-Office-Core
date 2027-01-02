@@ -1,7 +1,7 @@
 use eoc_model::{
     CalculatedValue, CellAddress, CellKind, CellValue, CommentId, DefinedName, Document, Model,
-    ModelError, Object, ObjectId, SheetPermissions, SheetProtection, SheetVisibility, Snapshot,
-    Table, Transaction, Version, WORKSHEET_COLUMNS, WORKSHEET_ROWS, Worksheet,
+    ModelError, Object, ObjectId, SheetDrawing, SheetPermissions, SheetProtection, SheetVisibility,
+    Snapshot, Table, Transaction, Version, WORKSHEET_COLUMNS, WORKSHEET_ROWS, Worksheet,
 };
 
 use crate::formula::{self, Reference, quote_sheet, valid_name, valid_sheet_name};
@@ -198,7 +198,8 @@ pub enum SheetImpact {
         name: String,
     },
     Object(ObjectId),
-    /// A control that loses its cells, or a slicer that goes with its table.
+    /// A control that loses its cells, a slicer that goes with its table, or a slicer or timeline that
+    /// stays without its pivot table.
     Drawing {
         sheet: ObjectId,
         index: usize,
@@ -232,7 +233,9 @@ impl SheetRemoval {
             }
             crate::controls::forget(tx, self.id)?;
             crate::slicers::forget(tx, self.id)?;
+            crate::slicers::leave(tx, self.id)?;
             rewrite(tx, self.id, SheetChange::Delete)?;
+            crate::pivot::lose_source(tx, self.id)?;
             tx.remove(self.id)?;
             Ok(())
         })
@@ -405,8 +408,12 @@ pub fn removal(snapshot: &Snapshot, id: ObjectId) -> Result<SheetRemoval, ModelE
                 impacts.push(SheetImpact::Sparkline(spark.anchor));
             }
         }
+        let bound = |drawing: &SheetDrawing| {
+            crate::slicers::shows_pivot_of(drawing, id)
+                && !crate::slicers::outlives(model, drawing, id)
+        };
         if sheet.plotted_ranges().any(|range| range.table == id)
-            || crate::slicers::shows_pivot_of(sheet, id)
+            || sheet.drawings().iter().any(bound)
         {
             impacts.push(SheetImpact::Object(key));
         }
@@ -418,6 +425,7 @@ pub fn removal(snapshot: &Snapshot, id: ObjectId) -> Result<SheetRemoval, ModelE
                 .filter(|(_, drawing)| {
                     crate::controls::uses(drawing, id)
                         || crate::slicers::belongs_to(model, drawing, id)
+                        || crate::slicers::shows_pivot_of(drawing, id)
                 })
                 .map(|(index, _)| SheetImpact::Drawing { sheet: key, index }),
         );

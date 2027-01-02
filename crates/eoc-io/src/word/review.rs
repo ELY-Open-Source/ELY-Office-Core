@@ -5,6 +5,7 @@ mod earlier;
 mod joined;
 mod place;
 mod render;
+mod rows;
 mod weave;
 mod write;
 
@@ -12,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    Comment, CommentId, CommentReply, CommentTarget, CommentThread, DiagnosticKind, Format,
-    Location, Model, ModelError, Object, ObjectId, PriorParagraph, ReviewEnd, ReviewMark,
+    Comment, CommentId, CommentReply, CommentSpot, CommentTarget, CommentThread, DiagnosticKind,
+    Format, Location, Model, ModelError, Object, ObjectId, PriorParagraph, ReviewEnd, ReviewMark,
     ReviewPart, Revision, RevisionId, RevisionKind, StyleId, TextFormat, review_end, review_list,
     review_parts,
 };
@@ -28,10 +29,11 @@ pub(super) use changes::tracked;
 pub(super) use earlier::write as write_earlier;
 pub(crate) use joined::join_source;
 pub(super) use place::carried;
+pub(super) use rows::ends_marked;
 pub(super) use write::{defer, write};
 
-pub(super) fn comment_marks(ns: &str, key: i64) -> (String, String) {
-    (place::start(ns, key), place::end(ns, key))
+pub(super) fn comment_marks(ns: &str, keys: &[i64]) -> (String, String) {
+    (place::start(ns, keys), place::end(ns, keys))
 }
 
 fn charge(remaining: &mut usize, amount: usize) -> Result<()> {

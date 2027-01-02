@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use eoc_model::{
     BodyField, Field, FieldCode, HeaderFooter, HeaderRun, Model, ObjectId, RunningPages, Section,
+    StoryId,
 };
 use roxmltree::{Document, Node};
 
@@ -51,6 +52,22 @@ impl Slot {
             "headerReference"
         } else {
             "footerReference"
+        }
+    }
+
+    fn pages(self) -> RunningPages {
+        match self.variant {
+            "even" => RunningPages::Even,
+            "first" => RunningPages::First,
+            _ => RunningPages::Odd,
+        }
+    }
+
+    pub(super) fn story(self, section: ObjectId) -> StoryId {
+        StoryId::Header {
+            section,
+            footer: self.kind == "footer",
+            pages: self.pages(),
         }
     }
 
@@ -298,29 +315,37 @@ impl<'a> Catalog<'a> {
         self
     }
 
-    /// What the headers and footers of a section show in the source but not in the model.
-    pub(super) fn unread(
+    /// Reads the headers and footers of a section as blocks. Of one that cannot be read like that only the text
+    /// remains, and what is missing from it is named.
+    pub(super) fn stories(
         &mut self,
         book: &Opc<'_>,
         node: Node<'_, '_>,
         owner: ObjectId,
         model: &mut Model,
+        shared: &crate::word::Shared<'_, '_, '_>,
+        remaining: &mut usize,
     ) -> Result<()> {
         for slot in SLOTS {
             let Some(reference) = slot.reference(node, book.class.word())? else {
                 continue;
             };
-            let pages = match slot.variant {
-                "even" => RunningPages::Even,
-                "first" => RunningPages::First,
-                _ => RunningPages::Odd,
-            };
             let part = self.get(book, reference, slot)?;
+            let story = slot.story(owner);
+            let (before, budget) = (model.trial(), *remaining);
+            match crate::word::read_running(book, &part.path, story, shared, model, remaining) {
+                Ok(()) => {
+                    model.settle_header_issues(&before)?;
+                    continue;
+                }
+                Err(Error::Limit) => return Err(Error::Limit),
+                Err(_) => (*model, *remaining) = (before, budget),
+            }
             Recorder::new(&part.path).running(
                 model,
                 owner,
                 slot.kind == "footer",
-                pages,
+                slot.pages(),
                 &part.unread,
             )?;
             crate::word::undrawn::name_all(model, &part.path, &part.undrawn)?;

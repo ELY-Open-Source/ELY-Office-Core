@@ -215,7 +215,7 @@ pub(super) fn adopt(
                 column,
             };
             let own = &mut t.columns[(column - t.first_column) as usize];
-            own.array = parse(&template)?.enters_array(model, at);
+            own.array = parse(&template)?.stores_array(model, at);
             own.calculated = Some(template);
         }
     }
@@ -286,7 +286,7 @@ fn spread(
     let template = source
         .shifted(i64::from(data.start) - i64::from(at.row), 0)
         .map_err(|_| ModelError::InvalidFormula)?;
-    let array = source.enters_array(model, at);
+    let array = source.stores_array(model, at);
     // All at once, as each single write would copy the list of these regions.
     let mut regions = grid.formula_regions().to_vec();
     regions.retain(|old| {

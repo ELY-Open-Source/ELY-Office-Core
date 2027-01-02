@@ -138,7 +138,7 @@ fn cells(lines: &mut Lines, sheet: &str, table: &Table) {
     });
 }
 
-fn rules(lines: &mut Lines, sheet: &str, table: &Table) {
+fn rules(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
     for rule in &table.annotations().rules {
         let at = area(rule.range);
         let formula = |i: usize| rule.formulas.get(i).map_or("", String::as_str);
@@ -209,7 +209,7 @@ fn rules(lines: &mut Lines, sheet: &str, table: &Table) {
                                     ScaleValue::Formula => "4:".to_owned(),
                                     ScaleValue::Automatic => String::new(),
                                 };
-                                format!("{value}:{}", rgb(Some(stop.rgb)))
+                                format!("{value}:{}", rgb(Some(stop.color.rgb(model))))
                             })
                             .collect();
                         lines.add(&["scale", sheet, &at, &priority, &stops.join("|")]);
@@ -316,7 +316,7 @@ fn tables(lines: &mut Lines, sheet: &str, id: ObjectId, table: &Table) {
     for pivot in table.pivots() {
         // Excel names the place of the table without its page fields and the empty row below them.
         let at = pivot.layout.anchor;
-        let pages = pivot.layout.pages.len() as u32;
+        let pages = pivot.layout.page_size().0;
         let place = cell(at.row + pages + u32::from(pages > 0), at.column);
         lines.add(&["pivot", sheet, &pivot.layout.name, &place]);
     }
@@ -557,7 +557,7 @@ pub fn read(snapshot: &Snapshot) -> Result<Vec<String>, String> {
             &format!("locked={}", flag(sheet.protection != SheetProtection::None)),
         ]);
         cells(&mut lines, name, table);
-        rules(&mut lines, name, table);
+        rules(&mut lines, model, name, table);
         tables(&mut lines, name, id, table);
         drawings(&mut lines, model, name, table);
         objects(&mut lines, snapshot, (id, name), table)?;

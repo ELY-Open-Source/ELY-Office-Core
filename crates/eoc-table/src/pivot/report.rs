@@ -56,6 +56,10 @@ pub struct Report {
     pub columns: Vec<AxisItem>,
     pub first_data_row: u32,
     pub first_data_column: u32,
+    /// The columns of the table. The range is wider when the filters are.
+    pub body_columns: u32,
+    /// Rows of filters with the empty one below them.
+    top: u32,
     pub records: usize,
     measures: usize,
     cells: Vec<Value>,
@@ -79,8 +83,16 @@ impl Report {
             .get((row * self.range.column_count + column) as usize)
     }
 
+    /// Whether a cell of the range belongs to the report, and not only lies beside its table.
+    pub(super) fn covers(&self, row: u32, column: u32) -> bool {
+        row < self.top || column < self.body_columns
+    }
+
     /// The number format the report gives a cell.
     pub(super) fn format(&self, row: u32, column: u32) -> Option<&str> {
+        if !self.covers(row, column) {
+            return None;
+        }
         if row < self.first_data_row || column < self.first_data_column {
             return self.labels.get(&(row, column)).map(String::as_str);
         }
@@ -150,25 +162,40 @@ fn dimensions(layout: &PivotLayout, rows: usize, columns: usize) -> Result<(usiz
     Ok((height, width))
 }
 
-fn output_range(layout: &PivotLayout, rows: usize, columns: usize) -> Result<CellRange> {
+/// The range of a report, and the columns of its table.
+fn output_range(layout: &PivotLayout, rows: usize, columns: usize) -> Result<(CellRange, u32)> {
     let (height, mut width) = dimensions(layout, rows, columns)?;
+    let mut body = width;
+    if layout.report.is_some() {
+        width = width.max(layout.page_width() as usize);
+    }
     for page in &layout.pages {
         let shown = match layout.report {
-            Some(_) => 1,
+            Some(_) => 0,
             None => page.include.as_ref().map_or(0, Vec::len),
         };
         width = width.max(1 + shown);
     }
+    if layout.report.is_none() {
+        body = width;
+    }
     if width > 16_384 || width > 2_097_152 / height {
         return Err(Error::Table(TableError::ResourceLimit));
     }
-    Ok(CellRange {
+    let range = CellRange {
         table: layout.anchor.table,
         first_row: layout.anchor.row,
         first_column: layout.anchor.column,
         row_count: height as u32,
         column_count: width as u32,
-    })
+    };
+    Ok((range, body as u32))
+}
+
+/// The rows above the table.
+fn page_rows(layout: &PivotLayout) -> u32 {
+    let rows = layout.page_size().0;
+    rows + u32::from(rows > 0 && layout.report.is_some())
 }
 
 fn labels(
@@ -304,7 +331,7 @@ fn stacked_report(
     } else {
         (others.len(), items.len())
     };
-    let range = output_range(opened, height, width)?;
+    let (range, body_columns) = output_range(opened, height, width)?;
     let length = (range.row_count * range.column_count) as usize;
     let mut budget = 256 * 1024 * 1024;
     charge(&mut budget, length * size_of::<Value>())?;
@@ -334,6 +361,8 @@ fn stacked_report(
         measures: 1,
         first_data_row: first_data_row as u32,
         first_data_column: first_data_column as u32,
+        body_columns,
+        top: page_rows(layout),
         cells: vec![Value::Blank; length],
         labels: HashMap::new(),
         indents: HashMap::new(),
@@ -439,7 +468,7 @@ fn compute(layout: &PivotLayout, cache: &PivotCache, stop: &AtomicBool) -> Resul
     } else {
         (rows.finish(), columns.finish())
     };
-    let range = output_range(layout, rows.len(), columns.len())?;
+    let (range, body_columns) = output_range(layout, rows.len(), columns.len())?;
     let length = (range.row_count * range.column_count) as usize;
     charge(&mut budget, length * size_of::<Value>())?;
     let (first_data_row, first_data_column) = first_data(layout);
@@ -451,6 +480,8 @@ fn compute(layout: &PivotLayout, cache: &PivotCache, stop: &AtomicBool) -> Resul
         measures,
         first_data_row: first_data_row as u32,
         first_data_column: first_data_column as u32,
+        body_columns,
+        top: page_rows(layout),
         cells: vec![Value::Blank; length],
         labels: HashMap::new(),
         indents: HashMap::new(),

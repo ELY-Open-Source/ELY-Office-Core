@@ -8,7 +8,9 @@ use eoc_table::format::DateSystem;
 use roxmltree::Node;
 
 use super::show::Formats;
-use super::{Field, attr, cache, child, children, count, flag, index, known, number, spend};
+use super::{
+    Field, attr, cache, child, children, count, decode_name, flag, index, known, number, spend,
+};
 use crate::{Error, Result, xml};
 
 pub(super) fn members(
@@ -336,6 +338,12 @@ pub(super) fn field(
         }
     }
     result.subtotal = flag(node, "defaultSubtotal")?.unwrap_or(true);
+    if excel {
+        let text = |name| node.attribute(name).map(decode_name).transpose();
+        (result.heading, result.subtotal_caption) = (text("name")?, text("subtotalCaption")?);
+    } else if node.has_attribute("name") || node.has_attribute("subtotalCaption") {
+        return Err(Error::Unsupported);
+    }
     for (function, name, _) in super::layout::SUBTOTALS {
         if flag(node, name)? == Some(true) {
             // Other programs give these a meaning that is not measured.
@@ -364,7 +372,11 @@ pub(super) fn field(
         selected.is_some() || flag(node, "multipleItemSelectionAllowed")? == Some(true);
     let mut seen = HashSet::new();
     for item in children(list, "item") {
-        known(item, &["x", "h", "t", "m", "sd"], &[])?;
+        known(item, &["x", "h", "t", "m", "sd", "n"], &[])?;
+        let caption = item.attribute("n").map(decode_name).transpose()?;
+        if caption.is_some() && !excel {
+            return Err(Error::Unsupported);
+        }
         let closed = shown && flag(item, "sd")? == Some(false);
         if closed && !excel {
             return Err(Error::Unsupported);
@@ -384,6 +396,10 @@ pub(super) fn field(
                 items.push((!hidden).then_some(i));
                 spend(budget, size_of::<PivotItem>())?;
                 let key = &binding.items()[i];
+                if let Some(caption) = caption {
+                    spend(budget, size_of::<PivotItem>() + caption.len())?;
+                    result.captions.push((key.clone(), caption));
+                }
                 if closed {
                     result.closed.push(key.clone());
                 }

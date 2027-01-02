@@ -4,7 +4,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    ParagraphBorder, ParagraphBorders, RuleStyle, ShadePattern, Shading, Theme, VerticalOrigin,
+    BorderPages, PageBorders, ParagraphBorder, ParagraphBorders, RuleStyle, ShadePattern, Shading,
+    Theme, VerticalOrigin,
 };
 use roxmltree::Node;
 
@@ -181,6 +182,26 @@ pub(super) fn borders(
     ((!found.is_empty()).then(|| found.into()), complete)
 }
 
+pub(in crate::word) fn page_borders(
+    node: Node<'_, '_>,
+    w: &str,
+    theme: Option<&Theme>,
+) -> Option<PageBorders> {
+    let attr = |key| node.attribute((w, key));
+    let framed = |edge: Node<'_, '_>| on(edge.attribute((w, "frame")), false).unwrap_or(false);
+    Some(PageBorders {
+        lines: *borders(node, w, theme).0?,
+        from_text: attr("offsetFrom") != Some("page"),
+        pages: match attr("display") {
+            Some("firstPage") => BorderPages::First,
+            Some("notFirstPage") => BorderPages::NotFirst,
+            _ => BorderPages::All,
+        },
+        behind_text: attr("zOrder") == Some("back"),
+        mirrored: xml::children(node).any(framed),
+    })
+}
+
 pub(super) fn shading(node: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Option<Shading> {
     Some(Shading {
         pattern: look(PATTERNS, node.attribute((w, "val"))?)?,
@@ -189,11 +210,12 @@ pub(super) fn shading(node: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Opt
     })
 }
 
-/// Whether the pages show this `pBdr`, `shd` or `framePr` as Word does. Hatched lines are drawn full and
+/// Whether the pages show these borders, line numbers, this `shd` or `framePr` as Word does. Hatched lines are drawn full and
 /// stripes as their mixture. Word itself draws no `bar`. A missing theme only changes the colors.
 pub(in crate::word) fn drawn(node: Node<'_, '_>, w: &str) -> bool {
     match node.tag_name().name() {
-        "pBdr" => {
+        "lnNumType" => true,
+        "pBdr" | "pgBorders" => {
             let (lines, complete) = borders(node, w, None);
             let hatched = |lines: Arc<ParagraphBorders>| {
                 let all = [
@@ -244,9 +266,41 @@ pub(super) fn border_block(
     declaration: &str,
 ) -> Option<String> {
     let new = new.filter(|lines| !lines.is_empty())?;
+    let sides = sides(old, new, source, w, "");
+    Some(format!("<w:pBdr{declaration}>{sides}</w:pBdr>"))
+}
+
+pub(in crate::word) fn page_border_block(
+    old: Option<&PageBorders>,
+    new: &PageBorders,
+    source: Option<Node<'_, '_>>,
+    w: &str,
+) -> String {
+    let same = old.filter(|old| old.mirrored == new.mirrored);
+    let frame = if new.mirrored { r#" w:frame="1""# } else { "" };
+    let sides = sides(same.map(|old| &old.lines), &new.lines, source, w, frame);
+    let display = match new.pages {
+        BorderPages::All => "allPages",
+        BorderPages::First => "firstPage",
+        BorderPages::NotFirst => "notFirstPage",
+    };
+    format!(
+        r#"<w:pgBorders xmlns:w="{w}" w:zOrder="{}" w:display="{display}" w:offsetFrom="{}">{sides}</w:pgBorders>"#,
+        if new.behind_text { "back" } else { "front" },
+        if new.from_text { "text" } else { "page" },
+    )
+}
+
+fn sides(
+    old: Option<&ParagraphBorders>,
+    new: &ParagraphBorders,
+    source: Option<Node<'_, '_>>,
+    w: &str,
+    frame: &str,
+) -> String {
     let mut old = old.copied().unwrap_or_default();
     let mut new = *new;
-    let mut block = format!("<w:pBdr{declaration}>");
+    let mut block = String::new();
     for key in ["top", "left", "bottom", "right", "between", "bar"] {
         let before = side(&mut old, key).and_then(|slot| *slot);
         let Some(line) = side(&mut new, key).and_then(|slot| *slot) else {
@@ -267,14 +321,13 @@ pub(super) fn border_block(
         }
         let shadow = if line.shadow { r#" w:shadow="1""# } else { "" };
         block.push_str(&format!(
-            r#"<w:{key} w:val="{style}" w:sz="{}" w:space="{}" w:color="{}"{shadow}/>"#,
+            r#"<w:{key} w:val="{style}" w:sz="{}" w:space="{}" w:color="{}"{shadow}{frame}/>"#,
             line.width_eighth_pt,
             line.space_pt,
             ink(line.color),
         ));
     }
-    block.push_str("</w:pBdr>");
-    Some(block)
+    block
 }
 
 /// The values of `fill`, `val` and `color`.

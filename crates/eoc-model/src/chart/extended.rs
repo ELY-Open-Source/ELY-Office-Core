@@ -314,11 +314,8 @@ impl Snapshot {
                 None => series.name.clone(),
             };
             let values = series.values.map(|range| {
-                self.chart_column(range, |addr| {
-                    let text = self.chart_text(addr, &mut bytes, true)?;
-                    let value = self.chart_number(addr)?;
-                    Ok(text.map(|_| value.unwrap_or(0.)))
-                })
+                // These charts stand on worksheets, where digits stored as text are a text.
+                self.chart_column(range, |addr| self.chart_value(addr, false))
             });
             let mut values = values.transpose()?.unwrap_or_default();
             let mut names = Vec::new();

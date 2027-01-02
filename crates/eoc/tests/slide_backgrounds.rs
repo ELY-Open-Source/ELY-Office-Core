@@ -2,7 +2,7 @@
 //! EOC_KEEP names a folder that gets every saved file, so that PowerPoint can open the same ones.
 use std::io::{Cursor, Read, Write};
 
-use eoc::model::{ColorStop, Fill, SlidePaint, Snapshot};
+use eoc::model::{CenterForm, ColorStop, Fill, SlidePaint, Snapshot};
 use eoc::{
     Conformance::{self, Strict, Transitional},
     FileError,
@@ -127,6 +127,23 @@ fn mixed_backgrounds_of_slides_layouts_and_masters_are_saved_and_changed_in_both
                 stop(0, [0, 120, 80]),
                 stop(30_000, [255, 255, 255]),
                 stop(100_000, [120, 0, 120]),
+            ],
+        },
+        Fill::Center {
+            form: CenterForm::Circle,
+            focus: [50_000; 4],
+            area: [0; 4],
+            stops: vec![stop(0, [255, 240, 180]), stop(100_000, [150, 30, 30])],
+        },
+        // As the interface of PowerPoint writes it for a corner.
+        Fill::Center {
+            form: CenterForm::Rectangle,
+            focus: [100_000, 100_000, 0, 0],
+            area: [0, 0, 0, 0],
+            stops: vec![
+                stop(0, [20, 60, 160]),
+                stop(60_000, [240, 240, 240]),
+                stop(100_000, [30, 140, 60]),
             ],
         },
     ];

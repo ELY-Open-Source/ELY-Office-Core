@@ -528,11 +528,11 @@ fn copies_of_new_conditional_rules_have_places_and_thresholds_of_their_own() -> 
                         condition: Condition::ColorScale(vec![
                             ScaleStop {
                                 value: ScaleValue::Minimum,
-                                rgb: [0, 0, 0],
+                                color: [0, 0, 0].into(),
                             },
                             ScaleStop {
                                 value: ScaleValue::Maximum,
-                                rgb: [100, 0, 0],
+                                color: [100, 0, 0].into(),
                             },
                         ]),
                         style: ConditionalStyle::default(),
@@ -622,6 +622,106 @@ fn x14_scopes_move_and_copy_with_relative_rebasing_and_empty_collections_are_rem
                 .annotations()
                 .is_empty()
         );
+    }
+    Ok(())
+}
+
+/// The extension list of a sheet holds one half of each bar, far from the other half.
+#[test]
+fn data_bars_and_icons_on_the_same_cells_follow_rows_columns_and_moves() -> Result<()> {
+    let id = |n: u32| format!("{{0A0B0C0D-0000-4000-8000-00000000000{n}}}");
+    let bar = |n: u32, rgb: &str| {
+        format!(
+            r#"<cfRule type="dataBar" priority="{n}"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF{rgb}"/></dataBar><extLst><ext xmlns:x14="{X14}" uri="{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}"><x14:id>{}</x14:id></ext></extLst></cfRule>"#,
+            id(n)
+        )
+    };
+    let more = |n: u32, rgb: &str| {
+        format!(
+            r#"<x14:conditionalFormatting><x14:cfRule type="dataBar" id="{}"><x14:dataBar minLength="0" maxLength="100"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/><x14:negativeFillColor rgb="FF{rgb}"/><x14:axisColor rgb="FF000000"/></x14:dataBar></x14:cfRule><xm:sqref>B2:B6</xm:sqref></x14:conditionalFormatting>"#,
+            id(n)
+        )
+    };
+    let icons = r#"<cfRule type="iconSet" priority="2"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule>"#;
+    let rules = format!(
+        r#"<conditionalFormatting sqref="B2:B6">{}{icons}{}</conditionalFormatting>"#,
+        bar(3, "638EC6"),
+        bar(1, "00B050")
+    );
+    let extensions = format!(
+        r#"<ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}"><x14:conditionalFormattings>{}{}</x14:conditionalFormattings></ext>"#,
+        more(1, "C00000"),
+        more(3, "FF0000")
+    );
+    type Change =
+        fn(&mut eoc::model::Transaction<'_>, ObjectId) -> std::result::Result<(), ModelError>;
+    let changes: [(Change, &str); 5] = [
+        (
+            |tx, sheet| edit::resize(tx, sheet, Axis::Rows, 0, 2, Resize::Insert),
+            "B4:B8",
+        ),
+        (
+            |tx, sheet| edit::resize(tx, sheet, Axis::Rows, 2, 1, Resize::Insert),
+            "B2:B7",
+        ),
+        (
+            |tx, sheet| edit::resize(tx, sheet, Axis::Rows, 2, 1, Resize::Delete),
+            "B2:B5",
+        ),
+        (
+            |tx, sheet| edit::resize(tx, sheet, Axis::Columns, 0, 1, Resize::Insert),
+            "C2:C6",
+        ),
+        (
+            |tx, sheet| remap::move_range(tx, area(sheet, 1, 1, 5, 1), at(sheet, 9, 4)).map(drop),
+            "E10:E14",
+        ),
+    ];
+    for class in [Strict, Transitional] {
+        let bytes = input(class, &rules, &extensions, false)?;
+        // By priority, each with the color of its negative bars, which only the extension says.
+        let bars = |state: &Snapshot| -> Result<Vec<(u32, String)>> {
+            let table = workbook::table(state.model(), state.model().order()[0])?;
+            let rules = table.annotations().rules.iter();
+            let rules = rules.filter(|rule| !rule.settings.is_extension());
+            let mut all: Vec<_> = rules
+                .map(|rule| {
+                    (
+                        rule.settings.priority().unwrap(),
+                        format!("{:?}", rule.settings),
+                    )
+                })
+                .collect();
+            all.sort();
+            Ok(all)
+        };
+        for (change, range) in changes {
+            let mut session = Session::default();
+            let id = session.open_bytes(&bytes)?;
+            let doc = session.document(id)?;
+            let before = doc.snapshot()?;
+            let sheet = before.model().order()[0];
+            let known = bars(&before)?;
+            assert_eq!(known.len(), 3);
+            assert!(
+                known[0].1.contains("negative: Some(Rgb([192, 0, 0]))"),
+                "{known:?}"
+            );
+            let next = doc.edit(before.version(), |tx| change(tx, sheet))?;
+            let saved = session.encode(&next, SaveTarget::NewFile)?;
+            let xml = part(&saved, PATH)?;
+            assert_eq!(
+                xml.matches(&format!(r#"sqref="{range}""#)).count(),
+                1,
+                "{xml}"
+            );
+            assert_eq!(
+                xml.matches(&format!("<xm:sqref>{range}<")).count(),
+                2,
+                "{xml}"
+            );
+            assert_eq!(bars(&open(&saved)?)?, known);
+        }
     }
     Ok(())
 }
@@ -916,7 +1016,7 @@ fn copied_and_filled_rules_reopen_beside_one_that_is_only_preserved() -> Result<
             };
             let limits = PasteLimits {
                 cells: 1000,
-                links: false,
+                excel: false,
             };
             let place = area(sheet, 2, 0, 1, 1);
             let pasted = paste_cells(&other, start.version(), copied, place, limits)?;
@@ -1017,15 +1117,15 @@ fn created(class: Conformance) -> Result<Vec<u8>> {
         let stops = vec![
             ScaleStop {
                 value: ScaleValue::Minimum,
-                rgb: [0, 0, 0],
+                color: [0, 0, 0].into(),
             },
             ScaleStop {
                 value: ScaleValue::Formula,
-                rgb: [100, 0, 0],
+                color: [100, 0, 0].into(),
             },
             ScaleStop {
                 value: ScaleValue::Maximum,
-                rgb: [100, 100, 100],
+                color: [100, 100, 100].into(),
             },
         ];
         rules::insert(

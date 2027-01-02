@@ -6,6 +6,7 @@ use crate::buffer::Buffer;
 use crate::document::DocumentCell;
 use crate::engine::{Engine, Subscription};
 use crate::failure::Failure;
+use crate::find::Matches;
 use crate::snapshot::SnapshotCell;
 use crate::task::Task;
 use crate::view::{FrameCell, ViewCell};
@@ -49,6 +50,7 @@ objects! {
     View(ViewCell),
     Frame(FrameCell),
     Worker(WorkerCell),
+    Matches(Matches),
 }
 
 struct Entry {

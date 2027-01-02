@@ -16,8 +16,8 @@ use crate::{
 };
 use eoc_model::{
     CalculatedValue as Value, CellAddress, CellRange, CellValue, Condition, ConditionKind,
-    ConditionalStyle, ModelError, ObjectId, RuleKind, RuleOperator, RuleSettings, SheetRule,
-    Snapshot, Transaction,
+    ConditionalStyle, Model, ModelError, ObjectId, RuleKind, RuleOperator, RuleSettings, SheetRule,
+    Snapshot, Transaction, ValidationKind,
 };
 use std::collections::BTreeMap;
 
@@ -70,16 +70,79 @@ fn intersects(a: CellRange, b: CellRange) -> bool {
         && b.first_column < a.first_column + a.column_count
 }
 
-fn check(sheet: &eoc_model::Table, current: Option<usize>, rule: &SheetRule) -> Edit<()> {
-    if !rule.range.fits(sheet) || !rule.valid_settings() || rule.settings.is_fixed() {
+/// Whether a rule may hold this formula. Excel refuses tables, several sheets at once, lists of values,
+/// several areas and, except for a list, a range as the result. In the limit of a scale, bar or icon it
+/// also refuses a place that moves.
+fn allowed(model: &Model, rule: &SheetRule, formula: &formula::Formula) -> bool {
+    use formula::{Binary, ExpressionKind as Kind, Target};
+    let limit = match &rule.settings {
+        RuleSettings::Drawn(_) => true,
+        RuleSettings::Conditional(own) => matches!(own.condition, Condition::ColorScale(_)),
+        _ => false,
+    };
+    let at = CellAddress {
+        table: rule.range.table,
+        row: rule.range.first_row,
+        column: rule.range.first_column,
+    };
+    let fixed = |point: formula::Endpoint| {
+        (point.row.is_none() || point.absolute_row)
+            && (point.column.is_none() || point.absolute_column)
+    };
+    let references = formula.references().iter().all(|reference| {
+        let moves = match reference.target {
+            Target::Cells { first, last } => !fixed(first) || !last.is_none_or(fixed),
+            _ => false,
+        };
+        reference.end_sheet.is_none()
+            && !matches!(reference.target, Target::Structured(_))
+            && reference.structured_source(model, at).is_none()
+            && !(limit && moves)
+    });
+    let mut root = formula.root();
+    while let Kind::Group(inner) = formula.nodes()[root].kind {
+        root = inner;
+    }
+    let list =
+        matches!(&rule.settings, RuleSettings::Validation(own) if own.kind == ValidationKind::List);
+    let several = match formula.nodes()[root].kind {
+        Kind::Reference(index) => {
+            matches!(
+                formula.references()[index].target,
+                Target::Cells { last: Some(_), .. }
+            )
+        }
+        _ => false,
+    };
+    references
+        && (list || !several)
+        && formula.nodes().iter().all(|node| {
+            let areas = [Binary::Union, Binary::Intersection];
+            match &node.kind {
+                Kind::Array { .. } => false,
+                Kind::Binary { operator, .. } => !areas.contains(operator),
+                _ => true,
+            }
+        })
+}
+
+fn check(model: &Model, current: Option<usize>, rule: &SheetRule) -> Edit<()> {
+    let sheet = table(model, rule.range.table)?;
+    if !rule.range.fits(sheet) || !rule.valid_settings() || rule.settings.is_bound() {
         return Err(ModelError::InvalidRange(rule.range));
     }
+    // What a rule of a file already holds stays when something else of it changes.
+    let known = |source: &String| {
+        let old = current.and_then(|index| sheet.annotations().rules.get(index));
+        old.is_some_and(|old| old.formulas.contains(source))
+    };
     for source in &rule.formulas {
         let parsed = formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
         if !source.starts_with('=')
             || parsed.nodes().iter().any(
                 |expr| matches!(&expr.kind,formula::ExpressionKind::Error(code) if code=="#REF!"),
             )
+            || !known(source) && !allowed(model, rule, &parsed)
         {
             return Err(ModelError::InvalidFormula);
         }
@@ -101,8 +164,10 @@ fn check(sheet: &eoc_model::Table, current: Option<usize>, rule: &SheetRule) -> 
             {
                 return Err(ModelError::InvalidLocation);
             }
-            (RuleSettings::Conditional(a), fixed)
-                if fixed.is_fixed() && fixed.priority() == Some(a.priority) =>
+            (RuleSettings::Conditional(_) | RuleSettings::Drawn(_), fixed)
+                if (fixed.is_fixed() || rule.settings.is_fixed())
+                    && fixed.priority() == rule.settings.priority()
+                    && !rule.shares_condition(other) =>
             {
                 return Err(ModelError::InvalidLocation);
             }
@@ -119,7 +184,7 @@ pub fn insert(tx: &mut Transaction<'_>, rule: SheetRule) -> Edit<usize> {
     }
     let id = rule.range.table;
     let sheet = table(tx.model(), id)?;
-    check(sheet, None, &rule)?;
+    check(tx.model(), None, &rule)?;
     let mut next = sheet.annotations().clone();
     let index = next.rules.len();
     next.rules.push(rule);
@@ -147,7 +212,7 @@ pub fn replace(
         return Err(ModelError::InvalidLocation);
     }
     rule.origin = existing.origin;
-    check(sheet, Some(index), &rule)?;
+    check(tx.model(), Some(index), &rule)?;
     let mut next = sheet.annotations().clone();
     next.rules[index] = rule;
     edit::set_annotations(tx, id, next)

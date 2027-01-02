@@ -272,7 +272,15 @@ pub(super) fn write(
         {
             return Err(Error::Unrepresentable);
         }
-        if let Some(first) = previous
+        // Letters that stayed on either side show that no edit went over the border of two runs.
+        // Text that only went away leaves nothing that could stand on the wrong side.
+        let apart = |(old, new): (&str, &str)| {
+            old.chars().next_back() == new.chars().next_back()
+                || before.chars().next() == after.chars().next()
+                || old.starts_with(new) && before.ends_with(after)
+        };
+        if let Some((first, last)) = previous
+            && !apart(last)
             && segments[first..=i]
                 .windows(2)
                 .any(|pair| !adjacent(pair[0].node, pair[1].node, w))
@@ -280,7 +288,7 @@ pub(super) fn write(
             return Err(Error::Unrepresentable);
         }
         replace(segment.node, w, before, after, edits)?;
-        previous = Some(i);
+        previous = Some((i, (before, after)));
     }
     if cursor != new.len() || ranges.next().is_some() {
         return Err(Error::Unrepresentable);

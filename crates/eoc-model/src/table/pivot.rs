@@ -4,6 +4,8 @@ mod form;
 mod formula;
 mod kept;
 mod limit;
+mod lost;
+mod pages;
 mod painted;
 mod show;
 mod stack;
@@ -18,6 +20,7 @@ pub use form::{PivotForm, PivotReport, PivotSort};
 pub use formula::PivotFormula;
 pub use kept::KeptPivot;
 pub use limit::{PivotLimit, PivotRule, PivotSortKey, PivotTest, PivotTop};
+pub use lost::PivotLost;
 pub use painted::{PivotPaint, PivotRegion};
 pub use show::{PivotBase, PivotFieldKey, PivotMeasure, PivotShow};
 pub use stack::PivotStack;
@@ -162,6 +165,12 @@ pub struct PivotField {
     pub order: Vec<PivotItem>,
     /// Applies to row fields of a layout with a `report`.
     pub form: PivotForm,
+    /// Labels given to items in this report alone, by the key they stand for.
+    pub captions: Vec<(PivotItem, String)>,
+    /// What this report calls the field instead of its own name.
+    pub heading: Option<String>,
+    /// The label of its subtotals, with a question mark in place of the item.
+    pub subtotal_caption: Option<String>,
     /// The number format of the labels. None leaves the cells as they are. Applies with a `report`.
     pub format: Option<String>,
     /// Every line shows the labels of this field. Without effect in the compact form.
@@ -183,6 +192,9 @@ impl PivotField {
             sort: PivotSort::default(),
             by: None,
             order: Vec::new(),
+            captions: Vec::new(),
+            heading: None,
+            subtotal_caption: None,
             form: PivotForm::default(),
             format: None,
             repeat: false,
@@ -197,7 +209,26 @@ impl PivotField {
 
     /// What headings call this field.
     pub fn title<'a>(&'a self, names: &'a [String]) -> &'a str {
-        self.name().unwrap_or(&names[self.field as usize])
+        let own = self.heading.as_deref().or(self.name());
+        own.unwrap_or(&names[self.field as usize])
+    }
+
+    /// The label that this report gives an item instead of its own.
+    pub fn caption(&self, item: &PivotItem) -> Option<&str> {
+        let mut all = self.captions.iter();
+        all.find(|(own, _)| own == item)
+            .map(|(_, text)| text.as_str())
+    }
+
+    fn captions_fit(&self, excel: bool) -> bool {
+        let (mut items, mut texts) = (HashSet::new(), HashSet::new());
+        let named = [&self.heading, &self.subtotal_caption];
+        let plain = self.captions.is_empty() && named.iter().all(|text| text.is_none());
+        (plain || excel)
+            && named.into_iter().flatten().all(|text| valid_label(text))
+            && self.captions.iter().all(|(item, text)| {
+                valid_label(text) && items.insert(item) && texts.insert(text.to_lowercase())
+            })
     }
 
     /// Whether the keys are the labels of a group of numbers or dates, in the order of their limits.
@@ -235,11 +266,19 @@ pub struct PivotLayout {
     pub source: CellRange,
     /// The table or defined name that a refresh takes the source from. `source` is the range it had last.
     pub source_name: Option<String>,
+    /// Set when the worksheet of the source is gone. `source` then only tells the size of the
+    /// range and where it was, and names the worksheet of the report instead.
+    pub lost: Option<PivotLost>,
     pub anchor: CellAddress,
     pub rows: Vec<PivotField>,
     pub columns: Vec<PivotField>,
     pub pages: Vec<PivotField>,
-    /// Fields on no axis. Their selection leaves records out without a cell in the report.
+    /// How many filters stand in a column, or in a row, before the next one begins. 0 is no limit.
+    pub page_wrap: u32,
+    /// Filters fill rows instead of columns. Needs a layout with a `report`.
+    pub pages_across: bool,
+    /// Fields on no axis. Their selection leaves records out without a cell in the report. In a file it
+    /// only counts while a slicer holds the field, as in Excel.
     pub filters: Vec<PivotField>,
     /// Each field is also on an axis or in `filters`.
     pub dates: Vec<PivotDates>,
@@ -269,10 +308,13 @@ impl PivotLayout {
             name: name.into(),
             source,
             source_name: None,
+            lost: None,
             anchor,
             rows: Vec::new(),
             columns: Vec::new(),
             pages: Vec::new(),
+            page_wrap: 0,
+            pages_across: false,
             filters: Vec::new(),
             dates: Vec::new(),
             limits: Vec::new(),
@@ -415,6 +457,7 @@ impl PivotLayout {
             || self.report.as_ref().is_some_and(|r| !r.valid(self))
             || !self.stack_fits()
             || !self.totals_fit()
+            || self.page_size().1 > 1 && self.report.is_none()
         {
             return Err(TableError::InvalidLayout);
         }
@@ -431,6 +474,7 @@ impl PivotLayout {
                 || !entries.insert((field.field, name.map(str::to_lowercase)))
                 || name.is_some_and(|name| !valid_label(name))
                 || field.texts.is_some() && field.group.is_none()
+                || !field.captions_fit(self.report.is_some())
                 || self.report.is_none() && !field.closed.is_empty()
                 || field.include.as_ref().is_some_and(|values| {
                     let mut unique = HashSet::new();
@@ -510,6 +554,8 @@ pub struct PivotTable {
     pub layout: PivotLayout,
     /// Complete materialized rectangle, including any report filters.
     pub output: CellRange,
+    /// The columns of the table itself. Filters in several columns can be wider.
+    pub body_columns: u32,
     pub cache: Arc<PivotCache>,
 }
 
@@ -567,13 +613,24 @@ impl Table {
                 || output.table != layout.anchor.table
                 || output.first_row != layout.anchor.row
                 || output.first_column != layout.anchor.column
+                || pivot.body_columns == 0
+                || pivot.body_columns > output.column_count
                 || !names.insert(layout.name.to_lowercase())
                 || layout.source.column_count as usize != pivot.cache.fields().len()
-                || (layout.source.table == output.table && !layout.source.fits(self))
-                || intersects(layout.source, output)
-                || !self.pivot_space(output)
+                || layout.lost.is_none()
+                    && (layout.source.table == output.table && !layout.source.fits(self)
+                        || pivot
+                            .areas()
+                            .iter()
+                            .any(|area| intersects(layout.source, *area)))
+                || !pivot.areas().iter().all(|area| self.pivot_space(*area))
                 || value[..i].iter().any(|other| {
-                    other.output.table != output.table || intersects(other.output, output)
+                    let areas = other.areas();
+                    other.output.table != output.table
+                        || pivot
+                            .areas()
+                            .iter()
+                            .any(|own| areas.iter().any(|area| intersects(*area, *own)))
                 })
             {
                 return Err(TableError::InvalidLayout);
@@ -590,19 +647,20 @@ impl Table {
     ) -> Result<(), ModelError> {
         for pivot in self.pivots() {
             let source = pivot.layout.source;
-            let sheet = if Some(source.table) == owner {
+            let here = pivot.layout.lost.is_some();
+            let sheet = if here || Some(source.table) == owner {
                 self
             } else if let Object::Table(sheet) = model.object(source.table)? {
                 sheet
             } else {
                 return Err(ModelError::InvalidRange(source));
             };
-            if !source.fits(sheet) {
+            if !here && !source.fits(sheet) {
                 return Err(ModelError::InvalidRange(source));
             }
             if Some(pivot.output.table) != owner
                 || !pivot.output.fits(self)
-                || !self.pivot_space(pivot.output)
+                || !pivot.areas().iter().all(|area| self.pivot_space(*area))
             {
                 return Err(ModelError::InvalidRange(pivot.output));
             }

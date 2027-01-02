@@ -2,10 +2,10 @@ use std::collections::btree_map::Entry;
 
 use super::*;
 use eoc_model::{
-    BoxOverflow, DrawingStyle, Fill, MediaKind, Numbering, Object, ResolvedBox, Shape,
+    BoxOverflow, DrawingStyle, Effects, Fill, MediaKind, Numbering, Object, ResolvedBox, Shape,
     SlideObjectLayer, TextFormat, VectorPath,
 };
-use eoc_render::{Rotation, SlideTextLine, layout_slide_text};
+use eoc_render::{CastShadow, EffectPicture, Rotation, SlideTextLine, layout_slide_text};
 use eoc_text::{FontId, FontIssueKind};
 
 pub(crate) struct Scene {
@@ -61,6 +61,9 @@ pub(crate) struct Item {
     pub style: DrawingStyle,
     pub ink: Ink,
     pub link: Option<SlideId>,
+    pub shadow: Option<CastShadow>,
+    /// Shows the body instead of its fill and line.
+    pub effects: Option<EffectPicture>,
 }
 
 pub(crate) enum Ink {
@@ -166,9 +169,20 @@ fn issues_for(
     Ok(())
 }
 
+fn inside(rect: SlideRect, size: SlideSize) -> bool {
+    let ends = |start: i64, span: u64, room: u64| {
+        start >= 0
+            && start
+                .checked_add_unsigned(span)
+                .is_some_and(|end| end <= room as i64)
+    };
+    ends(rect.left_emu, rect.width_emu, size.width_emu)
+        && ends(rect.top_emu, rect.height_emu, size.height_emu)
+}
+
 /// The lines of a text, and whether any of it leaves its box. `clipped` is the error for text that
 /// the file wants cut off there, which is not drawn yet.
-fn text(
+pub(super) fn text(
     content: &ResolvedBox,
     bounds: &mut SlideRect,
     (unsupported, clipped): (Error, Option<Error>),
@@ -296,7 +310,10 @@ pub(super) fn read(
     let mut read = Known::new();
     let model = snapshot.model();
     let background = model.slide_background(slide)?;
-    if let Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) = &background {
+    if let Some(
+        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Center { stops, .. },
+    ) = &background
+    {
         charge(remaining, std::mem::size_of_val(stops.as_slice()))?;
     }
     let size = model.slide_size().ok_or(Error::MissingSize)?;
@@ -311,7 +328,11 @@ pub(super) fn read(
         charge(remaining, size_of::<Field>())?;
         match &content.style.fill {
             Some(Fill::Pattern { .. }) => return Err(unsupported),
-            Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) => {
+            Some(
+                Fill::Linear { stops, .. }
+                | Fill::Radial { stops, .. }
+                | Fill::Center { stops, .. },
+            ) => {
                 charge(remaining, std::mem::size_of_val(stops.as_slice()))?;
             }
             _ => {}
@@ -363,18 +384,8 @@ pub(super) fn read(
         }
         if matches!(model.object(id)?, Object::Table(_) | Object::Chart(_)) {
             let bounds = model.slide_frame(id)?.ok_or(Error::UnsupportedObject(id))?;
-            if layer.parent.is_some()
-                || bounds.left_emu < 0
-                || bounds.top_emu < 0
-                || bounds
-                    .left_emu
-                    .checked_add_unsigned(bounds.width_emu)
-                    .is_none_or(|v| v > size.width_emu as i64)
-                || bounds
-                    .top_emu
-                    .checked_add_unsigned(bounds.height_emu)
-                    .is_none_or(|v| v > size.height_emu as i64)
-            {
+            let chart = matches!(model.object(id)?, Object::Chart(_));
+            if layer.parent.is_some() || chart && !inside(bounds, size) {
                 return Err(Error::UnsupportedObject(id));
             }
             charge(remaining, size_of::<Item>())?;
@@ -387,9 +398,15 @@ pub(super) fn read(
                 old.repeat(issues, remaining)?;
                 data
             } else {
-                let data = structured::Structured::new(snapshot, id, fonts, issues, remaining)?;
-                Arc::new(data)
+                Arc::new(structured::Structured::new(
+                    snapshot, id, size, fonts, issues, remaining,
+                )?)
             };
+            let bounds = data.area(bounds);
+            if bounds.width_emu == 0 || bounds.height_emu == 0 {
+                // The table lies beside the slide.
+                continue;
+            }
             let found = Read {
                 issues: issues[first..].to_vec(),
                 cost: before - *remaining,
@@ -403,6 +420,8 @@ pub(super) fn read(
                 style: DrawingStyle::default(),
                 ink: Ink::Structured(data),
                 link: model.slide_link(id)?,
+                shadow: None,
+                effects: None,
             });
             continue;
         }
@@ -445,7 +464,10 @@ pub(super) fn read(
         if let Some(clip) = &style.clip {
             charge(remaining, std::mem::size_of_val(clip.segments.as_slice()))?;
         }
-        if let Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) = &style.fill {
+        if let Some(
+            Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Center { stops, .. },
+        ) = &style.fill
+        {
             charge(remaining, std::mem::size_of_val(stops.as_slice()))?;
         }
         if layer.parent.is_none() {
@@ -459,10 +481,33 @@ pub(super) fn read(
             style,
             ink: Ink::Rectangle,
             link,
+            shadow: None,
+            effects: None,
         };
+        let effects = item.style.effects;
+        if strict && (item.style.shadow.is_some() || effects != Effects::default()) {
+            let found = eoc_render::slide_pictures(snapshot, fonts, id)?;
+            let bytes = found.shadow.as_ref().map_or(0, |cast| cast.coverage.len());
+            charge(remaining, bytes)?;
+            let bytes = found
+                .effects
+                .as_ref()
+                .map_or(0, |picture| picture.rgba.len());
+            charge(remaining, bytes)?;
+            (item.shadow, item.effects) = (found.shadow, found.effects);
+        }
         match drawing.shape {
             Shape::Group(_) => {
-                if !item.style.transform_only() {
+                // The picture of a softened group holds its members.
+                if item.effects.is_some() && effects.soft_edge_emu > 0 {
+                    skip = Some(layer.depth);
+                }
+                let plain = DrawingStyle {
+                    shadow: None,
+                    effects: Effects::default(),
+                    ..item.style.clone()
+                };
+                if !plain.transform_only() {
                     return Err(Error::UnsupportedObject(id));
                 }
                 item.ink = Ink::Group;

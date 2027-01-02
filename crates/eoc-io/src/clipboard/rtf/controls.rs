@@ -301,6 +301,7 @@ fn block(block: &mut Block, word: &str, value: Option<i32>) -> bool {
         "keep" => flow.keep_lines = flag(value).then_some(true),
         "keepn" => flow.keep_next = flag(value).then_some(true),
         "contextualspace" => flow.contextual_spacing = flag(value).then_some(true),
+        "noline" => flow.suppress_line_numbers = flag(value).then_some(true),
         "nowidctlpar" => flow.widow_control = Some(false),
         "intbl" => block.in_table = flag(value),
         "itap" => {

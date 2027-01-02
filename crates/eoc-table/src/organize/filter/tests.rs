@@ -109,3 +109,50 @@ fn filtered_rows_match_a_test_of_every_cell_and_each_text_is_matched_once() {
     let (_, tested) = rows::excluded(&before, id, sheet, &filter).unwrap();
     assert_eq!(tested, 13);
 }
+
+#[test]
+fn a_filter_with_a_long_text_changes_nothing_and_an_empty_text_means_empty_cells() {
+    let doc = new_workbook().unwrap();
+    let start = doc.snapshot().unwrap();
+    let id = start.model().order()[0];
+    let long = "x".repeat(300);
+    let before = doc
+        .edit(start.version(), |tx| {
+            let mut sheet = table(tx.model(), id)?.clone();
+            for (row, text) in ["Flag", "North", "", &long].into_iter().enumerate() {
+                let value = CellValue::Text(text.into());
+                sheet.set_value(row as u32, 0, value).map_err(error)?;
+            }
+            tx.replace(id, Object::Table(sheet))
+        })
+        .unwrap();
+    let range = CellRange {
+        table: id,
+        first_row: 0,
+        first_column: 0,
+        row_count: 5,
+        column_count: 1,
+    };
+    let apply = |condition| {
+        let column = FilterColumn {
+            column: 0,
+            condition,
+        };
+        apply_filter(&doc, &before, range, vec![column])
+    };
+    let listed = |text: &str| FilterCondition::Values {
+        items: vec![text.into()],
+        blank: false,
+    };
+    let refused = apply(listed(&long)).err();
+    assert_eq!(refused, Some(ModelError::LongFilterText));
+    assert_eq!(doc.snapshot().unwrap().version(), before.version());
+    let after = apply(listed("")).unwrap();
+    let filter = &table(after.model(), id).unwrap().filters()[0];
+    let blank = FilterCondition::Values {
+        items: Vec::new(),
+        blank: true,
+    };
+    assert_eq!(filter.criteria[0].condition, blank);
+    assert_eq!(filter.excluded, [1..2, 3..4]);
+}

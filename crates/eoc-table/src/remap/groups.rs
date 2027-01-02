@@ -129,7 +129,7 @@ pub(crate) fn phase(source: CellRange, destination: CellRange) -> (u32, u32) {
 
 /// The copies of a line of cells that reach one part of it: where each begins in the source and in
 /// the destination, and its length.
-fn tiles(
+pub(crate) fn tiles(
     size: u32,
     whole: u32,
     phase: u32,

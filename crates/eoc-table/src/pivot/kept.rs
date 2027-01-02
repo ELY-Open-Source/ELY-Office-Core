@@ -37,6 +37,11 @@ pub fn outdated(snapshot: &Snapshot) -> Result<Vec<Outdated>> {
             None => pivot.source,
         };
         let status = match &pivot.cache {
+            _ if pivot.lost => Err(super::Error::MissingSource(eoc_model::CellAddress {
+                table: pivot.output.table,
+                row: pivot.output.first_row,
+                column: pivot.output.first_column,
+            })),
             Some(cache) => compare(snapshot, source, cache),
             None => Ok(Status::CacheUnavailable),
         };
@@ -92,7 +97,7 @@ pub(crate) fn projected(
         if project(pivot.output, false) != Ok(pivot.output) {
             return Err(refused);
         }
-        if pivot.source_name.is_none() {
+        if pivot.source_name.is_none() && !pivot.lost {
             pivot.source = project(pivot.source, true).map_err(|_| refused)?;
         }
     }

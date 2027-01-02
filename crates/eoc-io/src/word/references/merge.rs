@@ -71,11 +71,14 @@ pub(in crate::word) fn implicit_formats(
             (grown > 0 && (behind || front)).then_some(gap)
         });
         let gap = match gap {
-            Some(gap) if styles(after, id, &gap)? == (None, None) => gap,
+            Some(gap) if matches!(styles(after, id, &gap), Ok((None, None))) => gap,
             _ => to.end..to.end,
         };
         for part in [to.start..gap.start, gap.end..to.end] {
-            if !part.is_empty() && styles(before, old, from)? != styles(after, id, &part)? {
+            // A part with several looks got one of its own, which is written like any other.
+            if !part.is_empty()
+                && !matches!((styles(before, old, from), styles(after, id, &part)), (Ok(a), Ok(b)) if a == b)
+            {
                 return Ok(false);
             }
         }

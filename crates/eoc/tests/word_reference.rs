@@ -7,7 +7,7 @@ use eoc::doc::{OutputPage, Pagination, PaginationError, PrintOptions, paginate};
 use eoc::export::{DocumentOutput, OutputError, PageSelection};
 use eoc::model::{DocumentId, EMU_PER_PT, Object, Snapshot, UnreadKind};
 use eoc::text::Fonts;
-use eoc::{SaveTarget, Session};
+use eoc::{Conformance, FileFormat, SaveTarget, Session};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -467,4 +467,38 @@ fn edits_repaginate_like_a_fresh_layout_and_like_the_reopened_file() {
         }
     }
     assert!(report.is_empty(), "\n{report}");
+}
+
+/// Word 16.0.20625 shows the saved file on three pages. With its own spacing it would need five.
+#[test]
+fn a_new_document_has_no_spacing_that_only_word_shows() {
+    let mut session = Session::default();
+    let id = session
+        .create(FileFormat::Docx(Conformance::Transitional))
+        .unwrap();
+    let doc = session.document(id).unwrap();
+    let before = doc.snapshot().unwrap();
+    let changed = doc
+        .edit(before.version(), |tx| {
+            tx.replace(
+                before.model().order()[0],
+                Object::Paragraph("Line 1".into()),
+            )?;
+            for line in 2..=110 {
+                tx.insert(Object::Paragraph(format!("Line {line}")))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let bytes = session.encode(&changed, SaveTarget::NewFile).unwrap();
+    let pages = |snapshot: &Snapshot| {
+        let mut fonts = Fonts::default();
+        fonts.add_embedded(FONTS[0].into()).unwrap();
+        let options = PrintOptions::default();
+        paginate(snapshot, &mut fonts, &options).unwrap().len()
+    };
+    assert_eq!(pages(&changed), 3);
+    let mut copy = Session::default();
+    let again = copy.open_bytes(&bytes).unwrap();
+    assert_eq!(pages(&copy.document(again).unwrap().snapshot().unwrap()), 3);
 }

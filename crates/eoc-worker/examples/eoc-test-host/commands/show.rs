@@ -416,6 +416,7 @@ impl Show {
                         offset_emu: [2 * 12_700; 2],
                         blur_emu: 4 * 12_700,
                         rgba: [0, 0, 0, 128],
+                        ..Shadow::default()
                     });
                     Ok(tx.set_drawing_style(id, style)?)
                 })
@@ -690,6 +691,7 @@ impl Stage for Show {
                     offset_emu: [1; 2],
                     blur_emu: 1,
                     rgba: [0, 0, 0, 255],
+                    ..Shadow::default()
                 });
             })?;
         }

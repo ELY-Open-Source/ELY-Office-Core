@@ -162,16 +162,27 @@ impl Command {
         Point { x, y }
     }
 
+    /// The place on the slide of a point of the object.
+    pub(crate) fn placed(&self, Point { x, y }: Point) -> Point {
+        let (x, y) = match self.place {
+            Some([place, _]) => place.apply([x, y]).into(),
+            None => {
+                let center = self.bounds.center();
+                self.rotation.apply(x, y, center.x, center.y)
+            }
+        };
+        Point { x, y }
+    }
+
     pub fn rgba(&self) -> [u8; 4] {
         self.rgba
     }
 
     /// The drawn area on the slide after rotation, including a shadow.
     pub fn rotated_bounds(&self) -> Rect {
-        let center = self.bounds.center();
-        let corners = self.coverage.corners().map(|p| match self.place {
-            Some([place, _]) => place.apply([p.x, p.y]).into(),
-            None => self.rotation.apply(p.x, p.y, center.x, center.y),
+        let corners = self.coverage.corners().map(|p| {
+            let Point { x, y } = self.placed(p);
+            (x, y)
         });
         Rect {
             left: corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min),

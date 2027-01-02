@@ -42,6 +42,26 @@ fn matches(before: &[Series], after: &[Series]) -> Vec<Option<usize>> {
         }
     }
     if before.len() == after.len() {
+        // Rows and columns that come or go move the cells of a series onto those of its neighbor.
+        let alike = |old: usize, new: usize| {
+            let (a, b) = (&before[old], &after[new]);
+            let moved = Series {
+                name_cell: b.name_cell,
+                values: b.values,
+                categories: b.categories,
+                pivot: b.pivot.clone(),
+                ..a.clone()
+            };
+            moved == *b
+        };
+        let placed = (0..after.len()).filter(|&i| alike(i, i)).count();
+        let pairs = result.iter().enumerate();
+        let found = pairs
+            .filter(|(new, old)| old.is_some_and(|old| alike(old, *new)))
+            .count();
+        if placed > found || placed > 0 && placed == found && result.contains(&None) {
+            return (0..after.len()).map(Some).collect();
+        }
         for (place, slot) in result.iter_mut().enumerate() {
             if slot.is_none() && free[place] {
                 free[place] = false;
@@ -434,7 +454,9 @@ impl Merge<'_> {
                 continue;
             }
             match own {
-                Some(own) if is_reference(name) => self.reference(own, before, wanted)?,
+                Some(own) if parent == "ser" && is_reference(name) => {
+                    self.reference(own, before, wanted)?;
+                }
                 Some(own) if parent == "ser" && name == "tx" => self.name(own, before, wanted)?,
                 Some(_) if same => {}
                 Some(own) if name == "rich" => self.rich(own, before, wanted)?,

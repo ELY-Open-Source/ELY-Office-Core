@@ -1,7 +1,7 @@
 use super::{
     BoxFit, BoxOverflow, BoxVertical, BoxWriting, ModelError, Range, ResolvedBox, ResolvedParagraph,
 };
-use crate::{EMU_PER_TWIP, LineSpacing};
+use crate::{Alignment, EMU_PER_TWIP, LineSpacing};
 
 const FULL: u32 = 100_000;
 
@@ -11,6 +11,8 @@ pub struct MeasuredLine<T> {
     /// Offset from the column origin after indentation and horizontal alignment.
     pub x: i64,
     pub width: u64,
+    /// How far a mark at the end stands out of the column, beyond the width.
+    pub hanging: u64,
     pub height: u64,
     pub payload: T,
 }
@@ -41,6 +43,7 @@ pub struct BoxLayout<T> {
 
 struct Row<T> {
     line: BoxLine<T>,
+    hanging: u64,
     before: u64,
     after: u64,
     column_break: bool,
@@ -224,10 +227,16 @@ impl ResolvedBox {
         let size = [self.width, self.height];
         let [left, top, right, bottom] = form.layout(size).ok_or(ModelError::InvalidLocation)?.text;
         let [width, height] = size.map(|v| v as i64);
+        // The room beside the text mirrors with the outline, its margins do not. Text that a vertical
+        // flip turns round sees the other side.
+        let mut sides = [width - right, left];
+        if self.style.flip_x != self.style.flip_y {
+            sides.reverse();
+        }
         let mut insets = self.margins;
         for (inset, free) in insets
             .iter_mut()
-            .zip([top, width - right, height - bottom, left])
+            .zip([top, sides[0], height - bottom, sides[1]])
         {
             *inset = add(*inset, free.max(0) as u64)?;
         }
@@ -286,6 +295,25 @@ impl ResolvedBox {
             // PowerPoint shows clipped text in another way, and columns were not measured.
             let over = self.columns == 1 && self.vertical_overflow == BoxOverflow::Visible;
             align(&mut rows, inner, self.vertical, over)?;
+            // PowerPoint centres text as a whole when all of its paragraphs are centred. A line that
+            // is too wide then takes the others along to the left.
+            let centred = self.wrap
+                && self.columns == 1
+                && self.writing == BoxWriting::Horizontal
+                && self
+                    .paragraphs
+                    .iter()
+                    .all(|paragraph| paragraph.alignment == Alignment::Center);
+            let widest = rows
+                .iter()
+                .map(|row| row.line.width + row.hanging)
+                .max()
+                .unwrap_or(0);
+            let shift = if centred {
+                distance(widest.saturating_sub(column_width) / 2)?
+            } else {
+                0
+            };
             let mut result = BoxLayout {
                 width,
                 height,
@@ -311,6 +339,7 @@ impl ResolvedBox {
                     .y
                     .checked_add_unsigned(top)
                     .ok_or(ModelError::ResourceLimit)?;
+                line.x -= shift;
                 if line.overflow {
                     result.overflow.get_or_insert(line.bytes.start);
                 }
@@ -414,6 +443,7 @@ impl ResolvedBox {
                         payload: item.payload,
                         overflow: false,
                     },
+                    hanging: item.hanging,
                     before,
                     after,
                     column_break,

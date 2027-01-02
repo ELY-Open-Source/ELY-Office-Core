@@ -15,7 +15,12 @@ fn structural(node: Node<'_, '_>) -> Result<()> {
     Ok(())
 }
 
-fn attributes(node: Node<'_, '_>, keys: &[&str]) -> Result<()> {
+fn attributes(node: Node<'_, '_>, catalog: &Catalog<'_, '_>, keys: &[&str]) -> Result<()> {
+    catalog.known(listed(node, keys))?;
+    Ok(())
+}
+
+fn listed(node: Node<'_, '_>, keys: &[&str]) -> Result<()> {
     structural(node)?;
     for a in node.attributes() {
         match (a.namespace(), a.name(), a.value()) {
@@ -65,11 +70,12 @@ fn axes<'a, 'i>(node: Node<'a, 'i>, catalog: &Catalog<'_, '_>) -> Result<Axes<'a
             || child.has_tag_name((TABLE, "table-rows"))
             || child.has_tag_name((TABLE, "table-header-rows"));
         let header = child.has_tag_name((TABLE, "table-header-rows"));
-        if header && height > 0 {
-            return Err(Error::Unsupported);
+        let leading = height == 0;
+        if header && !leading {
+            catalog.known::<()>(Err(Error::Unsupported))?;
         }
         if group {
-            attributes(child, &[])?;
+            attributes(child, catalog, &[])?;
             if child.first_element_child().is_none() {
                 return Err(Error::InvalidXml);
             }
@@ -85,6 +91,7 @@ fn axes<'a, 'i>(node: Node<'a, 'i>, catalog: &Catalog<'_, '_>) -> Result<Axes<'a
                 }
                 attributes(
                     member,
+                    catalog,
                     &[COL_REPEAT, "style-name", "default-cell-style-name"],
                 )?;
                 if member.first_element_child().is_some() {
@@ -100,7 +107,8 @@ fn axes<'a, 'i>(node: Node<'a, 'i>, catalog: &Catalog<'_, '_>) -> Result<Axes<'a
                     layout.fixed = fixed;
                 } else if layout.fixed != fixed || props.width.is_some() == layout.widths.is_empty()
                 {
-                    return Err(Error::Unsupported);
+                    catalog.known::<()>(Err(Error::Unsupported))?;
+                    layout.fixed |= fixed;
                 }
                 if let Some(n) = props.width {
                     layout.widths.resize(span.end as usize, n);
@@ -115,17 +123,20 @@ fn axes<'a, 'i>(node: Node<'a, 'i>, catalog: &Catalog<'_, '_>) -> Result<Axes<'a
                 }
                 attributes(
                     member,
+                    catalog,
                     &[ROW_REPEAT, "style-name", "default-cell-style-name"],
                 )?;
                 let span = extent(member, ROW_REPEAT, &mut height, ROWS)?;
                 used = used.max(width(member)?);
                 rows.try_reserve(1).map_err(|_| Error::Limit)?;
                 rows.push((span, member));
+            } else if member.has_tag_name((TEXT, "soft-page-break")) {
+                catalog.known::<()>(Err(Error::Unsupported))?;
             } else {
                 return Err(Error::Unsupported);
             }
         }
-        if header {
+        if header && leading {
             layout.header_rows = height;
         }
     }
@@ -137,13 +148,17 @@ fn axes<'a, 'i>(node: Node<'a, 'i>, catalog: &Catalog<'_, '_>) -> Result<Axes<'a
     if height == 0 || columns.is_empty() {
         return Err(Error::Unsupported);
     }
+    // Only some of the columns have a width.
+    if layout.widths.len() != columns.len() {
+        layout.widths.clear();
+    }
     layout.alignment = style.align;
     layout.indent = style.indent;
     layout.right_to_left = style.right_to_left;
     if let Some(n) = style.width
         && u64::from(n) != layout.widths.iter().copied().map(u64::from).sum::<u64>()
     {
-        return Err(Error::Unsupported);
+        catalog.known::<()>(Err(Error::Unsupported))?;
     }
     Ok(Axes {
         columns,
@@ -204,7 +219,7 @@ pub(super) fn frame<'a, 'i>(
     catalog: &Catalog<'_, '_>,
     budget: &mut usize,
 ) -> Result<(Table, Places<'a, 'i>)> {
-    attributes(node, &["name", "style-name"])?;
+    attributes(node, catalog, &["name", "style-name"])?;
     let Axes {
         columns,
         rows,
@@ -235,7 +250,11 @@ pub(super) fn frame<'a, 'i>(
                     }
                     continue;
                 }
-                attributes(cell, &[COL_REPEAT, COL_SPAN, ROW_SPAN, "style-name"])?;
+                attributes(
+                    cell,
+                    catalog,
+                    &[COL_REPEAT, COL_SPAN, ROW_SPAN, "style-name"],
+                )?;
                 if (across.len() > 1 || span.len() > 1) && cell.first_element_child().is_some() {
                     return Err(Error::Unsupported);
                 }
@@ -269,7 +288,7 @@ pub(super) fn frame<'a, 'i>(
                 }
             }
             if next != width {
-                return Err(Error::Unsupported);
+                catalog.known::<()>(Err(Error::Unsupported))?;
             }
         }
     }
@@ -286,7 +305,7 @@ fn slot<'f>(
     depth: usize,
 ) -> Result<Slot<'f>> {
     if node.has_tag_name((TABLE, "covered-table-cell")) {
-        attributes(node, &[COL_REPEAT])?;
+        attributes(node, catalog, &[COL_REPEAT])?;
         if node.first_element_child().is_some() {
             return Err(Error::Unsupported);
         }
@@ -297,7 +316,11 @@ fn slot<'f>(
             fonts: Vec::new(),
         });
     }
-    attributes(node, &[COL_REPEAT, COL_SPAN, ROW_SPAN, "style-name"])?;
+    attributes(
+        node,
+        catalog,
+        &[COL_REPEAT, COL_SPAN, ROW_SPAN, "style-name"],
+    )?;
     let mut layout = catalog.values("table-cell", name)?.cell;
     let mut cell = Cell {
         row_span: positive(node, ROW_SPAN)?,
@@ -482,7 +505,7 @@ pub(super) fn decode<'f>(
     if !node.has_tag_name((TABLE, "table")) {
         return Err(Error::InvalidXml);
     }
-    attributes(node, &["name", "style-name"])?;
+    attributes(node, catalog, &["name", "style-name"])?;
     if node.has_attribute((TABLE, "name")) && depth != LEVELS {
         return Err(Error::Unsupported);
     }

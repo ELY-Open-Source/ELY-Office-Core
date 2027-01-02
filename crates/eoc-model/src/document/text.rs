@@ -390,6 +390,9 @@ impl Transaction<'_> {
             .ok_or(ModelError::MissingObject(id))?;
         if let Object::Paragraph(old) = &*entry.object {
             entry.runs.rebase(edits, old);
+            if let Some(divided) = &mut entry.divided {
+                Arc::make_mut(divided).rebase(edits, old);
+            }
         }
         if let Some(old) = diagnostics::text(&entry.object) {
             let properties = entry.properties.as_ref();
@@ -398,10 +401,10 @@ impl Transaction<'_> {
             crate::slide::rebase_box(&mut entry.box_design, edits, old);
         }
         entry.properties = properties;
-        let tracked = revisions.is_some();
-        entry.revisions = revisions;
+        let before = std::mem::replace(&mut entry.revisions, revisions);
         entry.object = Arc::new(object);
-        if tracked {
+        if let Some(before) = before {
+            self.0.leave_moved(&before, id)?;
             self.0.relink_changes(id)?;
         }
         if text_changed && let EditTarget::Cell(at) = target {

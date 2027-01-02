@@ -367,3 +367,120 @@ fn labels_at_both_ends_of_an_axis_need_one_gap_less_than_there_are_labels() -> R
     assert!(close > 0);
     Ok(())
 }
+
+/// Faces of bars by the share of light on them.
+fn shades(layout: &ChartLayout) -> std::collections::BTreeSet<u8> {
+    let polygons = layout.marks().iter();
+    let own = polygons.filter(|mark| matches!(mark.shape, Shape::Polygon(_)));
+    // Green holds no highlight that changes the rounded share.
+    own.map(|mark| (f64::from(mark.rgba[1]) / f64::from(BLUE[1]) * 20.).round() as u8 * 5)
+        .collect()
+}
+
+// Excel 16.0.20625 lights the front, the top, the seen side and what is turned away.
+#[test]
+fn light_comes_from_the_seen_side_in_perspective_and_from_the_right_without() -> Result<()> {
+    for (right_angled, rotation, side) in [
+        (true, 20, 65),
+        (true, 340, 40),
+        (false, 20, 65),
+        (false, 200, 65),
+        (false, 340, 65),
+    ] {
+        let view = View3d {
+            right_angled,
+            rotation,
+            ..VIEW
+        };
+        let layout = seen(&COLUMN, view)?;
+        let found = shades(&layout);
+        assert!(
+            found.contains(&side),
+            "{right_angled} {rotation}: {found:?}"
+        );
+        assert!(!found.contains(&(105 - side)), "{rotation}: {found:?}");
+        layout.paint()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn nearer_bars_hide_farther_ones_from_every_side_in_perspective() -> Result<()> {
+    for rotation in [20, 110, 200, 290] {
+        for rows in [false, true] {
+            let case = Case { rows, ..COLUMN };
+            let view = View3d {
+                right_angled: false,
+                rotation,
+                ..VIEW
+            };
+            let layout = seen(&case, view)?;
+            // The place of each bar on the floor, seen along the line of sight.
+            let angle = f64::from(rotation).to_radians();
+            let away = |hit: ChartHit| {
+                let point = hit.point.unwrap() as f64;
+                let series = hit.series as f64;
+                let (x, back) = if rows {
+                    (point, series)
+                } else {
+                    (point + series * 0.3, 0.)
+                };
+                back * angle.cos() - x * angle.sin()
+            };
+            let order: Vec<_> = layout
+                .marks()
+                .iter()
+                .filter(|mark| matches!(mark.shape, Shape::Polygon(_)))
+                .filter_map(|mark| mark.hit)
+                .collect();
+            for pair in order.windows(2) {
+                let same_row = !rows || pair[0].series == pair[1].series;
+                assert!(
+                    !same_row || away(pair[0]) >= away(pair[1]) - 1e-9,
+                    "{rotation} {rows}: {pair:?}"
+                );
+            }
+            let plot = layout.plot();
+            let middle = plot.center();
+            let shown = layout.labels().iter().filter_map(|label| match label.kind {
+                LabelKind::Tick { x: false, .. } => Some(label.bounds.center().x),
+                _ => None,
+            });
+            let left = !(90..270).contains(&rotation);
+            assert!(shown.clone().count() > 2);
+            assert!(shown.clone().all(|x| (x < middle.x) == left), "{rotation}");
+        }
+    }
+    Ok(())
+}
+
+// Excel 16.0.20625 takes larger steps the shorter the edge is in the picture.
+#[test]
+fn a_steeper_view_leaves_fewer_values_on_the_upright_edge() -> Result<()> {
+    let mut before = 100;
+    for elevation in [15, 70, 85] {
+        let view = View3d {
+            right_angled: false,
+            elevation,
+            ..VIEW
+        };
+        let layout = seen(&COLUMN, view)?;
+        let labels = layout.labels().iter().filter_map(|label| match label.kind {
+            LabelKind::Tick { x: false, .. } => Some(label.bounds.center().y),
+            _ => None,
+        });
+        let mut places: Vec<_> = labels.collect();
+        places.sort_by(f64::total_cmp);
+        assert!(
+            !places.is_empty() && places.len() < before,
+            "{elevation}: {places:?}"
+        );
+        let size = 0.8 * 16.;
+        assert!(
+            places.windows(2).all(|pair| pair[1] - pair[0] > 0.8 * size),
+            "{elevation}"
+        );
+        before = places.len();
+    }
+    Ok(())
+}

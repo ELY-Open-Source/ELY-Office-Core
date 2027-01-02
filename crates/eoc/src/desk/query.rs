@@ -83,6 +83,8 @@ pub struct Info {
     pub saved_revision: u64,
     pub modified: bool,
     pub read_only: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
     /// Units read from the file and units it has, when the document came from one.
     pub loaded: Option<(usize, usize)>,
     pub objects: usize,
@@ -213,6 +215,8 @@ impl Desk {
                     saved_revision: info.saved_revision,
                     modified: info.modified,
                     read_only: document.is_read_only(),
+                    can_undo: document.can_undo(expected)?,
+                    can_redo: document.can_redo(expected)?,
                     loaded: info
                         .loading
                         .map(|progress| (progress.body.loaded, progress.body.total)),

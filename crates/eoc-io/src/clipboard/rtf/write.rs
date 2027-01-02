@@ -160,6 +160,7 @@ fn paragraph_words(format: &ParagraphFormat, flow: &ParagraphFlow, out: &mut Str
         ("keep", flow.keep_lines),
         ("keepn", flow.keep_next),
         ("contextualspace", flow.contextual_spacing),
+        ("noline", flow.suppress_line_numbers),
     ] {
         if set == Some(true) {
             let _ = write!(out, "\\{word}");

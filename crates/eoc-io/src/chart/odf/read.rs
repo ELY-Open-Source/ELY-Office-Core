@@ -8,7 +8,7 @@ use roxmltree::Node;
 
 use super::look::{self, Look};
 use super::styles::{Properties, Styles};
-use super::{CHART, Plot, cache, required, single, usual_view};
+use super::{CHART, Plot, cache, required, single, usual_disc, usual_view};
 use crate::chart::{Notes, parse_reference};
 use crate::odf::slides::DR3D;
 use crate::odf::{OFFICE, TABLE, TEXT, XLINK, read_text};
@@ -320,7 +320,7 @@ fn series_style<'a>(
     if look::asks_for_errors(&own) {
         return Err(Error::Unsupported);
     }
-    if look::flag(outer.look, "three-dimensional") == Some(true) {
+    if look::flag(outer.look, "three-dimensional") == Some(true) && series.kind != ChartKind::Pie {
         series.look.solid = Some(look::body(&own));
     }
     series.look.shape = look::shape(&own, &mut missing);
@@ -610,10 +610,15 @@ pub(super) fn read_source(
     if look::flag(&area, "three-dimensional") == Some(true) {
         // Without right angles the scene is turned and not slanted, which is not drawn.
         let slanted = look::flag(&area, "right-angled-axes") == Some(true);
-        if !slanted || !series.iter().all(bars) {
+        let disc = series.iter().all(|s| s.kind == ChartKind::Pie);
+        if !disc && (!slanted || !series.iter().all(bars)) {
             return Err(Error::Unsupported);
         }
-        settings.view = Some(usual_view(rows));
+        settings.view = Some(if disc {
+            usual_disc(look::first_angle(&area))
+        } else {
+            usual_view(rows)
+        });
         // The camera and the lights of the file have no place here.
         missing |= plot.children().any(|n| light(&n))
             || plot.attributes().any(|a| a.namespace() == Some(DR3D));
@@ -636,7 +641,9 @@ pub(super) fn read_source(
     let round = |s: &Series| matches!(s.kind, ChartKind::Pie | ChartKind::Doughnut);
     let [mut primary, mut secondary] = axes.axes;
     if series.iter().all(round) {
-        settings.first_angle = look::first_angle(&area);
+        if settings.view.is_none() {
+            settings.first_angle = look::first_angle(&area);
+        }
         // Axes that a round chart keeps for later say nothing about it.
         for axis in [&mut primary, &mut secondary] {
             *axis.x.look = Default::default();

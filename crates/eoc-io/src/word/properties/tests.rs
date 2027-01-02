@@ -1,10 +1,12 @@
 mod language;
 
-use eoc_model::{DiagnosticKind, Document, EditTarget, Location, ModelError, Object};
+use eoc_model::{
+    DiagnosticKind, Document, EditTarget, LineSpacing, Location, ModelError, Object, ParagraphFlow,
+};
 
 use super::*;
 use crate::Conformance::{Strict, Transitional};
-use crate::{DocumentApp, Package};
+use crate::Package;
 
 const MAIN: &str = "word/document.xml";
 
@@ -14,7 +16,7 @@ fn xml_document(class: Conformance, content: &str) -> String {
 }
 
 fn open(class: Conformance, source: String) -> Result<(Package, Document)> {
-    let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
+    let mut parts = crate::opc::unstyled(class)?;
     parts.set(MAIN, source)?;
     Package::open(&parts.encode()?)
 }
@@ -393,7 +395,6 @@ fn ambiguous_runs_and_unrepresentable_values_refuse_encoding_and_undo_cleanly() 
         r#"<w:r><w:t>1<!--2-->23</w:t></w:r>"#,
         r#"<w:r x:id="1"><w:t>123</w:t></w:r>"#,
         r#"<w:r><w:t>123</w:t><w:br w:type="page" x:id="1"/></w:r>"#,
-        r#"<w:smartTag><w:r><w:t>123</w:t></w:r></w:smartTag>"#,
     ] {
         let source = xml_document(Strict, &format!("<w:p>{content}</w:p>"));
         let (package, doc) = open(Strict, source.clone())?;
@@ -407,6 +408,20 @@ fn ambiguous_runs_and_unrepresentable_values_refuse_encoding_and_undo_cleanly() 
         let (copy, _) = Package::open(&package.encode(&restored)?)?;
         assert_eq!(copy.part(MAIN)?, source.as_bytes());
     }
+    // A run can be divided inside of a smart tag.
+    let tagged = "<w:p><w:smartTag><w:r><w:t>123</w:t></w:r></w:smartTag></w:p>";
+    let (package, doc) = open(Strict, xml_document(Strict, tagged))?;
+    let before = doc.snapshot()?;
+    let id = before.model().order()[0];
+    let updated = doc.edit(before.version(), |tx| {
+        tx.set_text_format(id, 1..2, font("A"))
+    })?;
+    let (_, again) = Package::open(&package.encode(&updated)?)?;
+    let again = again.snapshot()?;
+    assert_eq!(
+        again.model().text_formats(again.model().order()[0])?,
+        updated.model().text_formats(id)?
+    );
     let source = xml_document(Transitional, "<w:p><w:r><w:t>1</w:t></w:r></w:p>");
     let (package, doc) = open(Transitional, source)?;
     let before = doc.snapshot()?;
@@ -451,6 +466,234 @@ fn text_in_a_shaded_theme_color_has_the_color_that_is_stored_with_it() -> Result
         let (copy, _) = Package::open(&package.encode(&updated)?)?;
         let source = std::str::from_utf8(copy.part(MAIN)?).map_err(|_| Error::InvalidXml)?;
         assert!(source.contains(binding));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_direction_of_a_run_is_read_kept_and_written() -> Result<()> {
+    let body = r#"<w:p><w:r><w:rPr><w:rtl/></w:rPr><w:t>ab</w:t></w:r><w:r><w:rPr><w:rtl w:val="0"/></w:rPr><w:t>cd</w:t></w:r><w:r><w:t>ef</w:t></w:r></w:p>"#;
+    for class in [Strict, Transitional] {
+        let (package, doc) = open(class, xml_document(class, body))?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[0];
+        let stated = |snapshot: &eoc_model::Snapshot| -> Result<Vec<_>> {
+            let formats = snapshot.model().text_formats(id)?;
+            Ok(formats
+                .iter()
+                .map(|run| (run.bytes.clone(), run.format.rtl))
+                .collect())
+        };
+        assert_eq!(stated(&before)?, [(0..2, Some(true)), (2..4, Some(false))]);
+        let updated = doc.edit(before.version(), |tx| {
+            let turned = Format {
+                rtl: Some(true),
+                ..Default::default()
+            };
+            tx.set_text_format(id, 4..6, turned)
+        })?;
+        let (copy, again) = Package::open(&package.encode(&updated)?)?;
+        let source = std::str::from_utf8(copy.part(MAIN)?).map_err(|_| Error::InvalidXml)?;
+        assert!(source.contains("<w:rPr><w:rtl/></w:rPr>"));
+        assert!(source.contains(r#"<w:rPr><w:rtl w:val="0"/></w:rPr>"#));
+        let again = again.snapshot()?;
+        let formats = again.model().text_formats(again.model().order()[0])?;
+        assert_eq!(formats.last().and_then(|run| run.format.rtl), Some(true));
+    }
+    Ok(())
+}
+
+/// Word 16.0.20625.20254 has a second font, size, weight and slant for `w:cs` and `w:rtl`.
+/// Word 16.0.20625.20254, twelve fonts with Hebrew and Arabic text: without a name for complex scripts
+/// these runs are in Times New Roman, whatever their other fonts are.
+#[test]
+fn a_complex_run_that_names_no_font_is_in_times_new_roman() -> Result<()> {
+    for (run, font) in [
+        ("", "Consolas"),
+        ("<w:rtl/>", "Times New Roman"),
+        ("<w:cs/>", "Times New Roman"),
+    ] {
+        let body = format!(
+            r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Consolas"/>{run}</w:rPr><w:t>אב</w:t></w:r></w:p>"#
+        );
+        let (_, doc) = open(Transitional, xml_document(Transitional, &body))?;
+        let snapshot = doc.snapshot()?;
+        let model = snapshot.model();
+        let target = eoc_model::EditTarget::Object(model.order()[0]);
+        let formats = model.layout_formats(target)?;
+        assert_eq!(formats.len(), 1, "{run}");
+        assert_eq!(
+            formats[0].format.font_family.as_deref(),
+            Some(font),
+            "{run}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn runs_take_the_set_of_properties_that_word_takes() -> Result<()> {
+    const ANSWERS: &str = include_str!("../../../../../tests/word/runs/scripts.tsv");
+    let mut seen = 0;
+    for line in ANSWERS.lines().skip(2) {
+        let fields: Vec<_> = line.split('\t').collect();
+        let &[paragraph, run, look, text, parts] = fields.as_slice() else {
+            panic!("{line}");
+        };
+        let bidi = if paragraph == "bidi" {
+            "<w:pPr><w:bidi/></w:pPr>"
+        } else {
+            ""
+        };
+        let run = match run {
+            "-" => "",
+            "rtl" => "<w:rtl/>",
+            "cs" => "<w:cs/>",
+            "cs rtl" => "<w:cs/><w:rtl/>",
+            "rtl=0" => r#"<w:rtl w:val="0"/>"#,
+            _ => panic!("{line}"),
+        };
+        let look = match look {
+            "-" => "",
+            "b i" => "<w:b/><w:i/>",
+            "bCs iCs" => "<w:bCs/><w:iCs/>",
+            _ => panic!("{line}"),
+        };
+        let fonts =
+            r#"w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Consolas" w:cs="Courier New""#;
+        let body = format!(
+            r#"<w:p>{bidi}<w:r><w:rPr><w:rFonts {fonts}/>{look}<w:sz w:val="20"/><w:szCs w:val="32"/>{run}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        );
+        let (_, doc) = open(Transitional, xml_document(Transitional, &body))?;
+        let snapshot = doc.snapshot()?;
+        let model = snapshot.model();
+        let id = model.order()[0];
+        let formats = model.layout_formats(eoc_model::EditTarget::Object(id))?;
+        let mut ours = Vec::new();
+        for (at, sign) in text.char_indices().filter(|(_, sign)| *sign != ' ') {
+            let format = formats.iter().find(|part| part.bytes.contains(&at));
+            let format = &format.unwrap().format;
+            let set = match format.font_family.as_deref() {
+                Some("Consolas") => "normal",
+                Some("Courier New") => "complex",
+                other => panic!("{line} {other:?}"),
+            };
+            let size = format.font_size_hundredths_pt.unwrap().get() / 100;
+            let style = match [format.bold, format.italic].map(|value| value == Some(true)) {
+                [true, true] => "bi",
+                [true, false] => "b",
+                [false, true] => "i",
+                [false, false] => "-",
+            };
+            ours.push((sign, set, size.to_string(), style));
+        }
+        // The order of the letters is a matter of the layout.
+        let mut word = Vec::new();
+        for part in parts.split(' ') {
+            let fields: Vec<_> = part.split('|').collect();
+            let &[signs, set, size, style] = fields.as_slice() else {
+                panic!("{line}");
+            };
+            word.extend(signs.chars().map(|c| (c, set, size.to_owned(), style)));
+        }
+        ours.sort_unstable();
+        word.sort_unstable();
+        assert_eq!(ours.len(), word.len(), "{line}");
+        for (ours, word) in ours.iter().zip(&word) {
+            let font = word.1 == "other" || ours.1 == word.1;
+            assert!(
+                font && (&ours.2, ours.3) == (&word.2, word.3),
+                "{line} {ours:?}"
+            );
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, 380);
+    Ok(())
+}
+
+#[test]
+fn an_edit_of_a_right_to_left_run_is_kept_in_both_sets() -> Result<()> {
+    let body = r#"<w:p><w:r><w:rPr><w:b/><w:sz w:val="20"/><w:szCs w:val="32"/><w:rtl/></w:rPr><w:t>אב</w:t></w:r></w:p>"#;
+    let (package, doc) = open(Transitional, xml_document(Transitional, body))?;
+    let before = doc.snapshot()?;
+    let id = before.model().order()[0];
+    let format = before.model().text_formats(id)?[0].format.clone();
+    assert_eq!(format.font_size_hundredths_pt, NonZeroU32::new(1600));
+    assert_eq!(format.bold, None);
+    let change = Format {
+        bold: Some(true),
+        italic: Some(true),
+        font_size_hundredths_pt: NonZeroU32::new(1200),
+        ..Format::default()
+    };
+    let edited = doc.edit(before.version(), |tx| tx.set_text_format(id, 0..4, change))?;
+    let (copy, reopened) = Package::open(&package.encode(&edited)?)?;
+    let source = std::str::from_utf8(copy.part(MAIN)?).map_err(|_| Error::InvalidXml)?;
+    for item in [
+        "<w:bCs",
+        "<w:iCs",
+        r#"<w:sz w:val="24"/>"#,
+        r#"<w:szCs w:val="24"/>"#,
+    ] {
+        assert!(source.contains(item), "{item} {source}");
+    }
+    let snapshot = reopened.snapshot()?;
+    let format = &snapshot.model().text_formats(snapshot.model().order()[0])?[0].format;
+    assert_eq!((format.bold, format.italic), (Some(true), Some(true)));
+    assert_eq!(format.font_size_hundredths_pt, NonZeroU32::new(1200));
+    Ok(())
+}
+
+/// Word 16.0.20625, asked with 20 kinds of styles.xml: only the missing element brings its own spacing.
+#[test]
+fn a_file_without_paragraph_defaults_has_the_spacing_of_word() -> Result<()> {
+    let own = ParagraphFlow {
+        after: Some(160),
+        line: Some(LineSpacing::Auto(278)),
+        ..ParagraphFlow::default()
+    };
+    let stated = ParagraphFlow {
+        after: Some(100),
+        ..ParagraphFlow::default()
+    };
+    let normal = r#"<w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style>"#;
+    let size = r#"<w:rPrDefault><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrDefault>"#;
+    for class in [Strict, Transitional] {
+        for (defaults, flow) in [
+            (None, own.clone()),
+            (Some(String::new()), own.clone()),
+            (Some(normal.to_owned()), own.clone()),
+            (Some(format!("<w:docDefaults>{size}</w:docDefaults>{normal}")), own.clone()),
+            (
+                Some("<w:docDefaults><w:pPrDefault/></w:docDefaults>".to_owned()),
+                ParagraphFlow::default(),
+            ),
+            (
+                Some(format!("<w:docDefaults>{size}<w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>")),
+                ParagraphFlow::default(),
+            ),
+            (
+                Some(r#"<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="100"/></w:pPr></w:pPrDefault></w:docDefaults>"#.to_owned()),
+                stated.clone(),
+            ),
+        ] {
+            let mut parts = crate::opc::unstyled(class)?;
+            if let Some(defaults) = &defaults {
+                let base = parts.clone();
+                let sheet = format!(r#"<w:styles xmlns:w="{}">{defaults}</w:styles>"#, class.word());
+                crate::opc::attach_word_xml(&crate::opc::Opc::open(&base)?, &mut parts, "styles", sheet)?;
+            }
+            let (package, doc) = Package::open(&parts.encode()?)?;
+            let snapshot = doc.snapshot()?;
+            let model = snapshot.model();
+            assert_eq!(model.word_settings().default_flow, flow, "{defaults:?}");
+            let edited = doc.edit(snapshot.version(), |tx| {
+                tx.replace(model.order()[0], Object::Paragraph("1".into()))
+            })?;
+            let (_, again) = Package::open(&package.encode(&edited)?)?;
+            assert_eq!(again.snapshot()?.model().word_settings().default_flow, flow);
+        }
     }
     Ok(())
 }

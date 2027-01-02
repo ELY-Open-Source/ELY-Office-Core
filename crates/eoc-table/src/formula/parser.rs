@@ -380,7 +380,6 @@ pub(super) fn build(source: &str, scan: &mut Scan, syntax: Syntax) -> Result<For
         return Err(error(ErrorKind::UnclosedGroup, scan.end..scan.end));
     }
     let root = frame.finish(&mut tree, scan.end..scan.end)?;
-    super::stored::mark_columns(&tree.nodes, root, &mut scan.references);
     let formula = Formula {
         code: std::sync::Arc::new(super::Program {
             source: source.to_owned(),

@@ -4,6 +4,8 @@ mod anchors;
 mod compatibility;
 #[path = "paginate/decoration.rs"]
 mod decoration;
+#[path = "paginate/edging.rs"]
+mod edging;
 #[path = "paginate/fields.rs"]
 mod fields;
 #[path = "paginate/headers.rs"]
@@ -937,17 +939,32 @@ fn equation_and_inline_picture_take_integral_grid_rows_and_expose_the_math_basel
 }
 
 /// Word 16.0.20625.20254: without `w:bidi` a paragraph runs from left to right, whatever its first
-/// letter is.
+/// letter is. The words of a run follow its own `w:rtl` alone: "אב AB" stands that way in the rows of
+/// tests/word/runs/scripts.tsv, and `w:bidi` only moves the line to the right margin.
 #[test]
 fn a_first_hebrew_word_does_not_turn_the_paragraph_round() -> Result<()> {
     const HEBR: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Hebr/font.ttf");
-    for bidi in [None, Some(false), Some(true)] {
+    for (bidi, rtl) in [
+        (None, None),
+        (Some(false), None),
+        (None, Some(true)),
+        (Some(true), None),
+        (Some(true), Some(true)),
+    ] {
         let mut model = Model::default();
         model.set_word_settings(WordSettings {
             compatibility_mode: Some(15),
             ..WordSettings::default()
         })?;
-        let id = model.insert(Object::Paragraph("\u{5d0}\u{5d1} AB".into()))?;
+        let text = "\u{5d0}\u{5d1} AB";
+        let id = model.insert(Object::Paragraph(text.into()))?;
+        if rtl.is_some() {
+            let format = Format {
+                rtl,
+                ..Format::default()
+            };
+            model.set_text_format(id, 0..text.len(), format)?;
+        }
         let mut properties = ParagraphProperties {
             section: Some(Box::new(section(2, 4000))),
             ..ParagraphProperties::default()
@@ -963,12 +980,12 @@ fn a_first_hebrew_word_does_not_turn_the_paragraph_round() -> Result<()> {
             .collect();
         drawn.sort_unstable();
         let order: Vec<_> = drawn.into_iter().map(|(_, byte)| byte).collect();
-        if bidi == Some(true) {
+        if rtl == Some(true) {
             assert_eq!(order, [5, 6, 4, 2, 0]);
         } else {
             assert_eq!(order, [2, 0, 4, 5, 6], "{bidi:?}");
-            assert_eq!(line.x, MARGIN);
         }
+        assert_eq!(line.x == MARGIN, bidi != Some(true), "{bidi:?}");
     }
     Ok(())
 }

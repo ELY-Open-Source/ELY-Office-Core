@@ -1,3 +1,5 @@
+#[path = "support/places.rs"]
+mod places;
 #[path = "support/plain.rs"]
 mod plain;
 #[path = "pdf/review.rs"]
@@ -222,10 +224,17 @@ impl<'a> File<'a> {
         assert!((media.next().unwrap() - preview.height as f64).abs() < 0.01);
         let content = self.stream(field(page, "/Contents "));
         let mut expected = preview.lines.iter().flat_map(|line| {
-            line.line
-                .clusters
-                .iter()
-                .map(move |cluster| (line, cluster))
+            let clusters = line.line.clusters.iter();
+            let starts = places::starts(
+                preview.width,
+                clusters.clone().map(|c| {
+                    let look = (c.font, c.x_size_emu, c.size_emu);
+                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+                }),
+            );
+            clusters
+                .zip(starts)
+                .map(move |(cluster, start)| (line, cluster, start))
         });
         let mut font = None;
         let mut result = String::new();
@@ -239,15 +248,23 @@ impl<'a> File<'a> {
                 continue;
             }
             let fields: Vec<_> = command.split_ascii_whitespace().collect();
-            let (line, cluster) = expected.next().unwrap();
+            let (line, cluster, start) = expected.next().unwrap();
             let (text, width) = self.character(font.unwrap(), fields[7]);
             assert_eq!(fields[6], "Tm");
             assert_eq!(&line.text[cluster.bytes.clone()], text);
-            assert!((points(fields[0]) - cluster.x_size_emu as f64).abs() < 0.01);
-            assert!((points(fields[3]) - cluster.size_emu as f64).abs() < 0.01);
-            assert!((points(fields[4]) - (line.x + cluster.start) as f64).abs() < 0.01);
-            assert!((points(fields[5]) - (preview.height - line.baseline) as f64).abs() < 0.01);
-            assert!((points(fields[0]) * width / 1000.0 - cluster.advance as f64).abs() < 0.01);
+            let [wide, high] = [cluster.x_size_emu, cluster.size_emu].map(places::size);
+            assert!((points(fields[0]) - wide as f64).abs() < 0.01);
+            assert!((points(fields[3]) - high as f64).abs() < 0.01);
+            assert!((points(fields[4]) - start as f64).abs() < 0.01);
+            let down = places::baseline(
+                line.baseline,
+                line.line.ascent,
+                line.line.thickness,
+                preview.height,
+            );
+            assert!((points(fields[5]) - (preview.height - down) as f64).abs() < 0.01);
+            let advance = cluster.advance as f64 * wide as f64 / cluster.x_size_emu as f64;
+            assert!((points(fields[0]) * width / 1000.0 - advance).abs() < 0.01);
             result.push_str(&text);
         }
         assert!(expected.next().is_none());

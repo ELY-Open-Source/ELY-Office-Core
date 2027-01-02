@@ -10,8 +10,8 @@ use std::borrow::Cow;
 use ttf_parser::{Face, GlyphId, Tag};
 use unicode_script::{Script, UnicodeScript};
 
-/// Excel 16.0.20625 prints letters one by one, without kerning. Only the scripts whose letters join keep
-/// their ligatures.
+/// Excel 16.0.20625 prints letters one by one, without kerning and ligatures. Only the scripts whose letters
+/// join keep both.
 const PRINTED: [&[u8; 4]; 3] = [b"kern", b"liga", b"clig"];
 
 fn joins(script: &[u8; 4]) -> bool {
@@ -25,18 +25,25 @@ pub(super) fn style<'a>(
     split: bool,
 ) -> Cow<'a, TextStyle> {
     let spread = split || style.spacing_emu != 0 || p.justify == Justification::Distribute;
-    if !spread && p.print_percent.is_none() {
+    // Word and PowerPoint 16.0.20625 form optional ligatures in Arabic only.
+    let office = p.word_metrics || p.slide || style.drawing;
+    let optional = |feature: &Feature| matches!(&feature.tag, b"liga" | b"clig" | b"calt");
+    let joined = office && joins(script) && style.features.iter().any(optional);
+    if !spread && p.print_percent.is_none() && !joined {
         return Cow::Borrowed(style);
     }
     let mut result = style.clone();
-    if p.print_percent.is_some() {
-        let off = PRINTED
-            .iter()
-            .filter(|&&tag| tag == b"kern" || !joins(script));
-        result.features.extend(off.map(|tag| Feature {
-            tag: **tag,
+    if joined {
+        result
+            .features
+            .retain(|feature| !optional(feature) || feature.value != 0);
+    }
+    if p.print_percent.is_some() && !joins(script) {
+        let off = PRINTED.map(|tag| Feature {
+            tag: *tag,
             value: 0,
-        }));
+        });
+        result.features.extend(off);
     }
     if !spread {
         return Cow::Owned(result);

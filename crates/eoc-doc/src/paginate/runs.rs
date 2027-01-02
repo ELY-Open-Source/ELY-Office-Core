@@ -92,6 +92,33 @@ fn copy(
     gap(result, cursor..destination + source.len());
 }
 
+/// Moves ranges after `cut` has become a text of `len` bytes. The first range that reaches it takes all of that text.
+fn splice<'r>(ranges: impl Iterator<Item = &'r mut Range<usize>>, cut: &Range<usize>, len: usize) {
+    let end = cut.start + len;
+    let mut held = false;
+    for range in ranges {
+        let reaches = range.end > cut.start || cut.is_empty() && range.end == cut.start;
+        let holds = !held && range.start <= cut.start && reaches;
+        held |= holds;
+        let moved = |at: usize| {
+            if at >= cut.end {
+                at - cut.end + end
+            } else if at <= cut.start {
+                at
+            } else {
+                end
+            }
+        };
+        *range = if holds {
+            range.start..moved(range.end.max(cut.end))
+        } else if range.end <= cut.start {
+            continue;
+        } else {
+            moved(range.start.max(cut.end))..moved(range.end.max(cut.end))
+        };
+    }
+}
+
 impl Content {
     pub fn plain(object: ObjectId, text: &str) -> Self {
         Self {
@@ -285,6 +312,51 @@ impl Content {
         result.mark_style = Some(mark);
         result.filter_hidden(options.show_hidden)?;
         Ok(result)
+    }
+
+    /// Where a range of the stored text stands in the shown one.
+    pub(super) fn displayed(&self, bytes: &Range<usize>) -> Option<Range<usize>> {
+        let at = |byte: usize| {
+            self.pieces.iter().find_map(|piece| {
+                let source = piece.source?;
+                let end = source + piece.display.len();
+                (source..=end)
+                    .contains(&byte)
+                    .then(|| piece.display.start + (byte - source))
+            })
+        };
+        Some(at(bytes.start)?..at(bytes.end)?).filter(|range| range.start <= range.end)
+    }
+
+    /// Replaces shown text that is not edited here. Its first format goes on over all of the new text.
+    pub(super) fn replace(&mut self, range: Range<usize>, value: &str) {
+        let mut text = String::with_capacity(self.text.len() + value.len());
+        text.push_str(&self.text[..range.start]);
+        text.push_str(value);
+        text.push_str(&self.text[range.end..]);
+        self.text = text.into();
+        splice(
+            self.styles.iter_mut().map(|r| &mut r.bytes),
+            &range,
+            value.len(),
+        );
+        splice(
+            self.formats.iter_mut().map(|r| &mut r.bytes),
+            &range,
+            value.len(),
+        );
+        splice(
+            self.pieces.iter_mut().map(|p| &mut p.display),
+            &range,
+            value.len(),
+        );
+        self.styles.retain(|run| !run.bytes.is_empty());
+        self.formats.retain(|run| !run.bytes.is_empty());
+        for (_, item) in &mut self.inline {
+            if item.byte >= range.end {
+                item.byte = item.byte - range.end + range.start + value.len();
+            }
+        }
     }
 
     pub(super) fn styles_in(&self, range: &Range<usize>) -> Vec<StyledRange> {

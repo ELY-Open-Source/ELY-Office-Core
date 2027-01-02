@@ -10,7 +10,7 @@ fn make(app: DocumentApp, class: Conformance, rule: &str) -> Result<Vec<u8>> {
             class.word()
         );
         return opc::build(Doc, class, |b| {
-            word::blank(b)?;
+            word::unstyled(b)?;
             b.part(
                 "word/settings.xml",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",

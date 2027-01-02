@@ -87,6 +87,7 @@ fn verify_sheet(bytes: &[u8], class: Conformance) -> Result<()> {
         order,
         [
             "sheetPr",
+            "sheetViews",
             "sheetData",
             "pageMargins",
             "pageSetup",

@@ -6,6 +6,7 @@ use eoc_table::format::DateSystem;
 use super::dictionary::{Dictionary, Fields, Slot, datetime};
 use super::notes::{Notes, carry, copy, prefixes};
 use super::{name, pair};
+use crate::sheet::pivot::show::Formats;
 use crate::{
     Conformance, Error, MAX_EXPANDED_BYTES, Result,
     xml::{escape, number},
@@ -27,6 +28,14 @@ fn item(value: &PivotItem, dates: Option<DateSystem>) -> Result<String> {
     })
 }
 
+/// Excel opens no file with a longer text in a field that does not say so.
+const LONG: &str = r#" longText="1""#;
+
+fn long(item: &PivotItem) -> bool {
+    let longer = |text: &str| text.len() > 255 && text.encode_utf16().count() > 255;
+    item.text().is_some_and(longer)
+}
+
 fn items(
     xml: &mut String,
     kind: &str,
@@ -35,8 +44,8 @@ fn items(
 ) -> Result<()> {
     xml.push_str(&format!(r#"<{kind} count="{}""#, values.len()));
     if kind == "sharedItems" {
-        let (mut number, mut date, mut string, mut other, mut blank, mut integer) =
-            (false, false, false, false, false, true);
+        let (mut number, mut date, mut string, mut blank, mut integer) =
+            (false, false, false, false, true);
         for value in values {
             match value.value() {
                 Value::Number(_) if dates.is_some() => date = true,
@@ -44,27 +53,26 @@ fn items(
                     number = true;
                     integer &= n.fract() == 0.;
                 }
-                Value::Text(_) => string = true,
                 Value::Blank => blank = true,
-                Value::Boolean(_) | Value::Error(_) => other = true,
+                // Excel counts them as one type and opens no file that calls them mixed.
+                Value::Text(_) | Value::Boolean(_) | Value::Error(_) => string = true,
             }
         }
-        let mixed = [number, date, string, other]
-            .into_iter()
-            .filter(|x| *x)
-            .count()
-            > 1;
+        let mixed = [number, date, string].into_iter().filter(|x| *x).count() > 1;
         for (key, on) in [
             ("containsNumber", number),
             ("containsDate", date),
             ("containsString", string),
             ("containsInteger", number && integer),
             ("containsBlank", blank),
-            ("containsNonDate", number || string || other),
+            ("containsNonDate", number || string),
             ("containsMixedTypes", mixed),
-            ("containsSemiMixedTypes", blank || string || other),
+            ("containsSemiMixedTypes", blank || string),
         ] {
             xml.push_str(&format!(r#" {key}="{}""#, u8::from(on)));
+        }
+        if values.iter().any(long) {
+            xml.push_str(LONG);
         }
     }
     xml.push('>');
@@ -147,7 +155,7 @@ pub(super) fn definition(
     maps: &Fields<'_>,
     sheet: &str,
     rid: &str,
-    system: DateSystem,
+    (system, formats): (DateSystem, &Formats),
     notes: Option<&Notes<'_, '_>>,
 ) -> Result<String> {
     let ns = class.sheet();
@@ -163,6 +171,25 @@ pub(super) fn definition(
             format!(r#"sheet="{}" ref="{area}""#, name(sheet)?)
         }
     };
+    let mut origin =
+        format!(r#"<cacheSource type="worksheet"><worksheetSource {source}/></cacheSource>"#);
+    if let Some(lost) = &report.layout.lost {
+        // A source that was gone before stays as it is in the file, with its link.
+        let known = |notes: &Notes<'_, '_>| {
+            let mut stored = notes.cache.descendants();
+            stored.any(|node| {
+                node.has_tag_name((ns, "worksheetSource"))
+                    && node.attribute("sheet") == Some(sheet)
+                    && node.attribute("ref") == Some(&*pair(report.layout.source))
+            })
+        };
+        if let Some(notes) = notes.filter(|notes| known(notes)) {
+            origin.clear();
+            copy(&mut origin, notes.cache, "cacheSource")?;
+        } else if lost.linked {
+            return Err(Error::Unrepresentable);
+        }
+    }
     let excel = report.layout.report.is_some();
     let load = match notes {
         Some(notes) => crate::sheet::constraints::flag(notes.cache, "refreshOnLoad")? == Some(true),
@@ -183,11 +210,23 @@ pub(super) fn definition(
             "refreshedDate",
         ];
         carry(&mut versions, notes.cache, &written);
-    } else if excel {
-        versions.push_str(r#" createdVersion="6" refreshedVersion="6" minRefreshableVersion="3""#);
+    }
+    // Records without a version may only have short texts.
+    let bare = notes.is_none_or(|notes| !notes.cache.has_attribute("createdVersion"));
+    let extended = |field| report.cache.column(field).any(long);
+    if bare && (excel && notes.is_none() || (0..width as u32).any(extended)) {
+        for (key, version) in [
+            ("createdVersion", 6),
+            ("refreshedVersion", 6),
+            ("minRefreshableVersion", 3),
+        ] {
+            if notes.is_none_or(|notes| !notes.cache.has_attribute(key)) {
+                versions.push_str(&format!(r#" {key}="{version}""#));
+            }
+        }
     }
     let mut xml = format!(
-        r#"<pivotCacheDefinition xmlns="{ns}" xmlns:r="{rel}" r:id="{id}" recordCount="{rows}" saveData="1" refreshOnLoad="{load}" enableRefresh="1"{versions}><cacheSource type="worksheet"><worksheetSource {source}/></cacheSource><cacheFields count="{fields}">"#
+        r#"<pivotCacheDefinition xmlns="{ns}" xmlns:r="{rel}" r:id="{id}" recordCount="{rows}" saveData="1" refreshOnLoad="{load}" enableRefresh="1"{versions}>{origin}<cacheFields count="{fields}">"#
     );
     let mut names: HashSet<_> = report
         .cache
@@ -203,13 +242,21 @@ pub(super) fn definition(
             xml.push_str(&format!(r#"<cacheField name="{}""#, name(field)?));
             match notes.and_then(|n| n.field(field)) {
                 Some([_, old]) => carry(&mut xml, old, &["name", "databaseField"]),
-                None if excel => xml.push_str(r#" numFmtId="0""#),
+                None if excel => {
+                    let lost = report.layout.lost.as_ref();
+                    let code = lost.and_then(|lost| lost.formats.get(i)?.as_deref());
+                    // A format that only the removed cells had is not in the file any more.
+                    let id = code.and_then(|code| formats.id(code).ok());
+                    xml.push_str(&format!(r#" numFmtId="{}""#, id.unwrap_or(0)));
+                }
                 None => {}
             }
             xml.push('>');
             if !values.is_empty() {
                 let dates = source.dated.then_some(system);
                 items(&mut xml, "sharedItems", values, dates)?;
+            } else if report.cache.column(i as u32).any(long) {
+                xml.push_str(&format!("<sharedItems{LONG}/>"));
             }
             match maps.parent(i) {
                 // A field cannot be grouped in place and be the base of another group.
@@ -296,4 +343,85 @@ pub(super) fn records(
     }
     xml.push_str("</pivotCacheRecords>");
     Ok(xml)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The attributes of Excel 16.0.20625 for a field with these values, without its defaults.
+    #[test]
+    fn a_field_declares_its_types_like_excel() {
+        let text = || Value::Text("North".into());
+        let error = || Value::Error("#N/A".into());
+        let (yes, blank, number) = (Value::Boolean(true), Value::Blank, Value::Number);
+        for (values, dated, expected) in [
+            (vec![yes.clone()], false, ""),
+            (vec![yes.clone(), error()], false, ""),
+            (vec![text(), yes.clone()], false, ""),
+            (vec![blank.clone(), yes.clone()], false, "Blank"),
+            (
+                vec![number(5.), yes.clone()],
+                false,
+                "MixedTypes Number Integer",
+            ),
+            (vec![number(2.5), yes], false, "MixedTypes Number"),
+            (vec![number(5.), text()], false, "MixedTypes Number Integer"),
+            (
+                vec![blank.clone(), number(5.)],
+                false,
+                "!String Blank Number Integer",
+            ),
+            (vec![blank], false, "!String !NonDate Blank"),
+            (vec![number(46_086.), text()], true, "MixedTypes Date"),
+            (
+                vec![number(46_086.)],
+                true,
+                "!SemiMixedTypes !String !NonDate Date",
+            ),
+        ] {
+            let all: Vec<_> = values
+                .into_iter()
+                .map(|v| PivotItem::try_from(v).unwrap())
+                .collect();
+            let mut xml = String::new();
+            let dates = dated.then_some(DateSystem::Excel1900);
+            items(&mut xml, "sharedItems", &all, dates).unwrap();
+            let node = crate::xml::parse(&xml).unwrap();
+            let mut found = HashSet::new();
+            for (name, default) in [
+                ("SemiMixedTypes", true),
+                ("NonDate", true),
+                ("String", true),
+                ("Date", false),
+                ("Blank", false),
+                ("MixedTypes", false),
+                ("Number", false),
+                ("Integer", false),
+            ] {
+                let stored = node.root_element().attribute(&*format!("contains{name}"));
+                if stored.map_or(default, |stored| stored == "1") != default {
+                    found.insert(format!("{}{name}", if default { "!" } else { "" }));
+                }
+            }
+            let expected: HashSet<_> = expected.split_whitespace().map(str::to_owned).collect();
+            assert_eq!(found, expected, "{xml}");
+        }
+    }
+    #[test]
+    fn a_field_with_a_text_over_255_characters_says_so() {
+        for (text, expected) in [
+            ("z".repeat(255), false),
+            ("z".repeat(256), true),
+            ("界".repeat(255), false),
+            ("界".repeat(256), true),
+            ("z".repeat(5_000), true),
+        ] {
+            let all = [Value::Text(text), Value::Number(1.)];
+            let all = all.map(|value| PivotItem::try_from(value).unwrap());
+            let mut xml = String::new();
+            items(&mut xml, "sharedItems", &all, None).unwrap();
+            assert_eq!(xml.contains(r#" longText="1""#), expected);
+        }
+    }
 }

@@ -304,7 +304,8 @@ fn unknown_openformula_extension_survives_without_promoting_old_cache_to_a_calcu
         let start = doc.snapshot()?;
         let sheet = start.model().order()[0];
         let target = at(sheet, 0, 1);
-        let expected = format!("={UNKNOWN}(A1)");
+        // So Excel 16.0.20625 shows an unknown function of a file.
+        let expected = format!("=@{UNKNOWN}(A1)");
         assert_eq!(
             table(start.model(), sheet)?.formula(0, 1),
             Some(expected.as_str())

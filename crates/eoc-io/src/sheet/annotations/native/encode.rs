@@ -1,5 +1,6 @@
 use super::*;
 use crate::xml::{Edits, escape};
+use eoc_model::{DrawnRule, RuleDrawing};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Attributes = BTreeMap<&'static str, String>;
@@ -174,10 +175,7 @@ fn body(rule: &SheetRule, ns: &str) -> Result<String> {
             out.push_str("/>");
         }
         for stop in stops {
-            out.push_str(&format!(
-                r#"<color rgb="{}"/>"#,
-                differential::color(stop.rgb)
-            ));
+            out.push_str(&format!("<color {}/>", spark::attributes(stop.color)));
         }
         out.push_str("</colorScale>");
     } else {
@@ -213,7 +211,10 @@ fn simple(node: Node<'_, '_>) -> bool {
             "cfvo" => n
                 .attributes()
                 .all(|a| a.namespace().is_none() && matches!(a.name(), "type" | "val")),
-            "color" => n.attributes().len() == 1 && n.attribute("rgb").is_some(),
+            "color" => n.attributes().all(|a| {
+                let known = ["rgb", "theme", "tint", "indexed", "auto"];
+                a.namespace().is_none() && known.contains(&a.name())
+            }),
             _ => false,
         }
     })
@@ -322,6 +323,54 @@ fn added_rule(rule: &SheetRule, range: &str, ns: &str, styles: &Differentials) -
     })
 }
 
+/// An identifier that the sheet does not use yet.
+fn fresh_id(source: &str, priority: u32) -> String {
+    (0u32..)
+        .map(|turn| format!("{{00000000-0000-4000-8000-{turn:04X}{priority:08X}}}"))
+        .find(|id| !source.contains(id.as_str()))
+        .unwrap_or_default()
+}
+
+/// Puts rules into the extension of 2009, which may not be there yet.
+fn extend(sheet: Node<'_, '_>, edits: &mut Edits, rules: String) -> Result<()> {
+    let (uri, name) = EXTENSIONS[0];
+    let list = child(sheet, "extLst")?;
+    let known = list.and_then(|list| children(list, "ext").find(|&n| extension(n) == Some(name)));
+    if let Some(known) = known {
+        let mut payload = known.children().filter(|n| n.has_tag_name((X14, name)));
+        return edits.append(payload.next().ok_or(Error::Unrepresentable)?, rules);
+    }
+    let ns = sheet.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    let ext = format!(
+        r#"<ext xmlns="{ns}" xmlns:x14="{X14}" uri="{uri}"><x14:{name}>{rules}</x14:{name}></ext>"#
+    );
+    match list {
+        Some(list) => edits.append(list, ext),
+        None => edits.append(sheet, format!(r#"<extLst xmlns="{ns}">{ext}</extLst>"#)),
+    }
+}
+
+/// The rules that a file holds once new data bars have the parts that complete them.
+pub(in crate::sheet::annotations) fn completed(rules: &SheetAnnotations) -> SheetAnnotations {
+    let mut all = rules.clone();
+    for rule in &rules.rules {
+        if let RuleSettings::Drawn(drawn) = &rule.settings
+            && matches!(drawn.drawing, RuleDrawing::Bar(_))
+            && rule.origin.is_none()
+        {
+            all.rules.push(SheetRule {
+                settings: RuleSettings::Drawn(DrawnRule {
+                    priority: 1,
+                    stop_if_true: false,
+                    drawing: RuleDrawing::Extension,
+                }),
+                ..rule.clone()
+            });
+        }
+    }
+    all
+}
+
 pub(in crate::sheet::annotations) fn add(
     source: String,
     target: &SheetAnnotations,
@@ -340,9 +389,9 @@ pub(in crate::sheet::annotations) fn add(
     let mut groups = BTreeMap::<u32, (&SheetRule, String)>::new();
     for rule in target.rules.iter().filter(|r| r.origin.is_none()) {
         let range = write::pair(rule.range);
-        if let RuleSettings::Conditional(options) = &rule.settings {
+        if let Some(priority) = rule.settings.priority() {
             let (first, ranges) = groups
-                .entry(options.priority)
+                .entry(priority)
                 .or_insert_with(|| (rule, String::new()));
             if !first.shares_condition(rule) || first.formulas.len() != rule.formulas.len() {
                 return Err(Error::Unrepresentable);
@@ -367,9 +416,17 @@ pub(in crate::sheet::annotations) fn add(
             }
         }
     }
+    let mut extended = String::new();
     for (first, ranges) in groups.into_values() {
-        conditional.push_str(&added_rule(first, &ranges, ns, styles)?);
-        if validation.len() + conditional.len() > crate::MAX_EXPANDED_BYTES {
+        if let RuleSettings::Drawn(drawn) = &first.settings {
+            let id = fresh_id(&source, drawn.priority);
+            let written = drawn::write(drawn, &first.formulas, &ranges, ns, &id)?;
+            conditional.push_str(&written.rule.unwrap_or_default());
+            extended.push_str(&written.extension.unwrap_or_default());
+        } else {
+            conditional.push_str(&added_rule(first, &ranges, ns, styles)?);
+        }
+        if extended.len() + validation.len() + conditional.len() > crate::MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
     }
@@ -388,6 +445,9 @@ pub(in crate::sheet::annotations) fn add(
     }
     if !conditional.is_empty() {
         copy::append_after(sheet, &mut edits, conditional)?;
+    }
+    if !extended.is_empty() {
+        extend(sheet, &mut edits, extended)?;
     }
     edits.apply(&source)
 }

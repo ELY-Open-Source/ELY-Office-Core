@@ -25,13 +25,13 @@ pub use metrics::ColumnMetrics;
 pub use paint::{
     CELL_INSET, CellFrame, CellText, GridTile, PlacedText, Spot, general, shape_cell, shown_text,
 };
-pub(crate) use paint::{PRINTED_SHIFT, natural_width, printed_units, shown_value};
+pub(crate) use paint::{PRINTED_SHIFT, natural_width, printed_units, printed_width, shown_value};
 use panes::Pane;
 pub use place::{
     Margins, Placement, TextFrame, centered_columns, is_empty, line_rules, place, stands_right,
 };
 pub use rows::{LinePlace, RowMetrics};
-pub(crate) use rows::{RowLines, typed_lines};
+pub(crate) use rows::{RowLines, heading_line, typed_lines};
 
 type Result<T> = std::result::Result<T, RenderError>;
 

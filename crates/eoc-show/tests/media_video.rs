@@ -197,6 +197,7 @@ fn a_scaled_video_shrinks_toward_the_center_of_its_object_and_shadow() {
                 offset_emu: [4 * PX, 0],
                 blur_emu: 0,
                 rgba: BLUE,
+                ..Shadow::default()
             });
             tx.set_drawing_style(video, style)
         })

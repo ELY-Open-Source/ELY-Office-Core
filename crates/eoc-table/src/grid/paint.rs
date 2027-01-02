@@ -118,8 +118,11 @@ pub enum Spot {
     Control(Option<Press>),
     /// The item of `slicers::pick`, in the order of `slicers::items`.
     Slicer(Option<usize>),
+    SlicerButton(slicers::SlicerButton),
     /// The first and last day for `timelines::choose`.
     Timeline(Option<[i32; 2]>),
+    /// The button that brings back all time, as `timelines::choose` with None does.
+    TimelineClear,
     /// A picture, chart or shape.
     Drawing,
 }
@@ -272,7 +275,7 @@ fn margins(
     })
 }
 
-fn printed_width(
+pub(crate) fn printed_width(
     fonts: &mut Fonts,
     text: &str,
     style: &TextStyle,
@@ -1096,11 +1099,18 @@ impl GridLayout<'_> {
                 }
                 SheetGraphic::Slicer(slicer) => {
                     let items = slicers::items(self.snapshot, slicer)?;
-                    Spot::Slicer(slicers::item_at(slicer, &items, item.size, at))
+                    match slicers::button_at(slicer, item.size, at) {
+                        Some(button) => Spot::SlicerButton(button),
+                        None => Spot::Slicer(slicers::item_at(slicer, &items, item.size, at)),
+                    }
                 }
                 SheetGraphic::Timeline(timeline) => {
                     let periods = timelines::periods(self.snapshot.model(), timeline)?;
-                    Spot::Timeline(timelines::period_at(timeline, &periods, item.size, at))
+                    if timelines::clear_at(timeline, item.size, at) {
+                        Spot::TimelineClear
+                    } else {
+                        Spot::Timeline(timelines::period_at(timeline, &periods, item.size, at))
+                    }
                 }
                 _ => Spot::Drawing,
             };

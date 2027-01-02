@@ -239,9 +239,11 @@ impl Replay<'_> {
                 Ok(value)
             }
             Work::Edit(actions) => {
+                let args = self.args;
                 let (opened, _) = self.opened()?;
                 let revision = opened.snapshot()?.version().revision;
-                Ok(Self::revision(&commit(opened, revision, actions, cancel)?))
+                let next = commit(args, opened, revision, actions, cancel)?;
+                Ok(Self::revision(&next))
             }
             Work::Undo => self.travel(false),
             Work::Redo => self.travel(true),

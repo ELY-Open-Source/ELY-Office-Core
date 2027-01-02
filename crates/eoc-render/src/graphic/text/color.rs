@@ -4,9 +4,10 @@ use tiny_skia::{
     PixmapPaint, Point, RadialGradient, Rect, Shader, SpreadMode, SweepGradient, Transform,
 };
 use ttf_parser::colr::{self, CompositeMode, GradientExtend};
-use ttf_parser::{Face, GlyphId, RgbaColor};
+use ttf_parser::{Face, GlyphId, RgbaColor, Tag};
 
 use super::Outline;
+use eoc_text::EmojiColors;
 
 /// Longest side of a picture in pixels.
 const LIMIT: f32 = 2048.;
@@ -19,8 +20,17 @@ pub struct ColorGlyph {
 }
 
 /// Draws a glyph in its own colours, `em` pixels large. None for a glyph without any.
-pub fn color_glyph(face: &Face<'_>, glyph: GlyphId, em: f32, ink: [u8; 3]) -> Option<ColorGlyph> {
-    if !face.is_color_glyph(glyph) || !(1. ..=LIMIT / 2.).contains(&em) {
+pub fn color_glyph(
+    face: &Face<'_>,
+    glyph: GlyphId,
+    em: f32,
+    ink: [u8; 3],
+    colors: EmojiColors,
+) -> Option<ColorGlyph> {
+    if colors == EmojiColors::None
+        || !face.is_color_glyph(glyph)
+        || !(1. ..=LIMIT / 2.).contains(&em)
+    {
         return None;
     }
     let scale = em / f32::from(face.units_per_em());
@@ -44,12 +54,18 @@ pub fn color_glyph(face: &Face<'_>, glyph: GlyphId, em: f32, ink: [u8; 3]) -> Op
         failed: false,
     };
     let [red, green, blue] = ink;
-    face.paint_color_glyph(
-        glyph,
-        0,
-        RgbaColor::new(red, green, blue, 255),
-        &mut painter,
-    )?;
+    let ink = RgbaColor::new(red, green, blue, 255);
+    let flat = (colors == EmojiColors::Flat)
+        .then(|| layers(face, glyph, ink))
+        .flatten();
+    if let Some(layers) = flat {
+        for (glyph, color) in layers {
+            colr::Painter::outline_glyph(&mut painter, glyph);
+            colr::Painter::paint(&mut painter, colr::Paint::Solid(color));
+        }
+    } else {
+        face.paint_color_glyph(glyph, 0, ink, &mut painter)?;
+    }
     let (pixmap, _) = painter.layers.pop()?;
     if painter.failed || !painter.layers.is_empty() {
         return None;
@@ -60,6 +76,41 @@ pub fn color_glyph(face: &Face<'_>, glyph: GlyphId, em: f32, ink: [u8; 3]) -> Op
         left: left as i32 + x,
         top: top as i32 - y,
     })
+}
+
+/// The plain layers of a glyph from the first version of COLR, which newer fonts keep beside their
+/// gradients, with the colours of the first palette of CPAL.
+fn layers(face: &Face<'_>, glyph: GlyphId, ink: RgbaColor) -> Option<Vec<(GlyphId, RgbaColor)>> {
+    let table = |tag| face.raw_face().table(Tag::from_bytes(tag));
+    let (colr, cpal) = (table(b"COLR")?, table(b"CPAL")?);
+    let short = |data: &[u8], at: usize| {
+        let bytes = data.get(at..)?.first_chunk()?;
+        Some(u16::from_be_bytes(*bytes))
+    };
+    let long = |data: &[u8], at: usize| {
+        let bytes = data.get(at..)?.first_chunk()?;
+        usize::try_from(u32::from_be_bytes(*bytes)).ok()
+    };
+    let (bases, count) = (long(colr, 4)?, usize::from(short(colr, 2)?));
+    let base = (0..count)
+        .map(|index| bases + 6 * index)
+        .find(|&at| short(colr, at) == Some(glyph.0))?;
+    let first = long(colr, 8)? + 4 * usize::from(short(colr, base + 2)?);
+    let (colors, start) = (long(cpal, 8)?, usize::from(short(cpal, 12)?));
+    (0..usize::from(short(colr, base + 4)?))
+        .map(|index| {
+            let layer = first + 4 * index;
+            let color = match short(colr, layer + 2)? {
+                u16::MAX => ink,
+                entry => {
+                    let at = colors + 4 * (start + usize::from(entry));
+                    let &[blue, green, red, alpha] = cpal.get(at..)?.first_chunk()?;
+                    RgbaColor::new(red, green, blue, alpha)
+                }
+            };
+            Some((GlyphId(short(colr, layer)?), color))
+        })
+        .collect()
 }
 
 /// The part with ink, and where it starts.

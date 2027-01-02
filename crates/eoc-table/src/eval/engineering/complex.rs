@@ -11,6 +11,8 @@ use std::f64::consts::{FRAC_PI_2, LOG2_E, LOG10_E, PI};
 /// Half of the circle number has 64 bits in Excel's sine. This is the part beyond a double.
 const QUARTER_REST: f64 = 6.125_742_274_543_1e-17;
 const MAX_ANGLE: f64 = 134_217_728.0;
+/// Up to here, Excel takes a hyperbolic sine from its series.
+const MAX_SERIES: f64 = 0.01;
 /// Excel's factor for logarithms to base 2 is one bit too large.
 const TO_BASE_2: f64 = LOG2_E.next_up();
 /// Excel's power overflows with the exponent of an 80-bit number.
@@ -57,13 +59,33 @@ fn circle(x: f64) -> Scalar<(f64, f64)> {
 /// Both hyperbolic functions from one power and its reciprocal.
 fn hyperbola(x: f64) -> (f64, f64) {
     let power = exp(x.into()).value();
-    ((power - 1.0 / power) / 2.0, (power + 1.0 / power) / 2.0)
+    let (half, rest) = (power / 2.0, 1.0 / power / 2.0);
+    (half - rest, half + rest)
 }
 
-/// Both hyperbolic functions from two powers.
-fn hyperbola_by_two(x: f64) -> (f64, f64) {
-    let (up, down) = (exp(x.into()).value(), exp((-x).into()).value());
-    ((up - down) / 2.0, (up + down) / 2.0)
+/// The same, where a small sine comes from the first terms of its series.
+fn hyperbola_near(x: f64) -> (f64, f64) {
+    let (sine, cosine) = hyperbola(x);
+    if x.abs() > MAX_SERIES {
+        return (sine, cosine);
+    }
+    let square = x * x;
+    (x + square * x / 6.0 + square * square * x / 120.0, cosine)
+}
+
+/// The same from the power of the negative number.
+fn hyperbola_turned(x: f64) -> (f64, f64) {
+    let (sine, cosine) = hyperbola_near(-x);
+    (-sine, cosine)
+}
+
+/// A part of a hyperbolic function whose power alone is too large. Excel adds the logarithms there, and has none
+/// for a negative part.
+fn grown(part: f64, x: f64) -> Scalar<f64> {
+    if part <= 0.0 {
+        return Err(invalid());
+    }
+    Ok(exp((ln(part / 2.0).value() + x.abs()).into()).value())
 }
 
 impl Complex {
@@ -119,10 +141,10 @@ impl Complex {
             return Ok(Value::Text(real));
         }
         let unit = self.unit.unwrap_or('i');
-        let imaginary = match imaginary.as_str() {
-            "1" => unit.to_string(),
-            "-1" => format!("-{unit}"),
-            digits => format!("{digits}{unit}"),
+        let imaginary = match self.imaginary {
+            1.0 => unit.to_string(),
+            -1.0 => format!("-{unit}"),
+            _ => format!("{imaginary}{unit}"),
         };
         Ok(Value::Text(if real == "0" {
             imaginary
@@ -248,65 +270,70 @@ impl Complex {
     }
 
     fn hyperbolic_sine(self) -> Scalar<Self> {
-        let ((s, c), (sh, ch)) = (circle(self.imaginary)?, hyperbola_by_two(self.real));
+        let ((s, c), (sh, ch)) = (circle(self.imaginary)?, hyperbola_turned(self.real));
+        if !ch.is_finite() {
+            let (x, sign) = (self.real, self.real.signum());
+            return Ok(self.with(sign * grown(c, x)?, grown(s, x)?));
+        }
         Ok(self.with(sh * c, ch * s))
     }
 
     fn hyperbolic_cosine(self) -> Scalar<Self> {
-        let ((s, c), (sh, ch)) = (circle(self.imaginary)?, hyperbola_by_two(self.real));
+        let ((s, c), (sh, ch)) = (circle(self.imaginary)?, hyperbola_turned(self.real));
+        if !ch.is_finite() {
+            let (x, sign) = (self.real, self.real.signum());
+            return Ok(self.with(grown(c, x)?, sign * grown(s, x)?));
+        }
         Ok(self.with(ch * c, sh * s))
     }
 
-    /// Secant and cosecant over the cosines of the double angles. Where these overflow the value itself is
-    /// divided, and where that overflows nothing is left.
+    /// Secant and cosecant over the cosines of the double angles. The hyperbolic part is divided first.
     fn reciprocal(self, cosine: bool) -> Scalar<Self> {
-        let ((s, c), (sh, ch)) = (circle(self.real)?, hyperbola(self.imaginary));
+        let ((s, c), (sh, ch)) = (circle(self.real)?, hyperbola_near(self.imaginary));
         let double = hyperbola(2.0 * self.imaginary).1;
-        let turned = 1.0 - 2.0 * s * s;
+        if !double.is_finite() {
+            let (sign, ch) = (self.imaginary.signum(), hyperbola_turned(self.imaginary).1);
+            return Ok(if cosine {
+                self.with(c / ch, s * sign / ch)
+            } else {
+                self.with(s / ch, -c * sign / ch)
+            });
+        }
         let size = if cosine {
-            double + turned
+            double + (2.0 * c * c - 1.0)
         } else {
-            double - turned
+            double - (1.0 - 2.0 * s * s)
         };
         if size == 0.0 {
             return Err(invalid());
         }
-        if size.is_finite() {
-            return Ok(if cosine {
-                self.with(2.0 * c * ch / size, 2.0 * s * sh / size)
-            } else {
-                self.with(2.0 * s * ch / size, -2.0 * c * sh / size)
-            });
-        }
-        self.inverted(if cosine { self.cosine()? } else { self.sine()? })
-    }
-
-    fn inverted(self, value: Self) -> Scalar<Self> {
-        if !value.real.is_finite() || !value.imaginary.is_finite() {
-            return Ok(self.with(0.0, 0.0));
-        }
-        self.with(1.0, 0.0).divided(value)
+        Ok(if cosine {
+            self.with(2.0 * (ch / size) * c, 2.0 * (sh / size) * s)
+        } else {
+            self.with(2.0 * (ch / size) * s, -2.0 * (sh / size) * c)
+        })
     }
 
     fn hyperbolic_reciprocal(self, cosine: bool) -> Scalar<Self> {
-        let ((s, c), (sh, ch)) = (circle(self.imaginary)?, hyperbola_by_two(self.real));
+        let ((s, c), (sh, ch)) = (circle(self.imaginary)?, hyperbola_turned(self.real));
+        if !hyperbola(2.0 * self.real).1.is_finite() {
+            let sign = self.real.signum();
+            return Ok(if cosine {
+                self.with(c / ch, -s * sign / ch)
+            } else {
+                // Excel turns the sign of such a small cosecant around.
+                self.with(-c * sign / ch, s / ch)
+            });
+        }
         let size = if cosine { c * c } else { s * s } + sh * sh;
         if size == 0.0 {
             return Err(invalid());
         }
-        if size.is_finite() {
-            return Ok(if cosine {
-                self.with(ch * c / size, -sh * s / size)
-            } else {
-                self.with(sh * c / size, -ch * s / size)
-            });
-        }
-        if cosine {
-            return self.inverted(self.hyperbolic_cosine()?);
-        }
-        // Excel turns the sign of such a small cosecant around.
-        let found = self.inverted(self.hyperbolic_sine()?)?;
-        Ok(found.with(-found.real, -found.imaginary))
+        Ok(if cosine {
+            self.with(ch * c / size, -sh * s / size)
+        } else {
+            self.with(sh * c / size, -ch * s / size)
+        })
     }
 
     /// Without an imaginary part, Excel takes the function of a real number. Its hyperbolic sine only does so for
@@ -342,13 +369,12 @@ impl Complex {
     }
 
     /// The two parts of a tangent or cotangent over the sum or difference of the cosines of the double angles.
-    /// Excel takes the hyperbolic one from one power for the real part and from two for the imaginary part.
     fn quotient(self, tangent: bool) -> Scalar<Self> {
         let (sin, cos) = circle(self.real)?;
         let turned = 2.0 * cos * cos - 1.0;
         let turned = if tangent { turned } else { -turned };
-        let (double, wide) = (2.0 * self.imaginary, hyperbola_by_two(2.0 * self.imaginary));
-        let size = hyperbola(double).1 + turned;
+        let (double, wide) = hyperbola_near(2.0 * self.imaginary);
+        let size = wide + turned;
         if !size.is_finite() {
             let sign = self.imaginary.signum();
             return Ok(self.with(0.0, if tangent { sign } else { -sign }));
@@ -356,7 +382,7 @@ impl Complex {
         if size == 0.0 {
             return Err(invalid());
         }
-        let imaginary = wide.0 / (wide.1 + turned);
+        let imaginary = double / size;
         let imaginary = if tangent { imaginary } else { -imaginary };
         Ok(self.with(sin * cos / (size / 2.0), imaginary))
     }

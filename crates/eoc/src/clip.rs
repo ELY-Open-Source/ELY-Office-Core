@@ -367,7 +367,7 @@ impl Session<'_> {
                 };
                 let limits = organize::PasteLimits {
                     cells: MAX_CELLS,
-                    links: workbook,
+                    excel: workbook,
                 };
                 let organize::PastedCells {
                     snapshot: next,

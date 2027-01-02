@@ -200,7 +200,7 @@ fn act(tx: &mut Transaction<'_>, name: &str, s: ObjectId, d: ObjectId) -> Option
         "fill right into locked" => fill(tx, area(s, "B1:B2"), area(s, "C1:C2"), 99),
         "fill down open" => fill(tx, area(s, "A1:B1"), area(s, "A2:B4"), 99),
         "fill down open and locked" => fill(tx, area(s, "A1:C1"), area(s, "A2:C4"), 99),
-        "styled fill down" => extend(tx, area(s, "A1"), area(s, "A1:A4"), 99),
+        "styled fill down" => fill(tx, area(s, "A1"), area(s, "A2:A4"), 99),
         "sort open" | "styled sort" => sort(tx, area(s, "A1:B4")),
         "sort open and locked" => sort(tx, area(s, "A1:C4")),
         "clear open" => blank(tx, area(s, "A1:B2")),
@@ -256,7 +256,7 @@ fn a_protected_sheet_takes_the_edits_that_excel_takes() {
                 .iter()
                 .map(|cell| if own { plain(cell) } else { (*cell).to_owned() })
                 .collect();
-            for way in ["edit", "copy_range", "paste_cells"] {
+            for way in ["edit", "extend", "copy_range", "paste_cells"] {
                 let (made, session);
                 let (doc, sheet, free) = if own {
                     made = book(styled).unwrap();
@@ -325,6 +325,11 @@ fn attempt(
         });
         return known.then(|| result.map(drop));
     }
+    if way == "extend" {
+        let (from, whole) = (area(sheet, "A1"), area(sheet, "A1:A4"));
+        let change = |tx: &mut Transaction<'_>| extend(tx, from, whole, 99);
+        return (name == "styled fill down").then(|| doc.edit(source.version(), change).map(drop));
+    }
     let (range, to) = copy(name, sheet, free)?;
     if way == "copy_range" {
         let first = CellAddress {
@@ -343,7 +348,7 @@ fn attempt(
     };
     let limits = PasteLimits {
         cells: 99,
-        links: false,
+        excel: false,
     };
     Some(paste_cells(doc, source.version(), copied, to, limits).map(drop))
 }

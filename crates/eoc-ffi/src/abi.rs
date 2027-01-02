@@ -38,6 +38,10 @@ pub const EOC_FEATURE_VIEWS: u32 = 2;
 pub const EOC_FEATURE_CPU_TILES: u32 = 4;
 pub const EOC_FEATURE_CALCULATION: u32 = 8;
 pub const EOC_FEATURE_WORKERS: u32 = 16;
+pub const EOC_FEATURE_QUOTAS: u32 = 32;
+pub const EOC_FEATURE_FIND: u32 = 64;
+pub const EOC_FEATURE_COMPOSITION: u32 = 128;
+pub const EOC_FEATURE_CLIPBOARD: u32 = 256;
 
 pub const EOC_BACKEND_CPU: u32 = 1;
 
@@ -114,6 +118,8 @@ pub const EOC_RECALCULATE_REBUILD: u32 = 2;
 pub const EOC_TASK_OPEN: u32 = 1;
 pub const EOC_TASK_SAVE: u32 = 2;
 pub const EOC_TASK_RECALCULATE: u32 = 3;
+pub const EOC_TASK_FIND: u32 = 4;
+pub const EOC_TASK_REPLACE: u32 = 5;
 
 pub const EOC_TASK_QUEUED: u32 = 1;
 pub const EOC_TASK_RUNNING: u32 = 2;
@@ -124,6 +130,8 @@ pub const EOC_RESULT_DOCUMENT: u32 = 1;
 pub const EOC_RESULT_BUFFER: u32 = 2;
 pub const EOC_RESULT_UNCHANGED: u32 = 3;
 pub const EOC_RESULT_REVISION: u32 = 4;
+pub const EOC_RESULT_WORKER_DOCUMENT: u32 = 5;
+pub const EOC_RESULT_MATCHES: u32 = 6;
 
 pub const EOC_PHASE_INDEX: u32 = 0;
 pub const EOC_PHASE_DECODE: u32 = 1;
@@ -151,6 +159,7 @@ pub const EOC_CHART_WORD_TOTAL: u32 = 5;
 pub const EOC_HIT_NONE: u32 = 0;
 pub const EOC_HIT_OBJECT: u32 = 1;
 pub const EOC_HIT_OVERLAY: u32 = 2;
+pub const EOC_HIT_TEXT: u32 = 3;
 
 pub const EOC_OVERLAY_CARET: u32 = 1;
 pub const EOC_OVERLAY_SELECTION: u32 = 2;
@@ -176,11 +185,81 @@ pub const EOC_EVENT_WORKER_UNPROTECTED: u32 = 128;
 pub const EOC_RECOVERED_NONE: u32 = 0;
 pub const EOC_RECOVERED_FILE: u32 = 1;
 pub const EOC_RECOVERED_POINT: u32 = 2;
+pub const EOC_RECOVERED_BYTES: u32 = 3;
 
 pub const EOC_SAVE_COMMITTED: u32 = 1;
 pub const EOC_SAVE_NOT_COMMITTED: u32 = 2;
 pub const EOC_SAVE_IN_PROGRESS: u32 = 3;
 pub const EOC_SAVE_UNKNOWN: u32 = 4;
+
+pub const EOC_MEMORY_PACKAGE: u32 = 1;
+pub const EOC_MEMORY_MODEL: u32 = 2;
+pub const EOC_MEMORY_INDEX: u32 = 3;
+pub const EOC_MEMORY_UNDO: u32 = 4;
+pub const EOC_MEMORY_SNAPSHOT: u32 = 5;
+pub const EOC_MEMORY_SCRATCH: u32 = 6;
+pub const EOC_MEMORY_FONTS: u32 = 7;
+pub const EOC_MEMORY_TILES: u32 = 8;
+pub const EOC_MEMORY_SHARED: u32 = 9;
+pub const EOC_MEMORY_QUEUE: u32 = 10;
+pub const EOC_MEMORY_DECODE: u32 = 11;
+pub const EOC_MEMORY_UPLOAD: u32 = 12;
+pub const EOC_MEMORY_GPU: u32 = 13;
+pub const EOC_MEMORY_TEMPORARY_DISK: u32 = 14;
+
+pub const EOC_PRESSURE_NONE: u32 = 0;
+pub const EOC_PRESSURE_STOP_PREFETCH: u32 = 1;
+pub const EOC_PRESSURE_IDLE_PROCESSES: u32 = 2;
+pub const EOC_PRESSURE_OFFSCREEN_TEXTURES: u32 = 3;
+pub const EOC_PRESSURE_REBUILDABLE_CACHES: u32 = 4;
+pub const EOC_PRESSURE_SMALLER_BATCHES: u32 = 5;
+pub const EOC_PRESSURE_TEMPORARY_STORAGE: u32 = 6;
+
+pub const EOC_ACTION_UNDO: u32 = 1;
+pub const EOC_ACTION_REDO: u32 = 2;
+pub const EOC_ACTION_COPY: u32 = 3;
+pub const EOC_ACTION_CUT: u32 = 4;
+pub const EOC_ACTION_PASTE: u32 = 5;
+pub const EOC_ACTION_DELETE_BACKWARD: u32 = 6;
+pub const EOC_ACTION_DELETE_FORWARD: u32 = 7;
+pub const EOC_ACTION_APPLY_STYLE: u32 = 8;
+pub const EOC_ACTION_BOLD: u32 = 9;
+pub const EOC_ACTION_ITALIC: u32 = 10;
+
+pub const EOC_ACTION_AVAILABLE: u32 = 1;
+pub const EOC_ACTION_DISABLED: u32 = 2;
+pub const EOC_ACTION_MIXED: u32 = 3;
+pub const EOC_ACTION_READ_ONLY: u32 = 4;
+
+pub const EOC_REASON_NONE: u32 = 0;
+pub const EOC_REASON_NOTHING_TO_UNDO: u32 = 1;
+pub const EOC_REASON_NOTHING_TO_REDO: u32 = 2;
+pub const EOC_REASON_NO_SELECTION: u32 = 3;
+pub const EOC_REASON_EMPTY_SELECTION: u32 = 4;
+pub const EOC_REASON_AT_BOUNDARY: u32 = 5;
+pub const EOC_REASON_COMPOSING: u32 = 6;
+
+pub const EOC_MOVE_PREVIOUS: u32 = 0;
+pub const EOC_MOVE_NEXT: u32 = 1;
+pub const EOC_MOVE_PREVIOUS_WORD: u32 = 2;
+pub const EOC_MOVE_NEXT_WORD: u32 = 3;
+pub const EOC_MOVE_START: u32 = 4;
+pub const EOC_MOVE_END: u32 = 5;
+
+pub const EOC_FIND_REGEX: u32 = 1;
+pub const EOC_FIND_CASE_SENSITIVE: u32 = 2;
+pub const EOC_FIND_WHOLE_WORD: u32 = 4;
+pub const EOC_FIND_BACKWARD: u32 = 8;
+
+pub const EOC_FIND_DOCUMENT: u32 = 0;
+pub const EOC_FIND_TARGET: u32 = 1;
+pub const EOC_FIND_RANGE: u32 = 2;
+
+pub const EOC_CLIP_TEXT: u32 = 1;
+pub const EOC_CLIP_HTML: u32 = 2;
+pub const EOC_CLIP_RTF: u32 = 3;
+pub const EOC_CLIP_PICTURE: u32 = 4;
+pub const EOC_CLIP_PACKAGE: u32 = 5;
 
 pub type eoc_status = i32;
 pub type eoc_handle = u64;
@@ -193,6 +272,7 @@ pub type eoc_task = eoc_handle;
 pub type eoc_view = eoc_handle;
 pub type eoc_frame = eoc_handle;
 pub type eoc_worker = eoc_handle;
+pub type eoc_matches = eoc_handle;
 
 pub type eoc_event_fn =
     unsafe extern "C-unwind" fn(context: *mut c_void, event: *const eoc_event) -> eoc_status;
@@ -450,6 +530,7 @@ pub struct eoc_task_info {
     pub written_bytes: u64,
     pub revision: eoc_revision,
     pub failed_cells: u64,
+    pub replaced: u64,
 }
 
 #[repr(C)]
@@ -570,10 +651,17 @@ pub struct eoc_worker_document_info {
     pub size: u32,
     pub version: u32,
     pub document: u64,
-    pub revision: u64,
+    pub revision: eoc_revision,
     pub saved_revision: u64,
+    pub object_count: u64,
+    pub app: u32,
+    pub input: u32,
+    pub format: u32,
+    pub variant: u32,
     pub modified: u32,
     pub read_only: u32,
+    pub can_undo: u32,
+    pub can_redo: u32,
     pub has_file: u32,
     pub recovered: u32,
     pub unsettled: u32,
@@ -589,5 +677,147 @@ pub struct eoc_worker_lost {
     pub document: u64,
     pub path: eoc_buffer,
     pub status: i32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_worker_hit {
+    pub size: u32,
+    pub version: u32,
+    pub target: eoc_target,
+    pub offset: u64,
+    pub kind: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_worker_mark {
+    pub size: u32,
+    pub version: u32,
+    pub target: eoc_target,
+    pub corners: [f64; 8],
+    pub kind: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_view_info {
+    pub size: u32,
+    pub version: u32,
+    pub revision: eoc_revision,
+    pub targets: u64,
+    pub ranges: u64,
+    pub composition: u64,
+    pub focused: u32,
+    pub can_go_back: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_find_options {
+    pub size: u32,
+    pub version: u32,
+    pub expected: eoc_revision,
+    pub pattern: eoc_text,
+    pub replacement: eoc_text,
+    pub flags: u32,
+    pub scope: u32,
+    pub target: eoc_target,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_worker_clip {
+    pub size: u32,
+    pub version: u32,
+    pub clip: u64,
+    pub pictures: u64,
+    pub left_out: u64,
+    pub lost_changes: u32,
+    pub confidential: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_clip_part {
+    pub size: u32,
+    pub version: u32,
+    pub data: eoc_buffer,
+    pub start: u64,
+    pub end: u64,
+    pub left_out: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_clip_source {
+    pub size: u32,
+    pub version: u32,
+    pub format: u32,
+    pub year: i32,
+    pub data: *const u8,
+    pub length: u64,
+    pub start: u64,
+    pub end: u64,
+    pub locale: *const c_char,
+    pub locale_length: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_worker_pasted {
+    pub size: u32,
+    pub version: u32,
+    pub revision: eoc_revision,
+    pub left_out: u64,
+    pub changed_rules: u64,
+    pub lost_changes: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_quotas {
+    pub size: u32,
+    pub version: u32,
+    pub memory: u64,
+    pub document_memory: u64,
+    pub task_memory: u64,
+    pub temporary_disk: u64,
+    pub high: u64,
+    pub low: u64,
+    pub reserved_memory: u64,
+    pub retained_scratch: u64,
+    pub reclaim_ms: u32,
+    pub recovery_ms: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_engine_usage {
+    pub size: u32,
+    pub version: u32,
+    pub memory: u64,
+    pub peak_memory: u64,
+    pub temporary_disk: u64,
+    pub running_tasks: u32,
+    pub queued_tasks: u32,
+    pub pressure: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_task_usage {
+    pub size: u32,
+    pub version: u32,
+    pub held_bytes: u64,
+    pub peak_bytes: u64,
+    pub cancel_requested: u32,
     pub reserved: u32,
 }

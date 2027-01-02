@@ -13,7 +13,7 @@ const NUMBERS: [(NumberFormat, &str, &str); 5] = [
 ];
 
 // Repeated letters (AA, BB) use false in ODF 1.2 §19.501 and 1.3 §19.505, true in 1.4 §19.505.
-fn synchronized(version: &str) -> bool {
+pub(in crate::odf::word) fn synchronized(version: &str) -> bool {
     version == "1.4"
 }
 

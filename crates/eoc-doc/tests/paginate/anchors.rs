@@ -487,3 +487,76 @@ fn an_equation_wider_than_its_column_starts_at_its_edge_and_is_named_once_it_lea
     }
     Ok(())
 }
+
+/// Measured in Word 16.0.20625.
+#[test]
+fn an_equation_alone_is_drawn_lower_by_the_space_before_it_once_more() -> Result<()> {
+    let build = |text: &str, before: u32, first: bool| -> Result<(i64, i64)> {
+        let mut model = word(&[])?;
+        let flow = |before, after| ParagraphFlow {
+            before: Some(before),
+            after: Some(after),
+            ..ParagraphFlow::default()
+        };
+        if !first {
+            let id = paragraph(&mut model, "A", section(20, 2600))?;
+            let mut props = model.paragraph_properties(id)?.clone();
+            props.flow = flow(0, 100);
+            model.set_paragraph_properties(id, props)?;
+        }
+        let owner = model.insert(Object::Paragraph(text.into()))?;
+        let mut props = model.paragraph_properties(owner)?.clone();
+        props.flow = flow(before, 0);
+        if first {
+            props.section = Some(Box::new(section(20, 2600)));
+        }
+        model.set_paragraph_properties(owner, props)?;
+        let id = model.insert(Object::Equation(fraction()))?;
+        model.set_picture_anchor(id, owner, 0)?;
+        let last = model.insert(Object::Paragraph("B".into()))?;
+        let output = pages(model)?;
+        let line = output[0].lines.iter().find(|line| line.object == last);
+        Ok((output[0].equations[0].baseline, line.unwrap().baseline))
+    };
+    let twips = |n: i64| n * EMU_PER_TWIP;
+    // The space after the paragraph above is 100, so 240 adds 140.
+    for (text, first, added) in [("", false, 280), ("C", false, 140), ("", true, 140)] {
+        let (small, below) = build(text, 100, first)?;
+        let (large, lower) = build(text, 240, first)?;
+        assert_eq!(large - small, twips(added), "{text:?} {first}");
+        assert_eq!(lower - below, twips(140), "{text:?} {first}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_equation_has_the_size_and_the_color_of_its_paragraph_style() -> Result<()> {
+    let printed = |text: &str, half_points: Option<u32>| -> Result<(i64, [u8; 3])> {
+        let mut model = word(&[])?;
+        let owner = paragraph(&mut model, text, section(20, 2600))?;
+        if let Some(size) = half_points {
+            let style = model.insert_style(Style {
+                parent: None,
+                format: Format {
+                    font_size_hundredths_pt: NonZeroU32::new(size * 50),
+                    color_rgb: Some([1, 2, 3]),
+                    ..Format::default()
+                },
+            })?;
+            model.set_style(owner, Some(style))?;
+        }
+        let id = model.insert(Object::Equation(fraction()))?;
+        model.set_picture_anchor(id, owner, 0)?;
+        let output = pages(model)?;
+        let equation = &output[0].equations[0];
+        Ok((equation.layout.width_emu(), equation.color))
+    };
+    for text in ["", "A"] {
+        let (small, color) = printed(text, Some(40))?;
+        let (large, _) = printed(text, Some(80))?;
+        assert_eq!(color, [1, 2, 3]);
+        assert!((large - 2 * small).abs() <= 4, "{text:?} {small} {large}");
+        assert_eq!(printed(text, None)?.1, [0; 3]);
+    }
+    Ok(())
+}

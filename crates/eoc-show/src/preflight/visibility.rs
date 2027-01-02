@@ -195,9 +195,9 @@ struct Page<'a> {
 fn opaque(fill: Option<&Fill>) -> bool {
     match fill {
         Some(Fill::Solid(rgba)) => rgba[3] == 255,
-        Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) => {
-            stops.iter().all(|s| s.rgba[3] == 255)
-        }
+        Some(
+            Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Center { stops, .. },
+        ) => stops.iter().all(|s| s.rgba[3] == 255),
         Some(Fill::Pattern {
             foreground,
             background,

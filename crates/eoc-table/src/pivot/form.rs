@@ -27,7 +27,7 @@ impl Frame {
         if let Some(layout) = unstacked(layout) {
             return Self::new(&layout, report);
         }
-        let pages = layout.pages.len() as u32;
+        let pages = layout.page_size().0;
         let several = layout.values.len() > 1;
         let header_rows = if layout.columns.is_empty() {
             1 + u32::from(several && report.values_row)
@@ -71,6 +71,9 @@ pub fn repeated(items: &[AxisItem], index: usize) -> usize {
 
 /// The text a label shows for an item, also inside a subtotal label.
 pub fn label_text(item: &PivotItem, field: &PivotField, report: &PivotReport) -> String {
+    if let Some(caption) = field.caption(item) {
+        return caption.to_owned();
+    }
     let system = if report.excel1904 {
         DateSystem::Excel1904
     } else {
@@ -140,8 +143,11 @@ impl Writer<'_> {
         }
     }
 
-    fn item(&mut self, row: u32, column: u32, item: &PivotItem) -> Result<()> {
-        if item.is_blank() {
+    fn item(&mut self, at: (u32, u32), item: &PivotItem, field: &PivotField) -> Result<()> {
+        let (row, column) = at;
+        if let Some(caption) = field.caption(item) {
+            self.text(row, column, Some(caption))
+        } else if item.is_blank() {
             self.text(row, column, self.texts.blank.as_deref())
         } else {
             self.put(row, column, item.value())
@@ -150,6 +156,9 @@ impl Writer<'_> {
 
     fn subtotal(&self, item: &PivotItem, field: &PivotField) -> String {
         let label = label_text(item, field, self.texts);
+        if let Some(caption) = &field.subtotal_caption {
+            return caption.replace('?', &label);
+        }
         match &self.texts.subtotal {
             Some([before, after]) => format!("{before}{label}{after}"),
             None => label,
@@ -200,14 +209,14 @@ impl Writer<'_> {
     }
 
     fn pages(&mut self, names: &[String]) -> Result<()> {
-        for (i, field) in self.layout.pages.iter().enumerate() {
-            let row = i as u32;
-            self.text(row, 0, Some(field.title(names)))?;
-            self.format(row, 1, field);
+        let places = self.layout.page_places();
+        for (field, (row, column)) in self.layout.pages.iter().zip(places) {
+            self.text(row, column, Some(field.title(names)))?;
+            self.format(row, column + 1, field);
             match field.include.as_deref() {
-                None => self.text(row, 1, self.texts.all.as_deref())?,
-                Some([item]) => self.item(row, 1, item)?,
-                Some(_) => self.text(row, 1, self.texts.several.as_deref())?,
+                None => self.text(row, column + 1, self.texts.all.as_deref())?,
+                Some([item]) => self.item((row, column + 1), item, field)?,
+                Some(_) => self.text(row, column + 1, self.texts.several.as_deref())?,
             }
         }
         Ok(())
@@ -313,7 +322,7 @@ impl Writer<'_> {
             if item.kind == ItemKind::Detail {
                 for (level, key) in item.path.iter().enumerate().skip(repeated(items, j)) {
                     let row = frame.top + 1 + level as u32;
-                    self.item(row, left, key)?;
+                    self.item((row, left), key, &layout.columns[level])?;
                     self.format(row, left, &layout.columns[level]);
                 }
             }
@@ -347,7 +356,7 @@ impl Writer<'_> {
         let fields = self.layout.rows.iter().zip(&frame.label_columns);
         for (key, (field, &column)) in path.iter().zip(fields) {
             if field.repeat && field.form != PivotForm::Compact {
-                self.item(row, column, key)?;
+                self.item((row, column), key, field)?;
             }
         }
         Ok(())
@@ -385,7 +394,7 @@ impl Writer<'_> {
                     self.indent(row, frame, item.path.len().saturating_sub(1));
                     self.repeat(row, frame, &item.path[..repeated(items, i)])?;
                     for ((key, &column), field) in labels.skip(repeated(items, i)) {
-                        self.item(row, column, key)?;
+                        self.item((row, column), key, field)?;
                         self.format(row, column, field);
                     }
                 }

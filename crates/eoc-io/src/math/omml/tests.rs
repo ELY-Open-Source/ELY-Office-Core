@@ -184,16 +184,13 @@ fn font_settings_leave_an_equation_readable_and_the_first_one_is_returned() -> R
     let class = Transitional;
     let word = class.word();
     let cambria = r#"<w:rPr><w:rFonts w:ascii="Cambria Math"/><w:i/></w:rPr>"#;
-    let expected = Fraction {
-        numerator: Box::new(atom("1")),
-        denominator: Box::new(atom("2")),
-    };
     for (control, run, first) in [
         ("", "", None),
         ("", r#"<rPr><sty q:val="i"/></rPr>"#, None),
         (cambria, "", Some("<w:rPr>")),
         ("", cambria, Some("<w:rPr>")),
-        ("", r#"<rPr><sty q:val="bi"/></rPr>"#, Some("<rPr>")),
+        ("", r#"<rPr><sty q:val="bi"/></rPr>"#, None),
+        ("", r#"<rPr><scr q:val="script"/></rPr>"#, Some("<rPr>")),
         ("", r#"<rPr><nor/></rPr>"#, Some("<rPr>")),
     ] {
         let content = format!(
@@ -205,8 +202,22 @@ fn font_settings_leave_an_equation_readable_and_the_first_one_is_returned() -> R
             1,
         );
         let doc = parse(&xml)?;
-        let (equation, look) = read_omml_node(doc.root_element(), class)?;
+        let (equation, sizes, look) = read_omml_node(doc.root_element(), class)?;
+        let styled = |style| Equation::Styled {
+            style,
+            text: "1".into(),
+        };
+        let numerator = match run {
+            _ if run.contains("bi") => styled(MathStyle::BoldItalic),
+            _ if run.contains("nor") => styled(MathStyle::Upright),
+            _ => atom("1"),
+        };
+        let expected = Fraction {
+            numerator: Box::new(numerator),
+            denominator: Box::new(atom("2")),
+        };
         assert_eq!(equation, expected);
+        assert_eq!(sizes, [None; 3]);
         assert!(
             look.map(|n| &xml[n.range()])
                 .map(|s| s.split_inclusive('>').next())
@@ -241,7 +252,7 @@ fn unsupported_properties_foreign_markup_and_hidden_content_never_disappear() {
         r#"<f><fPr><type q:val="noBar"/></fPr><num/><den/></f>"#,
         r#"<d><dPr><grow q:val="0"/></dPr><e/></d>"#,
         "<d><e/><e/></d>",
-        r#"<r><rPr><sty q:val="b"/></rPr><t>1</t></r>"#,
+        r#"<r><rPr><scr q:val="script"/></rPr><t>1</t></r>"#,
         r#"<r><t xmlns="urn:1">1</t></r>"#,
         r#"<r><t q:val="1">1</t></r>"#,
         r#"<r><t>1<r/>2</t></r>"#,
@@ -312,5 +323,25 @@ fn depth_and_node_count_are_bounded_on_both_paths() -> Result<()> {
         write_omml(&Row(vec![atom("1"); 65_536]), Strict),
         Err(Error::Limit)
     );
+    Ok(())
+}
+
+#[test]
+fn the_style_of_letters_is_read_and_written() -> Result<()> {
+    for (value, style) in [
+        ("p", MathStyle::Upright),
+        ("b", MathStyle::Bold),
+        ("bi", MathStyle::BoldItalic),
+    ] {
+        let run = format!(r#"<r><rPr><sty q:val="{value}"/></rPr><t>sin</t></r>"#);
+        let expected = Equation::Styled {
+            style,
+            text: "sin".into(),
+        };
+        assert_eq!(read_omml(&expr(STRICT, &run))?, expected);
+        let written = write_omml(&expected, Strict)?;
+        assert!(written.contains(&format!(r#"<m:sty m:val="{value}"/>"#)));
+        roundtrip(&expected)?;
+    }
     Ok(())
 }

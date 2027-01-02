@@ -4,7 +4,10 @@ mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{CellAddress, Comment, CommentId, CommentTarget, CommentThread, Model, ObjectId};
+use eoc_model::{
+    CellAddress, CellPoint, Comment, CommentId, CommentTarget, CommentThread, Model, NoteBox,
+    ObjectId,
+};
 use roxmltree::{Document, Node};
 
 use super::{
@@ -34,8 +37,28 @@ struct Item<'a> {
     thread: &'a CommentThread,
     /// Threads have no box of their own to show.
     visible: Option<bool>,
+    place: Option<NoteBox>,
     /// The comment itself and the one that it was first copied from.
     ids: [CommentId; 2],
+}
+
+/// The corners of the box of a note, or of the one that new notes get.
+fn corners(cell: Cell, place: Option<NoteBox>) -> [CellPoint; 2] {
+    if let Some(place) = place {
+        return place.at(cell);
+    }
+    let (row, column) = cell;
+    let from = CellPoint {
+        row: row.saturating_sub(1).min(ROWS - 5),
+        column: (column + 1).min(COLUMNS - 3),
+        offset: [0; 2],
+    };
+    let to = CellPoint {
+        row: from.row + 4,
+        column: from.column + 2,
+        offset: [0; 2],
+    };
+    [from, to]
 }
 
 struct Change<'a> {
@@ -260,7 +283,8 @@ impl<'a, 'i> Legacy<'a, 'i> {
         &self,
         model: &mut Model,
         id: ObjectId,
-        shapes: &BTreeMap<Cell, bool>,
+        shapes: &BTreeMap<Cell, vml::Shown>,
+        boxes: &BTreeMap<String, [CellPoint; 2]>,
         remaining: &mut usize,
     ) -> Result<()> {
         let threaded: BTreeSet<_> = self.placeholders.values().copied().collect();
@@ -282,15 +306,22 @@ impl<'a, 'i> Legacy<'a, 'i> {
                 Some("0" | "false") | None => false,
                 Some(_) => return Err(Error::InvalidXml),
             };
-            model.record_cell_note(
+            let shape = shapes.get(&at);
+            let note = model.record_cell_note(
                 Comment {
                     target: target(id, at),
                     author: name.clone(),
                     created_unix_ms: created,
                     text,
                 },
-                shapes.get(&at).copied().unwrap_or(visible),
+                shape.map_or(visible, |shape| shape.visible),
             )?;
+            // The drawing of a strict workbook states the box more finely than the older shape.
+            let number = node.attribute("shapeId").unwrap_or_default();
+            let place = boxes.get(number).copied();
+            let place = place.or(shape.and_then(|shape| shape.corners));
+            let place = place.and_then(|corners| NoteBox::new(at, corners));
+            model.record_cell_note_box(note, place)?;
         }
         Ok(())
     }
@@ -366,10 +397,15 @@ impl Reader {
             let comments = part(book, name, COMMENTS)?;
             let legacy = Legacy::parse(&comments, book.class.sheet())?;
             let shapes = match &sources.shapes {
-                Some(name) => vml::visibility(&part(book, name, VML)?)?,
+                Some(name) => vml::shown(&part(book, name, VML)?)?,
                 None => BTreeMap::new(),
             };
-            legacy.read(model, id, &shapes, remaining)?;
+            let drawing = super::drawings::part(book, path, sheet)?;
+            let boxes = match drawing.filter(|_| book.class == Conformance::Strict) {
+                Some(drawing) => super::drawings::note_boxes(book, &drawing)?,
+                None => BTreeMap::new(),
+            };
+            legacy.read(model, id, &shapes, &boxes, remaining)?;
             placeholders = legacy.placeholders;
         }
         if let Some(name) = &sources.threads {

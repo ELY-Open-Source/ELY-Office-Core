@@ -217,7 +217,13 @@ fn footer_and_header_inherit_each_variant_by_section_and_use_explicit_page_data(
     assert_eq!(first.displayed, "IV");
     assert_eq!(first.header, "2026-12-29");
     assert_eq!(first.footer, "");
+    // The printed number decides about even pages in Word: the fourth sheet is page V, the fifth page VI.
     context.physical = 4;
+    let odd = page_text(&model, next, &context)?;
+    assert_eq!((odd.physical, odd.in_section), (4, 2));
+    assert_eq!(odd.header, "A");
+    assert_eq!(odd.footer, "V/VII");
+    context.physical = 5;
     assert_eq!(
         page_text(&model, next, &context),
         Err(FieldError::MissingReference {
@@ -228,11 +234,11 @@ fn footer_and_header_inherit_each_variant_by_section_and_use_explicit_page_data(
     let refs = BTreeMap::from([("r".into(), "B".into())]);
     context.references = &refs;
     assert_eq!(page_text(&model, continuation, &context)?.header, "B");
-    context.physical = 5;
+    context.physical = 6;
     let odd = page_text(&model, continuation, &context)?;
-    assert_eq!((odd.physical, odd.in_section), (5, 3));
+    assert_eq!((odd.physical, odd.in_section), (6, 4));
     assert_eq!(odd.header, "A");
-    assert_eq!(odd.footer, "VI/VII");
+    assert_eq!(odd.footer, "VII/VII");
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 use super::{content::Body, *};
 use crate::pdf::vector::path;
 use crate::show::gradient::Gradient;
-use eoc_model::{Fill, Stroke, VectorPath};
+use eoc_model::{DrawingStyle, Fill, Stroke, VectorPath};
 use eoc_render::{EMU_PER_LOGICAL_PX, Rotation};
 
 fn transform(
@@ -185,11 +185,19 @@ impl Painter<'_, '_> {
     }
 
     pub(super) fn shape(&mut self, page: &mut Page, item: &Item, body: Body) -> Result<()> {
-        let style = &item.style;
         let invalid = PdfError::Unsupported(item.id);
-        if style.shadow.is_some() {
-            return Err(invalid);
+        // The body with its effects is on the page already, as a picture.
+        let plain = item.effects.is_some().then(|| DrawingStyle {
+            form: None,
+            fill: None,
+            stroke: None,
+            clip: None,
+            ..item.style.clone()
+        });
+        if plain.is_some() && !matches!(item.ink, Ink::Text { .. }) {
+            return Ok(());
         }
+        let style = plain.as_ref().unwrap_or(&item.style);
         if matches!(item.ink, Ink::Connector(_)) {
             if style.clip.is_some() || style.angle != 0 || style.flip_x || style.flip_y {
                 return Err(invalid);

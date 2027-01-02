@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    Alignment, BoxDesign, BoxFit, BoxParagraph, BoxProperties, BoxVertical, Document, Drawing,
-    DrawingStyle, EditTarget, Fill, Format, ListLevel, ListSuffix, Marker, MeasuredLine, Model,
-    ModelError, NumberFormat, Numbering, Object, PageDesign, ParagraphFlow, Placeholder,
+    Alignment, BoxDesign, BoxFit, BoxFont, BoxParagraph, BoxProperties, BoxVertical, Document,
+    Drawing, DrawingStyle, EditTarget, Fill, Format, ListLevel, ListSuffix, Marker, MeasuredLine,
+    Model, ModelError, NumberFormat, Numbering, Object, PageDesign, ParagraphFlow, Placeholder,
     PlaceholderKind, Shape, SlideDesign, SlideLayer, SlideLayout, SlideMaster, SlidePaint,
     TextFormat, Theme, ThemeColor, ThemeFont,
 };
@@ -422,6 +422,7 @@ fn measured_geometry_retains_overflow_locations_and_payloads_through_all_fit_mod
             bytes: 0..p.bytes.len(),
             x: 1,
             width: 99,
+            hanging: 0,
             height: (40 * u64::from(scale)).div_ceil(100_000),
             payload: i,
         }])
@@ -454,6 +455,7 @@ fn measured_geometry_retains_overflow_locations_and_payloads_through_all_fit_mod
             bytes: 0..p.bytes.len(),
             x: 0,
             width: 200,
+            hanging: 0,
             height: 40,
             payload: (),
         }])
@@ -488,6 +490,7 @@ fn alignment_breaks_and_invalid_character_boundaries_are_measured_in_box_coordin
             bytes: 0..p.bytes.len(),
             x: 0,
             width: 10,
+            hanging: 0,
             height: 100,
             payload: (),
         }])
@@ -508,10 +511,147 @@ fn alignment_breaks_and_invalid_character_boundaries_are_measured_in_box_coordin
             bytes: 0..1,
             x: 0,
             width: 10,
+            hanging: 0,
             height: 10,
             payload: (),
         }])
     });
     assert_eq!(bad, Err(ModelError::InvalidLocation));
+    Ok(())
+}
+
+const MIXED: &str = "A中か한 א12";
+
+/// A text box whose deck states the three fonts of the theme, as every deck of PowerPoint does.
+fn mixed(format: Format) -> Result<(Model, eoc_model::ObjectId), ModelError> {
+    let mut design = source([1, 2, 3]);
+    let text = &mut design.defaults.text.paragraph;
+    text.theme_font = Some(ThemeFont::Minor);
+    text.east_asian = Some(BoxFont::Theme(ThemeFont::Minor));
+    text.complex = Some(BoxFont::Theme(ThemeFont::Minor));
+    let listed = ["Hans", "Jpan", "Hang", "Hebr"].map(|script| (script.into(), script.into()));
+    let master = design.masters.get_mut("1").unwrap();
+    master.layer.theme_fonts.minor = BTreeMap::from(listed);
+    let mut model = Model::default();
+    let slide = model.begin_slide()?;
+    model.set_slide_design(design)?;
+    model.set_page_design(slide, page())?;
+    let id = model.insert_on_slide(slide, drawing(MIXED))?;
+    let bytes = 0..MIXED.len();
+    model.record_text_formats(id, &[TextFormat { bytes, format }])?;
+    Ok((model, id))
+}
+
+/// The fonts of the letters in `MIXED` without the blank and the second digit.
+fn families(model: &Model, id: eoc_model::ObjectId) -> Result<[String; 6], ModelError> {
+    let resolved = model.effective_box(id)?;
+    let formats = &resolved.paragraphs[0].formats;
+    Ok(["A", "中", "か", "한", "א", "1"].map(|letter| {
+        let at = MIXED.find(letter).unwrap();
+        let run = formats.iter().find(|run| run.bytes.contains(&at)).unwrap();
+        run.format.font_family.clone().unwrap()
+    }))
+}
+
+/// PowerPoint 16.0.20625.20254, 182 runs in text boxes, titles and bodies. "2" is the Latin font of the theme.
+#[test]
+fn each_script_of_a_run_inherits_its_own_font_by_the_language_as_in_powerpoint()
+-> Result<(), ModelError> {
+    for (language, other, named, expected) in [
+        (
+            "zh-CN",
+            "",
+            None,
+            ["2", "Hans", "Hans", "Hans", "Arial", "2"],
+        ),
+        (
+            "zh-CN",
+            "en-US",
+            Some("Georgia"),
+            ["Georgia", "Hans", "Hans", "Hans", "Arial", "Georgia"],
+        ),
+        (
+            "en-US",
+            "zh-CN",
+            Some("Georgia"),
+            ["Georgia", "Hans", "Hans", "Hans", "Arial", "Georgia"],
+        ),
+        (
+            "en-US",
+            "ja-JP",
+            None,
+            ["2", "Jpan", "Jpan", "Jpan", "Arial", "2"],
+        ),
+        (
+            "ja-JP",
+            "",
+            None,
+            ["2", "Jpan", "Jpan", "Jpan", "Arial", "2"],
+        ),
+        (
+            "ko-KR",
+            "",
+            None,
+            ["2", "Hang", "Hang", "Hang", "Arial", "2"],
+        ),
+        (
+            "zh-SG",
+            "",
+            None,
+            ["2", "Hans", "Hans", "Hans", "Arial", "2"],
+        ),
+        (
+            "he-IL",
+            "zh-CN",
+            Some("Georgia"),
+            ["Georgia", "Hans", "Hans", "Hans", "Hebr", "Hebr"],
+        ),
+        ("en-US", "he-IL", None, ["2", "2", "2", "2", "Arial", "2"]),
+        ("zh-TW", "", None, ["2", "2", "2", "2", "Arial", "2"]),
+    ] {
+        let format = Format {
+            language: Some(language.into()),
+            alt_language: (!other.is_empty()).then(|| other.into()),
+            font_family: named.map(str::to_owned),
+            ..Format::default()
+        };
+        let (model, id) = mixed(format)?;
+        assert_eq!(
+            families(&model, id)?,
+            expected,
+            "{language} {other} {named:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_east_asian_font_of_an_edit_holds_for_its_letters_alone() -> Result<(), ModelError> {
+    let format = Format {
+        language: Some("zh-CN".into()),
+        ..Format::default()
+    };
+    let (model, id) = mixed(format)?;
+    let doc = Document::new(model)?;
+    let before = doc.snapshot()?;
+    let after = doc.edit(before.version(), |tx| {
+        let bytes = 1..4;
+        let chosen = Format {
+            font_family: Some("KaiTi".into()),
+            ..Format::default()
+        };
+        tx.set_text_format(id, bytes.clone(), chosen)?;
+        tx.set_east_asian_font(id, bytes, "KaiTi".into())
+    })?;
+    let expected = ["2", "KaiTi", "Hans", "Hans", "Arial", "2"];
+    assert_eq!(families(after.model(), id)?, expected);
+    // A second choice over a part of the first one and the letter behind it.
+    let wider = doc.edit(after.version(), |tx| {
+        tx.set_east_asian_font(id, 1..7, "FangSong".into())
+    })?;
+    let expected = ["2", "FangSong", "FangSong", "Hans", "Arial", "2"];
+    assert_eq!(families(wider.model(), id)?, expected);
+    let undone = doc.undo(wider.version())?;
+    assert_eq!(families(undone.model(), id)?[1..3], ["KaiTi", "Hans"]);
     Ok(())
 }

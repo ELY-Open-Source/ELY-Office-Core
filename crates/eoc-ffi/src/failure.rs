@@ -503,7 +503,14 @@ impl From<KeepError> for Failure {
             KeepError::Io(kind) => std::io::Error::from(kind).into(),
             KeepError::Unsettled(_) => Self::unknown("save.unsettled"),
             KeepError::UnknownSave => Self::internal("save.unknown"),
-            refused @ KeepError::Refused(_) => ::eoc_worker::Error::from(refused).into(),
+            KeepError::Refused(refused) => {
+                let step = refused.subject.step.and_then(|step| step.try_into().ok());
+                let failure: Self = ::eoc_worker::Error::from(KeepError::Refused(refused)).into();
+                match step {
+                    Some(step) => failure.edit(step),
+                    None => failure,
+                }
+            }
         }
     }
 }

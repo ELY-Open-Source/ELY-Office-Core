@@ -1,10 +1,11 @@
 mod across;
 mod beside;
+mod formats;
 mod nested;
 
 use super::*;
 use crate::Conformance::{Strict, Transitional};
-use crate::{Conformance, DocumentApp, FileFormat, Package};
+use crate::{Conformance, FileFormat, Package};
 use eoc_model::{Capability, FieldCode, Object, SequenceAction};
 
 const MAIN: &str = "word/document.xml";
@@ -14,7 +15,7 @@ const OLD: &str = "初版往返校验文本";
 const NEW: &str = "修订后往返校验文本";
 
 fn fixture(class: Conformance, body: &str) -> Result<Parts> {
-    let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
+    let mut parts = crate::opc::unstyled(class)?;
     let source = parts.text(MAIN)?.replace("<w:p/>", body).replace(
         "<w:document ",
         &format!(
@@ -95,7 +96,7 @@ fn new_bookmarks_links_fields_and_index_entries_round_trip_in_visible_utf8_order
         let undo = doc.undo(edited.version())?;
         let (restored, _) = Package::open(&package.encode(&undo)?)?;
         assert_eq!(package.part(MAIN)?, restored.part(MAIN)?);
-        assert!(!restored.parts().any(|part| part.name == RELS));
+        assert_eq!(package.part(RELS)?, restored.part(RELS)?);
     }
     Ok(())
 }
@@ -547,8 +548,15 @@ fn a_note_goes_with_the_last_paragraph_that_refers_to_it() -> Result<()> {
             r#"<w:{kind} w:id="{id}"><w:p w:rsidR="00A1"><w:pPr><w:pStyle w:val="N"/></w:pPr><w:r><w:{kind}Ref/></w:r><w:r><w:t xml:space="preserve"> {NEW}</w:t></w:r></w:p></w:{kind}>"#
         )
     };
-    for class in [Strict, Transitional] {
-        let mut parts = fixture(class, &body)?;
+    let cell = format!("<w:tbl><w:tr><w:tc>{body}</w:tc></w:tr></w:tbl><w:p/>");
+    // Paragraphs of a cell lose their notes like those of the body.
+    for (class, body, in_cell) in [
+        (Strict, &body, false),
+        (Transitional, &body, false),
+        (Strict, &cell, true),
+        (Transitional, &cell, true),
+    ] {
+        let mut parts = fixture(class, body)?;
         for (kind, ids) in [("footnote", &[1, 2][..]), ("endnote", &[1])] {
             let base = parts.clone();
             let notes: String = ids.iter().map(|&id| note(kind, id)).collect();
@@ -560,7 +568,19 @@ fn a_note_goes_with_the_last_paragraph_that_refers_to_it() -> Result<()> {
         }
         let (package, doc) = Package::open(&parts.encode()?)?;
         let base = doc.snapshot()?;
-        let ids = base.model().order().to_vec();
+        let blocks = |model: &Model| -> Result<Vec<eoc_model::ObjectId>> {
+            Ok(if in_cell {
+                let table = model.order()[0];
+                let (row, column) = (0, 0);
+                model
+                    .story(eoc_model::CellAddress { table, row, column })?
+                    .to_vec()
+            } else {
+                model.order().to_vec()
+            })
+        };
+        let ids = blocks(base.model())?;
+        assert_eq!(ids.len(), 4);
         for (gone, foot, end) in [
             (&[0][..], &[2][..], &[1][..]),
             (&[1], &[1, 2], &[1]),
@@ -571,7 +591,8 @@ fn a_note_goes_with_the_last_paragraph_that_refers_to_it() -> Result<()> {
                 gone.iter().try_for_each(|&i| tx.remove(ids[i]).map(drop))
             })?;
             let (copy, reopened) = Package::open(&package.encode(&changed)?)?;
-            assert_eq!(reopened.snapshot()?.model().order().len(), 4 - gone.len());
+            let left = blocks(reopened.snapshot()?.model())?;
+            assert_eq!(left.len(), 4 - gone.len());
             for (kind, left) in [("footnote", foot), ("endnote", end)] {
                 let xml = markup(&copy, &format!("word/{kind}s1.xml"))?;
                 assert!(xml.contains(r#"w:type="separator""#));

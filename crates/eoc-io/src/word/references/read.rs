@@ -18,7 +18,11 @@ impl Layout {
     fn new(p: Node<'_, '_>, w: &'static str) -> Result<Self> {
         let body = p
             .ancestors()
-            .find(|n| n.has_tag_name((w, "body")))
+            .find(|n| {
+                ["body", "hdr", "ftr"]
+                    .iter()
+                    .any(|root| n.has_tag_name((w, *root)))
+            })
             .unwrap_or(p);
         Ok(Self {
             codes: crate::word::runs::codes(body, w),
@@ -301,8 +305,8 @@ impl<'input> Reader<'input> {
     ) -> Result<Found> {
         let w = book.class.word();
         let open = match role {
-            Some(_) => Some(0),
-            None => self.layout(p, w)?.open(p),
+            Some(Role::First | Role::Middle | Role::Last) => Some(0),
+            Some(Role::Close) | None => self.layout(p, w)?.open(p),
         };
         let controls = crate::word::controls::opaque(p, w)?;
         let mut budget = *remaining;
@@ -420,15 +424,16 @@ impl<'input> Reader<'input> {
                             code.result = Some(n.range().end);
                             continue;
                         }
-                        Some("end")
-                            if active.is_empty()
-                                && closes
-                                && matches!(role, Some(Role::Last | Role::Close)) =>
-                        {
+                        Some("end") if active.is_empty() && closes && role == Some(Role::Last) => {
                             closes = false;
                             continue;
                         }
-                        Some("end") if active.is_empty() && role.is_none() && open > 0 => {
+                        // The end of a contents list may stand in a paragraph of its own.
+                        Some("end")
+                            if active.is_empty()
+                                && matches!(role, None | Some(Role::Close))
+                                && open > 0 =>
+                        {
                             open -= 1;
                             let kind = ReferenceKind::Kept(KeptMarkup::FieldEnd);
                             (n.range(), at..at, kind)

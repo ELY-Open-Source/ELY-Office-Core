@@ -220,7 +220,7 @@ fn margin(key: &str, edge: i32, distance: u32, present: bool) -> Result<(String,
 }
 
 pub(super) fn xml(section: &Section, name: &str, version: &str, regular: bool) -> Result<String> {
-    if section.grid.is_some() {
+    if section.grid.is_some() || section.borders.is_some() || section.line_numbers.is_some() {
         return Err(Error::Unrepresentable);
     }
     let p = section.page;

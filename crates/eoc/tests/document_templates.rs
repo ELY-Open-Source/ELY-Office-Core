@@ -177,7 +177,9 @@ fn built_in_templates_start_as_clean_independent_documents_with_no_setup_history
                     paragraphs(model, &[""])?;
                     let p = model.order()[0];
                     assert!(model.text_formats(p)?.is_empty());
-                    assert!(model.paragraph_properties(p)?.section.is_none());
+                    let section = model.paragraph_properties(p)?.section.as_deref();
+                    let page = eoc::model::Section::default();
+                    assert_eq!(section, matches!(format, Docx(_)).then_some(&page));
                     assert!(model.object_style(p)?.is_none());
                 }
             }

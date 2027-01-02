@@ -52,6 +52,8 @@ pub struct PivotLook {
     pub first: (u32, u32),
     /// Rows of page fields, which end two rows above the first cell.
     pub page_rows: u32,
+    /// The page fields in each of their columns, which have a label, a value and an empty cell.
+    pub page_columns: Vec<u32>,
     /// Rows above the labels of the outermost column field.
     pub heading_row: u32,
     /// Rows above the values.
@@ -103,6 +105,19 @@ fn depth(level: u32) -> usize {
 }
 
 impl PivotLook {
+    /// How many of these page fields stand in each column.
+    pub fn page_heights(count: u32, (rows, columns): (u32, u32), across: bool) -> Vec<u32> {
+        let columns = columns.min(count);
+        let height = |column: u32| {
+            if across {
+                (count - column).div_ceil(columns)
+            } else {
+                count.saturating_sub(column.saturating_mul(rows)).min(rows)
+            }
+        };
+        (0..columns).map(height).collect()
+    }
+
     /// All cells of the report with its page fields.
     pub fn rows_and_columns(&self) -> (Range<u32>, Range<u32>) {
         let (row, column) = self.first;
@@ -147,8 +162,12 @@ impl PivotLook {
             });
         };
         if row < first_row {
-            let rows = all_rows.start..all_rows.start + self.page_rows;
-            if rows.contains(&row) && (first_column..first_column + 2).contains(&column) {
+            // Each column of page fields is a block of its own, as tall as it has fields.
+            let offset = column.wrapping_sub(first_column);
+            let height = self.page_columns.get(offset as usize / 3).copied();
+            let rows = all_rows.start..all_rows.start + height.unwrap_or(0);
+            if rows.contains(&row) && offset % 3 < 2 {
+                let first_column = column - offset % 3;
                 let label = column == first_column;
                 let element = if label { PAGE_LABEL } else { PAGE_VALUE };
                 add(element, rows.clone(), column..column + 1);

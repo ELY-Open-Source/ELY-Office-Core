@@ -182,7 +182,10 @@ fn attribute(value: &str) -> Result<String> {
 
 fn encode_column(rule: &FilterColumn) -> Result<String> {
     let mut s = format!(r#"<filterColumn colId="{}">"#, rule.column);
-    match &rule.condition {
+    let mut condition = rule.condition.clone();
+    eoc_table::organize::check_texts(&condition)?;
+    eoc_table::organize::settle(&mut condition);
+    match &condition {
         FilterCondition::Values { items, blank } | FilterCondition::Dates { items, blank, .. } => {
             s.push_str(if *blank {
                 r#"<filters blank="1">"#
@@ -196,7 +199,7 @@ fn encode_column(rule: &FilterColumn) -> Result<String> {
                 }
             }
             // The schema wants the texts first and the dates after them.
-            if let FilterCondition::Dates { spans, .. } = &rule.condition {
+            if let FilterCondition::Dates { spans, .. } = &condition {
                 for span in spans {
                     let depth = usize::from(span.depth).clamp(1, 6);
                     s.push_str("<dateGroupItem");
@@ -494,4 +497,79 @@ pub(super) fn save(
         }
         edits.apply(&source)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use eoc_model::ModelError;
+
+    use super::*;
+
+    fn stored(condition: FilterCondition) -> String {
+        let column = FilterColumn {
+            column: 0,
+            condition,
+        };
+        encode_column(&column).unwrap()
+    }
+
+    fn inside(text: &str) -> String {
+        format!(r#"<filterColumn colId="0">{text}</filterColumn>"#)
+    }
+
+    /// The forms of Excel 16.0.20625, see bench/office/excel_filter_texts.ps1.
+    #[test]
+    fn conditions_on_empty_cells_are_stored_as_excel_stores_them() {
+        let values = |items: &[&str], blank| FilterCondition::Values {
+            items: items.iter().map(|item| (*item).to_owned()).collect(),
+            blank,
+        };
+        let only = r#"<filters blank="1"></filters>"#;
+        assert_eq!(stored(values(&[""], false)), inside(only));
+        assert_eq!(stored(values(&[], true)), inside(only));
+        assert_eq!(
+            stored(values(&["North", "", "  "], false)),
+            inside(r#"<filters blank="1"><filter val="North"/></filters>"#)
+        );
+        let not = |value: &str| FilterCondition::Custom {
+            first: FilterCriterion {
+                operator: FilterOperator::NotEqual,
+                value: value.into(),
+            },
+            second: None,
+            and: false,
+        };
+        let filled =
+            r#"<customFilters><customFilter operator="notEqual" val=" "/></customFilters>"#;
+        assert_eq!(stored(not("")), inside(filled));
+        assert_eq!(stored(not(" ")), inside(filled));
+    }
+    #[test]
+    fn a_filter_on_a_text_over_255_characters_is_refused_by_name() {
+        let listed = |text: String| FilterCondition::Values {
+            items: vec!["North".into(), text],
+            blank: false,
+        };
+        let compared = |text: String| FilterCondition::Custom {
+            first: FilterCriterion {
+                operator: FilterOperator::NotEqual,
+                value: "North".into(),
+            },
+            second: Some(FilterCriterion {
+                operator: FilterOperator::Equal,
+                value: text,
+            }),
+            and: false,
+        };
+        for condition in [listed("x".repeat(256)), compared("界".repeat(256))] {
+            let column = FilterColumn {
+                column: 0,
+                condition,
+            };
+            let error = encode_column(&column).unwrap_err();
+            assert_eq!(error, Error::Model(ModelError::LongFilterText));
+        }
+        assert!(stored(listed("界".repeat(255))).contains("<filters>"));
+        assert!(stored(compared("x".repeat(255))).contains("<customFilters>"));
+    }
 }

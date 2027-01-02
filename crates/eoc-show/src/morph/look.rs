@@ -1,6 +1,6 @@
 use eoc_model::{
-    ColorStop, Crop, DrawingStyle, Fill, Model, ModelError, MorphMode, Object, ObjectId, Picture,
-    ResolvedBox, Shadow, Shape, SlideRect, Stroke,
+    ColorStop, Crop, DrawingStyle, Effects, Fill, Model, ModelError, MorphMode, Object, ObjectId,
+    Picture, ResolvedBox, Shadow, Shape, SlideRect, Stroke,
 };
 use eoc_render::gradient_color;
 use eoc_text::Fonts;
@@ -89,6 +89,10 @@ impl Look {
             Err(error) => return Err(error.into()),
         };
         let rect = SlideRect::from(&drawing);
+        let boxed = matches!(drawing.shape, Shape::TextBox(_));
+        if !boxed && style.effects != Effects::default() {
+            return Err(Obstacle::Finished(Reason::Effect));
+        }
         let black = Fill::Solid([0, 0, 0, 255]);
         let size = [rect.width_emu as f64, rect.height_emu as f64];
         let mut look = match &drawing.shape {
@@ -134,6 +138,9 @@ impl Look {
         hidden: &[Target],
     ) -> std::result::Result<Self, Obstacle> {
         let content = model.presented_box(id)?;
+        if content.style.effects != Effects::default() {
+            return Err(Obstacle::Finished(Reason::Effect));
+        }
         let Object::Drawing(original) = model.object(id)? else {
             return Err(Error::UnsupportedObject(id).into());
         };
@@ -272,13 +279,19 @@ pub(super) fn angle(a: f64, b: f64, t: f64) -> f64 {
     a + turn * t
 }
 
+fn between(from: i32, to: i32, t: f64) -> i32 {
+    lerp(from.into(), to.into(), t).round() as i32
+}
+
 fn whole(a: u64, b: u64, t: f64) -> u64 {
     lerp(a as f64, b as f64, t).round() as u64
 }
 
 fn stops(fill: &Fill) -> Option<&Vec<ColorStop>> {
     match fill {
-        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } => Some(stops),
+        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Center { stops, .. } => {
+            Some(stops)
+        }
         _ => None,
     }
 }
@@ -294,6 +307,14 @@ fn with_stops(fill: &Fill, stops: Vec<ColorStop>) -> Fill {
         } => Fill::Radial {
             center: *center,
             radius_emu: *radius_emu,
+            stops,
+        },
+        Fill::Center {
+            form, focus, area, ..
+        } => Fill::Center {
+            form: *form,
+            focus: *focus,
+            area: *area,
             stops,
         },
         other => other.clone(),
@@ -313,7 +334,14 @@ fn fills(a: &Fill, b: &Fill) -> Option<(Fill, Fill)> {
             Some((with_stops(b, flat), b.clone()))
         }
         (_, Fill::Solid(_)) => fills(b, a).map(|(x, y)| (y, x)),
-        (Fill::Linear { .. }, Fill::Linear { .. }) | (Fill::Radial { .. }, Fill::Radial { .. }) => {
+        (Fill::Center { .. }, Fill::Center { .. })
+            if with_stops(a, Vec::new()) != with_stops(b, Vec::new()) =>
+        {
+            None
+        }
+        (Fill::Linear { .. }, Fill::Linear { .. })
+        | (Fill::Radial { .. }, Fill::Radial { .. })
+        | (Fill::Center { .. }, Fill::Center { .. }) => {
             let (x, y) = (stops(a)?, stops(b)?);
             if x.len() == y.len() {
                 return Some((a.clone(), b.clone()));
@@ -407,6 +435,9 @@ fn mix_fill(a: &Fill, b: &Fill, t: f64, sizes: [[f64; 2]; 3]) -> Fill {
             background: color(*background, *g, t),
             unit_emu: *unit_emu,
         },
+        (Fill::Center { stops: p, .. }, Fill::Center { stops: q, .. }) => {
+            with_stops(a, blend(p, q))
+        }
         _ => a.clone(),
     }
 }
@@ -506,6 +537,9 @@ impl Pair {
                 }),
                 blur_emu: whole(x.blur_emu, y.blur_emu, t),
                 rgba: color(x.rgba, y.rgba, t),
+                scale: std::array::from_fn(|i| between(x.scale[i], y.scale[i], t)),
+                skew: std::array::from_fn(|i| between(x.skew[i], y.skew[i], t)),
+                ..if t < 0.5 { x } else { y }
             });
         }
         if let (Some(x), Some(y)) = (&a.clip, &b.clip) {

@@ -57,6 +57,12 @@ impl Writer<'_> {
                 self.put(key, "0");
             }
         }
+        if spec.page_wrap > 0 {
+            self.put("pageWrap", &spec.page_wrap.to_string());
+        }
+        if spec.pages_across {
+            self.put("pageOverThenDown", "1");
+        }
         let stack = spec.stack();
         if let Some(stack) = stack {
             let (fields, rows) = match stack.axis {
@@ -100,6 +106,8 @@ impl Writer<'_> {
                 "colHeaderCaption",
                 "dataOnRows",
                 "dataPosition",
+                "pageWrap",
+                "pageOverThenDown",
             ];
             if stack.is_some() {
                 written.extend(["compactData", "outlineData"]);
@@ -137,6 +145,7 @@ impl Writer<'_> {
         let spec = &self.pivot.layout;
         let frame = Frame::new(spec, texts);
         let mut body = self.pivot.output;
+        body.column_count = self.pivot.body_columns;
         body.first_row += frame.top;
         body.row_count = body
             .row_count
@@ -152,8 +161,9 @@ impl Writer<'_> {
             frame.first_data_column()
         ));
         if !spec.pages.is_empty() {
-            self.put("rowPageCount", &spec.pages.len().to_string());
-            self.put("colPageCount", "1");
+            let (rows, columns) = spec.page_size();
+            self.put("rowPageCount", &rows.to_string());
+            self.put("colPageCount", &columns.to_string());
         }
         self.xml.push_str("/>");
         Ok(())
@@ -180,6 +190,12 @@ impl Writer<'_> {
                 if !column.axis.is_empty() {
                     self.put("axis", column.axis);
                 }
+                if let Some(heading) = &field.heading {
+                    self.put("name", &name(heading)?);
+                }
+                if let Some(caption) = &field.subtotal_caption {
+                    self.put("subtotalCaption", &name(caption)?);
+                }
                 self.placement(field);
             }
             let added = |v: &PivotMeasure| maps.value(v.field).is_ok_and(|value| value == slot);
@@ -189,6 +205,8 @@ impl Writer<'_> {
             let mut written = vec!["axis", "dataField"];
             if shown.is_some() {
                 written.extend([
+                    "name",
+                    "subtotalCaption",
                     "defaultSubtotal",
                     "compact",
                     "outline",
@@ -270,8 +288,12 @@ impl Writer<'_> {
                     ""
                 };
                 let shut = shut(closed.contains(&keys[index]));
+                let caption = match field.caption(&keys[index]) {
+                    Some(caption) => format!(r#" n="{}""#, name(caption)?),
+                    None => String::new(),
+                };
                 self.xml
-                    .push_str(&format!(r#"<item{hidden}{shut} x="{index}"/>"#));
+                    .push_str(&format!(r#"<item{caption}{hidden}{shut} x="{index}"/>"#));
             }
             if field.subtotal {
                 // Excel marks the subtotal too when the whole field is closed.

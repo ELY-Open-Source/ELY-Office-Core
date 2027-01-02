@@ -63,7 +63,7 @@ pub use file_state::{
     PendingInput, SaveId, SaveOutcome, SaveReport, SaveStateError,
 };
 pub use find::{FindError, FindScope};
-pub use format::{Mixed, SelectionFormat};
+pub use format::{Mixed, SelectionFormat, format_text};
 pub use frame::{
     ColorSpace, Frame, Invalidation, PixelFormat, PixelInfo, ReleaseToken, RenderArea,
     RenderRequest, Rendered, RepaintReason, Tile,

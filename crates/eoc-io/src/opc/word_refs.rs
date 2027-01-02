@@ -21,6 +21,7 @@ struct Mark<'a> {
 #[derive(Default, PartialEq, Eq)]
 struct References<'a> {
     marks: Vec<Mark<'a>>,
+    /// What stands between the paragraphs inside of fields, bookmarks and other ranges.
     spans: Vec<&'a str>,
     paragraph_ids: Vec<(&'a str, &'a str)>,
 }
@@ -72,6 +73,7 @@ fn collect<'a>(
     w: &str,
     verified: &BTreeSet<usize>,
     lists: &[Range<usize>],
+    known: &[Range<usize>],
 ) -> Result<References<'a>> {
     let body = children(root)
         .find(|n| n.has_tag_name((w, "body")))
@@ -82,6 +84,7 @@ fn collect<'a>(
     let mut spans = Vec::new();
     let mut previous = None;
     let mut paragraph = 0;
+    let mut loose = known.to_vec();
     for node in body
         .descendants()
         .filter(|n| n.tag_name().namespace() == Some(w) && selected(*n))
@@ -130,10 +133,15 @@ fn collect<'a>(
             paragraph += 1;
             previous = owner;
         }
+        // Half of a bookmark stays between the paragraphs when the one around it goes.
+        let free = matches!(name, "bookmarkStart" | "bookmarkEnd");
+        if free {
+            loose.push(node.range());
+        }
         refs.marks.push(Mark {
             name,
-            parent: parent(node).map(|p| p.tag_name().name()),
-            paragraph,
+            parent: parent(node).filter(|_| !free).map(|p| p.tag_name().name()),
+            paragraph: if free { 0 } else { paragraph },
             attributes: node
                 .attributes()
                 .map(|a| (a.namespace(), a.name(), a.value()))
@@ -146,13 +154,32 @@ fn collect<'a>(
     }
     refs.paragraph_ids.sort_unstable();
     spans.sort_unstable_by_key(|s| s.start);
+    loose.sort_unstable_by_key(|r| r.start);
+    let mut reach = 0;
+    // Marks inside of a known paragraph are covered by it.
+    loose.retain(|r| {
+        let new = r.end > reach;
+        reach = reach.max(r.end);
+        new
+    });
     let source = root.document().input_text();
     let mut end = 0;
     for span in spans {
-        if span.end > end {
-            refs.spans.push(&source[span.start.max(end)..span.end]);
-            end = span.end;
+        if span.end <= end {
+            continue;
         }
+        let mut at = span.start.max(end);
+        end = span.end;
+        // The model is compared with the paragraphs that it knows.
+        let first = loose.partition_point(|p| p.end <= at);
+        for p in loose[first..].iter().take_while(|p| p.start < end) {
+            let between = source.get(at..p.start).unwrap_or_default();
+            refs.spans
+                .extend((!between.trim().is_empty()).then_some(between));
+            at = at.max(p.end);
+        }
+        let rest = source.get(at..end).unwrap_or_default();
+        refs.spans.extend((!rest.trim().is_empty()).then_some(rest));
     }
     Ok(refs)
 }
@@ -187,27 +214,83 @@ fn numbering<'a>(
     Ok(values)
 }
 
-/// Paragraphs of one model that the other does not have.
+/// The start and the end mark of each bookmark.
+fn bookmarks(body: Node<'_, '_>, w: &str) -> Vec<[Range<usize>; 2]> {
+    let mut open = BTreeMap::new();
+    let mut found = Vec::new();
+    for node in body.descendants().filter(|n| selected(*n)) {
+        let id = node.attribute((w, "id"));
+        if node.has_tag_name((w, "bookmarkStart")) {
+            open.insert(id, node.range());
+        } else if node.has_tag_name((w, "bookmarkEnd"))
+            && let Some(start) = open.remove(&id)
+        {
+            found.push([start, node.range()]);
+        }
+    }
+    found
+}
+
+/// The paragraphs of the file that the model holds.
+fn held(
+    book: &Opc<'_>,
+    parts: &Parts,
+    body: Node<'_, '_>,
+    model: &Model,
+) -> Result<Vec<Range<usize>>> {
+    if model.order().is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = word::paragraph_ids(book, parts, model)?;
+    let held: BTreeSet<_> = ids.into_iter().map(|(index, _)| index).collect();
+    let paragraphs = word::paragraphs(body, book.class.word()).enumerate();
+    Ok(paragraphs
+        .filter(|(index, _)| held.contains(index))
+        .map(|(_, p)| p.range())
+        .collect())
+}
+
+/// Paragraphs of one model that the other does not have, and rows of which nothing is left.
 fn other<'a>(
     book: &Opc<'_>,
     parts: &'a Parts,
     body: Node<'a, 'a>,
     [model, without]: [&Model; 2],
 ) -> Result<Vec<Range<usize>>> {
-    if model.order() == without.order() {
+    if model.walk().eq(without.walk()) {
         return Ok(Vec::new());
     }
     let mut ids = word::paragraph_ids(book, parts, model)?
         .into_iter()
         .peekable();
-    let mut found = Vec::new();
-    for (i, p) in word::paragraphs(body, book.class.word()).enumerate() {
-        if let Some((_, id)) = ids.next_if(|(at, _)| *at == i)
-            && without.object(id).is_err()
-        {
+    let w = book.class.word();
+    let mut found: Vec<Range<usize>> = Vec::new();
+    let mut blocks = Vec::new();
+    let mut rows = BTreeMap::new();
+    for (i, p) in word::paragraphs(body, w).enumerate() {
+        let gone =
+            (ids.next_if(|(at, _)| *at == i)).is_some_and(|(_, id)| without.object(id).is_err());
+        if gone {
             found.push(p.range());
         }
+        blocks.push((p.range(), !gone));
+        for row in p.ancestors().filter(|n| n.has_tag_name((w, "tr"))) {
+            let all = rows.entry(row.range().start);
+            all.or_insert((row.range().end, true)).1 &= gone;
+        }
     }
+    let [stay, go] = word::order::cut_marks(&bookmarks(body, w), &blocks);
+    for mark in stay {
+        if let Some(at) = found.iter().position(|r| r.contains(&mark.start)) {
+            let whole = found[at].clone();
+            found[at] = whole.start..mark.start;
+            found.push(mark.end..whole.end);
+        }
+    }
+    found.extend(go);
+    // A row also holds paragraphs in merged cells that no model has.
+    let rows = rows.into_iter().filter(|(_, (_, gone))| *gone);
+    found.extend(rows.map(|(start, (end, _))| start..end));
     Ok(found)
 }
 
@@ -258,9 +341,23 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, source: &Model, target: &Model)
             new.extend(node.descendants().map(|n| n.range().start));
         }
     }
+    let known = [
+        held(
+            book,
+            book.parts,
+            word::body(before.root_element(), book.class)?,
+            source,
+        )?,
+        held(
+            book,
+            out,
+            word::body(after.root_element(), book.class)?,
+            target,
+        )?,
+    ];
     let same = |left: &[Range<usize>], right: &[Range<usize>]| -> Result<bool> {
-        Ok(collect(before.root_element(), w, &old, left)?
-            == collect(after.root_element(), w, &new, right)?)
+        Ok(collect(before.root_element(), w, &old, left, &known[0])?
+            == collect(after.root_element(), w, &new, right, &known[1])?)
     };
     let gone = other(
         book,

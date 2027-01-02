@@ -29,8 +29,8 @@ impl Comments {
     }
 
     fn copy(&mut self, source: CommentId, to: CellAddress) -> Result<(), ModelError> {
-        let visible = self.notes.get(&source).copied();
-        if visible.is_none() && !self.cell_threads {
+        let note = self.notes.get(&source).copied();
+        if note.is_none() && !self.cell_threads {
             return Err(ModelError::ReadOnly);
         }
         if self.cells.contains_key(&to) {
@@ -44,8 +44,8 @@ impl Comments {
         let mut copy = original.as_ref().clone();
         copy.target = CommentTarget::Cell(to);
         self.cells.insert(to, id);
-        if let Some(visible) = visible {
-            self.notes.insert(id, visible);
+        if let Some(note) = note {
+            self.notes.insert(id, note);
             let first = self.sources.get(&source).copied().unwrap_or(source);
             self.sources.insert(id, first);
         } else {

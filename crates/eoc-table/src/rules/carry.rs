@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    AnnotationOrigin, CellRange, ModelError, RuleKind, SheetAnnotations, SheetRule, Table,
+    AnnotationOrigin, CellRange, ModelError, RuleKind, RuleSettings, SheetAnnotations, SheetRule,
+    Table,
 };
 
 use crate::formula;
@@ -213,14 +214,36 @@ pub(crate) fn join(rules: &mut Vec<SheetRule>, keys: &BTreeSet<Key>) -> Result<(
 pub(crate) fn arrive(rules: &mut Vec<SheetRule>, arriving: Arriving) -> Result<()> {
     let mut fresh = Vec::new();
     let mut count = 0;
+    let places = |areas: &[SheetRule]| areas.iter().map(|area| area.range).collect::<Vec<_>>();
+    // A bar or icons from another sheet are written anew, with the part that completes them.
+    let moved = |rule: &SheetRule| {
+        let elsewhere = rule
+            .origin
+            .is_some_and(|origin| origin.sheet != rule.range.table);
+        elsewhere && matches!(rule.settings, RuleSettings::Drawn(_)) && !rule.settings.is_bound()
+    };
+    let drawn: Vec<_> = arriving
+        .values()
+        .filter(|areas| areas.iter().any(moved))
+        .collect();
+    let drawn: Vec<_> = drawn.into_iter().map(|areas| places(areas)).collect();
     for mut areas in arriving.into_values() {
+        let first = areas.first().ok_or(ModelError::InternalError)?;
+        if first.settings.is_extension() && drawn.contains(&places(&areas)) {
+            continue;
+        }
+        if moved(first) {
+            for area in &mut areas {
+                area.origin = None;
+            }
+        }
         let first = areas.first().ok_or(ModelError::InternalError)?;
         // Rules of one origin are written as one, so a second one starts without.
         if let Some(known) = rules
             .iter()
             .find(|rule| rule.origin.is_some() && rule.origin == first.origin)
         {
-            if known.settings.is_fixed()
+            if known.settings.is_bound()
                 || known.kind == RuleKind::Validation && alike(known, first)
             {
                 let settings = known.settings.clone();
@@ -257,6 +280,18 @@ pub(crate) fn arrive(rules: &mut Vec<SheetRule>, arriving: Arriving) -> Result<(
     }
     rules.extend(fresh);
     Ok(())
+}
+
+/// The rules without data bars and icon sets, and how many of these the cells would have brought.
+pub(crate) fn without_drawn(rules: &[SheetRule], cells: CellRange) -> (Vec<SheetRule>, usize) {
+    let drawn = |rule: &&SheetRule| matches!(rule.settings, RuleSettings::Drawn(_));
+    let brought = rules
+        .iter()
+        .filter(drawn)
+        .filter(|rule| !rule.settings.is_bound() && intersection(rule.range, cells).is_some());
+    let count = brought.map(key).collect::<BTreeSet<_>>().len();
+    let rest = rules.iter().filter(|rule| !drawn(rule)).cloned();
+    (rest.collect(), count)
 }
 
 /// Lets the rules of a sheet follow cells that arrive on it. Returns how many could not come along.
@@ -308,10 +343,18 @@ pub(crate) fn carry(
     }
     let here = how.local && how.from.table == how.to.table;
     let (mut left_out, mut grown, mut arriving) = (0, BTreeSet::new(), Arriving::new());
+    // A part that completes a data bar comes after it, as it goes where the bar goes.
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, parts)| parts[0].0.settings.is_extension());
+    let mut bars: Vec<Vec<CellRange>> = Vec::new();
     'rules: for (name, parts) in groups {
+        let places: Vec<_> = parts.iter().map(|(rule, _)| rule.range).collect();
+        if parts[0].0.settings.is_extension() && bars.contains(&places) {
+            continue;
+        }
         let mut areas = Vec::new();
         for &(rule, part) in &parts {
-            if !how.local && rule.settings.is_fixed() {
+            if !how.local && rule.settings.is_bound() {
                 left_out += usize::from(!rule.settings.is_extension());
                 continue 'rules;
             }
@@ -362,14 +405,14 @@ pub(crate) fn carry(
         let own = |rule: &&SheetRule| {
             let (first, part) = parts[0];
             let same = rule.origin == first.origin && alike(rule, first);
-            here && same && (first.settings.is_fixed() || intersection(rule.range, part).is_some())
+            here && same && (first.settings.is_bound() || intersection(rule.range, part).is_some())
         };
         let own = target.iter().find(own);
         let grows = own.is_some_and(|own| {
             let name = key(own);
             how.way == Way::Fill
                 || name.0
-                || own.settings.is_fixed()
+                || own.settings.is_bound()
                 || target
                     .iter()
                     .filter(|rule| key(rule) == name)
@@ -384,7 +427,11 @@ pub(crate) fn carry(
                 rules.extend(areas);
             }
             _ => {
-                let keeps = areas[0].settings.is_fixed() || name.0 && here;
+                let drawn = matches!(areas[0].settings, RuleSettings::Drawn(_));
+                if drawn && !areas[0].settings.is_bound() {
+                    bars.push(places);
+                }
+                let keeps = areas[0].settings.is_bound() || name.0 && here;
                 for area in &mut areas {
                     area.origin = area.origin.filter(|_| keeps);
                 }

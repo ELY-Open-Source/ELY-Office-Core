@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use super::{
-    Endpoint, ErrorKind, Reference, Result, Structured, Taken, Target, error, name_char,
-    name_start, parameter_name, valid_name, valid_sheet_name,
+    Endpoint, ErrorKind, Reference, Result, Structured, Target, error, name_char, name_start,
+    parameter_name, valid_name, valid_sheet_name,
 };
 use crate::formula::lexer::quoted;
 use crate::formula::quotes::inside;
@@ -182,6 +182,5 @@ pub(in crate::formula) fn read(source: &str, start: usize) -> Result<Read> {
         end_sheet: prefix.end_sheet,
         workbook: prefix.workbook,
         target,
-        taken: Taken::Whole,
     })))
 }

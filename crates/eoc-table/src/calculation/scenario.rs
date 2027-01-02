@@ -149,7 +149,8 @@ impl DataTable {
         self.check_layout(&sheet)
             .map_err(|_| ModelError::InvalidRange(area))?;
         model.check_edit_target(EditTarget::Cell(at))?;
-        if sheet.pivots().iter().any(|p| overlaps(p.output, area)) {
+        let mut reports = sheet.pivots().iter().flat_map(|pivot| pivot.areas());
+        if reports.any(|own| overlaps(own, area)) {
             return Err(ModelError::InvalidRange(area));
         }
         if sheet.cell_kind(at.row, at.column) == CellKind::Blank {

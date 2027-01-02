@@ -242,7 +242,7 @@ impl Area {
 fn opaque(fill: &Fill) -> bool {
     match fill {
         Fill::Solid(rgba) => rgba[3] != 0,
-        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } => {
+        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Center { stops, .. } => {
             stops.iter().any(|stop| stop.rgba[3] != 0)
         }
         Fill::Pattern {
@@ -287,7 +287,7 @@ fn regions(
         style
             .stroke
             .filter(|s| s.rgba[3] != 0)
-            .map(|s| s.width_emu as f64 * zoom[0].min(zoom[1]) / 2.)
+            .map(|s| s.width_emu as f64 / 2.)
     };
     if let Shape::TextBox(_) = shape {
         let (content, rows) = slide_text(model, fonts, id, zoom)?;
@@ -339,7 +339,7 @@ fn regions(
         Shape::Connector { .. } => {
             area.fill = false;
             if style.stroke.is_none() {
-                half = Some(EMU_PER_LOGICAL_PX as f64 * zoom[0].min(zoom[1]) / 2.);
+                half = Some(EMU_PER_LOGICAL_PX as f64 / 2.);
             }
         }
         Shape::Picture(_) => {}

@@ -442,6 +442,12 @@ pub struct Update {
 pub struct Words {
     /// The title of a chart that has none of its own.
     pub chart_title: String,
+    /// The same for the title of an axis.
+    pub axis_title: String,
+    /// The legend of a waterfall chart.
+    pub increase: String,
+    pub decrease: String,
+    pub total: String,
     /// The name of a picture, before its number.
     pub picture: String,
 }
@@ -577,7 +583,7 @@ fn listed(changes: &ChangeSet) -> usize {
 
 /// Runs operations as one edit and names the one that stopped it.
 fn transact(
-    session: &Session<'_>,
+    (session, fonts): (&Session<'_>, &Fonts),
     expected: Version,
     operations: &[Operation],
     changed_rules: &Cell<usize>,
@@ -594,7 +600,7 @@ fn transact(
                 Err(ModelError::Cancelled.into())
             } else {
                 let count = operation.changed_rules(tx.model());
-                operation.apply(tx, app, cancelled).and_then(|()| {
+                operation.apply(tx, (app, fonts), cancelled).and_then(|()| {
                     changed_rules.set(changed_rules.get() + count?);
                     Ok(())
                 })
@@ -773,8 +779,15 @@ impl Desk {
                 (None, 0)
             }
             Command::SetWords(ref words) => {
-                let title = ChartWord::Title;
-                self.fonts.set_chart_word(title, &words.chart_title);
+                for (word, text) in [
+                    (ChartWord::Title, &words.chart_title),
+                    (ChartWord::AxisTitle, &words.axis_title),
+                    (ChartWord::Increase, &words.increase),
+                    (ChartWord::Decrease, &words.decrease),
+                    (ChartWord::Total, &words.total),
+                ] {
+                    self.fonts.set_chart_word(word, text);
+                }
                 self.words.clone_from(words);
                 self.forget();
                 (None, 0)
@@ -890,9 +903,13 @@ impl Desk {
                 }
                 document.edit_batch_until(expected, &batch, cancelled)?
             }
-            Command::Transaction(operations) => {
-                transact(session, expected, operations, changed_rules, cancelled)?
-            }
+            Command::Transaction(operations) => transact(
+                (session, &self.fonts),
+                expected,
+                operations,
+                changed_rules,
+                cancelled,
+            )?,
             Command::Review {
                 revisions,
                 decision,

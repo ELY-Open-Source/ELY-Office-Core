@@ -68,7 +68,7 @@ fn secondary_incoming_edge_blocks_sheet_deletion_even_with_fragment() -> Result<
 
 #[test]
 fn preserve_undeclared_binary_properties_and_existing_bad_links() -> Result<()> {
-    let mut parts = blank(DocumentApp::Doc, Transitional)?;
+    let mut parts = crate::opc::unstyled(Transitional)?;
     let rels = relationship::path("word/document.xml");
     parts.add("word/embeddings/a.bin", "\0".into())?;
     parts.add("docProps/custom.xml", "<p/>".into())?;

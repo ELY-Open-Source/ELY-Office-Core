@@ -78,7 +78,7 @@ impl<'m> Pager<'m> {
         };
         let item = match object {
             Object::Equation(equation) => {
-                let (formula, metrics, _) = self.math(id, equation)?;
+                let (formula, (metrics, _), _) = self.math(id, equation)?;
                 boxed(formula.0.width_emu(), metrics.ascent, metrics.descent)
             }
             Object::Drawing(drawing) if matches!(drawing.shape, Shape::Picture(_)) => {
@@ -150,6 +150,7 @@ impl<'m> Pager<'m> {
             .as_ref()
             .map(|n| &n.levels[usize::from(n.level)]);
         let mut content = Content::paragraph(self.model, id, self.options, label.as_ref(), level)?;
+        self.show_fields(&mut content)?;
         self.charge(content.text.len())?;
         if let Some(pictures) = context.inline.get(&id) {
             self.prepare_inline(&mut content, pictures)?;

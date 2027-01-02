@@ -1,3 +1,4 @@
+use super::letters::{self, Class};
 use super::{Ink, Metrics, Node, Result};
 use crate::{MAX_EMU, RenderError};
 use eoc_model::Equation;
@@ -28,30 +29,31 @@ impl Node {
         Ok(())
     }
 
-    pub(super) fn row(&mut self, m: Metrics, values: &[Equation]) -> Result<()> {
+    pub(super) fn row(
+        &mut self,
+        em: i64,
+        values: &[Equation],
+        level: usize,
+        before: Class,
+    ) -> Result<()> {
         let mut x = 0;
-        let mut previous_space = 0;
-        for (child, value) in self.children.iter_mut().zip(values) {
-            let space = match value {
-                Equation::Atom(op) => match op.as_str() {
-                    "=" | "<" | ">" | "≤" | "≥" | "≠" | "≈" | "∈" => m.em * 5 / 18,
-                    "+" | "-" | "−" | "×" | "÷" | "±" | "⋅" if x != 0 => m.em * 4 / 18,
-                    _ => 0,
-                },
-                _ => 0,
-            };
-            if x != 0 {
-                advance(&mut x, space.max(previous_space))?;
+        let mut last = before;
+        for (index, (child, value)) in self.children.iter_mut().zip(values).enumerate() {
+            let (first, end) = letters::ends(value, last);
+            if index > 0 {
+                advance(&mut x, letters::space(last, first, em, level))?;
             }
             child.x = x;
             advance(&mut x, child.width)?;
-            previous_space = space;
+            last = end;
         }
+        self.lean = self.children.last().map_or(0, |child| child.lean);
         Ok(())
     }
 
-    pub(super) fn fraction(&mut self, m: Metrics) -> Result<()> {
-        let width = self.children[0].width.max(self.children[1].width) + m.space * 2;
+    /// Word leaves room around a fraction in another one, but none around others.
+    pub(super) fn fraction(&mut self, m: Metrics, margin: i64) -> Result<()> {
+        let width = self.children[0].width.max(self.children[1].width) + margin * 2;
         let top = -m.axis - m.rule / 2;
         let num = &mut self.children[0];
         num.x = (width - num.width) / 2;
@@ -64,11 +66,17 @@ impl Node {
         self.rule(0, top, width, m.rule)
     }
 
-    pub(super) fn scripts(&mut self, m: Metrics, sub: bool, sup: bool) {
+    pub(super) fn scripts(&mut self, m: Metrics, up: i64, letters: bool, [sub, sup]: [bool; 2]) {
         let (base, scripts) = self.children.split_at_mut(1);
         let base = &base[0];
-        let mut down = m.sub_down.max(base.descent + m.rule);
-        let mut up = m.sup_up.max(base.ascent - m.x_height / 2);
+        let (mut up, mut down) = if letters {
+            (up, m.sub_down)
+        } else {
+            (
+                up.max(base.ascent - m.sup_drop),
+                m.sub_down.max(base.descent + m.sub_drop),
+            )
+        };
         if sub {
             down = down.max(scripts[0].ascent - m.sub_top);
         }
@@ -83,7 +91,8 @@ impl Node {
             }
         }
         for (i, script) in scripts.iter_mut().enumerate() {
-            script.x = base.width + m.rule / 2;
+            let lean = if sub && i == 0 { base.lean } else { 0 };
+            script.x = base.width - lean;
             script.y = if sub && i == 0 { down } else { -up };
             self.width = self.width.max(script.x + script.width + m.script_space);
         }

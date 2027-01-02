@@ -1,7 +1,7 @@
 use super::super::{Id, PdfError, Result, Writer, real};
 use eoc_model::EMU_PER_PT;
 use eoc_render::{color_glyph, math::MathPath};
-use eoc_text::{Cluster, FontId, Ink};
+use eoc_text::{Cluster, EmojiColors, FontId, Ink};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 #[derive(Clone, Copy, Default)]
@@ -139,14 +139,12 @@ pub(super) struct Drawn {
 /// A glyph in colour as a picture with 600 dots per inch of its type size, as Word prints it.
 fn picture(
     out: &mut Writer<'_>,
-    face: &Face<'_>,
-    id: GlyphId,
-    size_emu: i64,
-    origin: Point,
+    (face, id, colors): (&Face<'_>, GlyphId, EmojiColors),
+    (size_emu, origin): (i64, Point),
     bounds: &mut Bounds,
 ) -> Result<Option<(Id, String)>> {
     let em = (size_emu as f64 * 600.0 / 914_400.0).clamp(16.0, 1000.0);
-    let Some(glyph) = color_glyph(face, id, em as f32, [0; 3]) else {
+    let Some(glyph) = color_glyph(face, id, em as f32, [0; 3], colors) else {
         return Ok(None);
     };
     let [width, height] = [glyph.pixmap.width(), glyph.pixmap.height()];
@@ -176,7 +174,7 @@ pub(super) fn character(
     out: &mut Writer<'_>,
     face: &Face<'_>,
     cluster: &Cluster,
-    colors: bool,
+    colors: EmojiColors,
 ) -> Result<Drawn> {
     let mut path = Path {
         scale: [1000.0 / f64::from(face.units_per_em()); 2],
@@ -203,12 +201,8 @@ pub(super) fn character(
                 * y_scale,
         ];
         let prior = path.data.len();
-        let shown = if colors {
-            let Path { origin, bounds, .. } = &mut path;
-            picture(out, face, id, cluster.size_emu, *origin, bounds)?
-        } else {
-            None
-        };
+        let place = (cluster.size_emu, path.origin);
+        let shown = picture(out, (face, id, colors), place, &mut path.bounds)?;
         let ink = if let Some((image, show)) = shown {
             images.push(image);
             path.data.push_str(&show);

@@ -1,7 +1,10 @@
 //! Fill, line and text color that a shape takes from the theme through its style.
 //! ECMA-376 Part 1 §20.1.4.1 and §20.1.4.2. What the shape states itself comes first.
-use eoc_model::{ChartColor, ColorChange, ColorSource, ColorStop, Stroke};
+use eoc_model::{
+    CenterForm, ChartColor, ColorChange, ColorSource, ColorStop, Effects, Shadow, Stroke,
+};
 
+use super::cast::{self, Cast};
 use super::{decode::Decoder, *};
 use crate::slides::art::{
     form,
@@ -9,6 +12,9 @@ use crate::slides::art::{
     presets,
 };
 use crate::word::theme::explicit;
+
+mod table;
+pub(super) use table::{TableStyles, apply as apply_tables};
 
 const FILLS: [&str; 6] = [
     "noFill",
@@ -23,7 +29,7 @@ const THIN: u64 = 9_525;
 
 /// A theme color or the one that the shape supplies, with its changes.
 #[derive(Clone)]
-enum Recipe {
+pub(super) enum Recipe {
     None,
     Supplied(Vec<ColorChange>),
     Own(ChartColor),
@@ -33,11 +39,27 @@ enum Recipe {
         scaled: bool,
         stops: Vec<(u32, Recipe)>,
     },
+    Center {
+        form: CenterForm,
+        /// The lines follow the outline of the shape.
+        follows: bool,
+        focus: [u32; 4],
+        area: [i32; 4],
+        stops: Vec<(u32, Recipe)>,
+    },
     Pattern {
         rows: [u8; 8],
         /// The dots, then what lies between them.
         colors: Box<[Recipe; 2]>,
     },
+}
+
+/// What the lines of a gradient can follow. Rounded corners hardly show in them.
+#[derive(Clone, Copy, PartialEq)]
+enum Outline {
+    Rectangle,
+    Ellipse,
+    Other,
 }
 
 /// The direction of a gradient whose angle counts on a square that is stretched to the shape.
@@ -48,11 +70,11 @@ fn stretched(angle: i32, [width, height]: [u64; 2]) -> i32 {
 }
 
 impl Recipe {
-    fn color(&self, theme: Option<&Theme>, supplied: Option<&ChartColor>) -> Option<[u8; 4]> {
+    pub fn color(&self, theme: Option<&Theme>, supplied: Option<&ChartColor>) -> Option<[u8; 4]> {
         match self {
             Self::Own(color) => color.resolve(theme),
             Self::Supplied(changes) => supplied?.clone().with(changes).resolve(theme),
-            Self::None | Self::Linear { .. } | Self::Pattern { .. } => None,
+            Self::None | Self::Linear { .. } | Self::Center { .. } | Self::Pattern { .. } => None,
         }
     }
 
@@ -62,7 +84,18 @@ impl Recipe {
         theme: Option<&Theme>,
         supplied: Option<&ChartColor>,
         size: [u64; 2],
+        outline: Outline,
     ) -> Option<Option<Fill>> {
+        let mixed = |stops: &[(u32, Recipe)]| -> Option<Vec<ColorStop>> {
+            let stops = stops.iter().map(|(offset, color)| {
+                let rgba = color.color(theme, supplied)?;
+                Some(ColorStop {
+                    offset: *offset,
+                    rgba,
+                })
+            });
+            stops.collect()
+        };
         Some(match self {
             Self::None => None,
             Self::Own(_) | Self::Supplied(_) => Some(Fill::Solid(self.color(theme, supplied)?)),
@@ -71,20 +104,36 @@ impl Recipe {
                 scaled,
                 stops,
             } => {
-                let stops = stops.iter().map(|(offset, color)| {
-                    let rgba = color.color(theme, supplied)?;
-                    Some(ColorStop {
-                        offset: *offset,
-                        rgba,
-                    })
-                });
+                let stops = mixed(stops)?;
                 Some(Fill::Linear {
                     angle: if *scaled {
                         stretched(*angle, size)
                     } else {
                         *angle
                     },
-                    stops: stops.collect::<Option<_>>()?,
+                    stops,
+                })
+            }
+            Self::Center {
+                form,
+                follows,
+                focus,
+                area,
+                stops,
+            } => {
+                let form = match outline {
+                    _ if !follows => *form,
+                    Outline::Rectangle => CenterForm::Rectangle,
+                    Outline::Ellipse if *focus == [50_000; 4] && *area == [0; 4] => {
+                        CenterForm::Ellipse
+                    }
+                    _ => return None,
+                };
+                Some(Fill::Center {
+                    form,
+                    focus: *focus,
+                    area: *area,
+                    stops: mixed(stops)?,
                 })
             }
             Self::Pattern { rows, colors } => Some(Fill::Pattern {
@@ -101,12 +150,16 @@ impl Recipe {
 pub(super) struct Styles {
     fills: BTreeMap<u32, Recipe>,
     lines: BTreeMap<u32, (u64, Recipe)>,
+    /// None for a style with a body in space.
+    effects: BTreeMap<u32, Option<Cast>>,
 }
 
 #[derive(Default)]
 pub(super) struct Look {
     pub fill: Option<Fill>,
     pub stroke: Option<Stroke>,
+    pub shadow: Option<Shadow>,
+    pub effects: Effects,
     pub text: Option<[u8; 3]>,
     /// The first setting that is not drawn as the file states it.
     pub unread: Option<std::ops::Range<usize>>,
@@ -133,7 +186,7 @@ fn change(node: Node<'_, '_>) -> Result<Option<ColorChange>> {
 }
 
 /// None for a color that is not understood in full.
-fn recipe(parent: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
+pub(super) fn recipe(parent: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
     let Some(node) = xml::children(parent).find(Node::is_element) else {
         return Ok(None);
     };
@@ -161,14 +214,30 @@ fn fill_node<'a, 'i>(parent: Node<'a, 'i>, a: &str) -> Option<Node<'a, 'i>> {
         .find(|n| n.tag_name().namespace() == Some(a) && FILLS.contains(&n.tag_name().name()))
 }
 
-/// None for a gradient that is not linear, repeats or does not turn with its shape.
-fn linear(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
+/// Insets of left, top, right and bottom in parts of 100000. None for one that is not understood.
+fn insets(node: Node<'_, '_>) -> Option<[i32; 4]> {
+    let mut found = [0; 4];
+    for (inset, side) in found.iter_mut().zip(["l", "t", "r", "b"]) {
+        if let Some(text) = node.attribute(side) {
+            let text = text.trim();
+            let (text, sign) = text.strip_prefix('-').map_or((text, 1), |rest| (rest, -1));
+            *inset = sign * i32::try_from(percentage(text).ok()?).ok()?;
+        }
+    }
+    Some(found)
+}
+
+/// None for a gradient that repeats, does not turn with its shape or runs in a way that is not
+/// measured.
+fn gradient(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
     let a = class.drawing();
-    let (Some(list), Some(line)) = (child(fill, a, "gsLst")?, child(fill, a, "lin")?) else {
+    let Some(list) = child(fill, a, "gsLst")? else {
         return Ok(None);
     };
-    let tiled = child(fill, a, "tileRect")?.is_some_and(|n| n.attributes().len() > 0);
-    if tiled || boolean(fill, "rotWithShape")? == Some(false) {
+    let Some(area) = child(fill, a, "tileRect")?.map_or(Some([0; 4]), insets) else {
+        return Ok(None);
+    };
+    if area.iter().any(|&inset| inset > 0) || boolean(fill, "rotWithShape")? == Some(false) {
         return Ok(None);
     }
     let mut stops = Vec::new();
@@ -180,9 +249,50 @@ fn linear(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
         stops.push((place, color));
     }
     stops.sort_by_key(|stop| stop.0);
-    Ok((stops.len() >= 2).then_some(Recipe::Linear {
-        angle: numeric(line, "ang")?.unwrap_or(0),
-        scaled: boolean(line, "scaled")?.unwrap_or(false),
+    if stops.len() < 2 {
+        return Ok(None);
+    }
+    if let Some(line) = child(fill, a, "lin")? {
+        return Ok((area == [0; 4]).then_some(Recipe::Linear {
+            angle: numeric(line, "ang")?.unwrap_or(0),
+            scaled: boolean(line, "scaled")?.unwrap_or(false),
+            stops,
+        }));
+    }
+    let Some(path) = child(fill, a, "path")? else {
+        return Ok(None);
+    };
+    let Some(focus) = child(path, a, "fillToRect")?
+        .and_then(insets)
+        .and_then(|sides| {
+            <[u32; 4]>::try_from(
+                sides
+                    .map(u32::try_from)
+                    .into_iter()
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .ok()?,
+            )
+            .ok()
+        })
+    else {
+        return Ok(None);
+    };
+    let across = [focus[0] + focus[2], focus[1] + focus[3]];
+    if across.iter().any(|&sum| sum > 100_000) {
+        return Ok(None);
+    }
+    let (form, follows) = match path.attribute("path") {
+        // Around a wide first color the circles of PowerPoint are not measured.
+        Some("circle") if across == [100_000; 2] => (CenterForm::Circle, false),
+        Some("rect") => (CenterForm::Rectangle, false),
+        Some("shape") => (CenterForm::Rectangle, true),
+        _ => return Ok(None),
+    };
+    Ok(Some(Recipe::Center {
+        form,
+        follows,
+        focus,
+        area,
         stops,
     }))
 }
@@ -208,7 +318,7 @@ fn pattern(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
 /// None for a fill that is not drawn yet.
 fn area(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
     match fill.tag_name().name() {
-        "gradFill" => linear(fill, class),
+        "gradFill" => gradient(fill, class),
         "pattFill" => pattern(fill, class),
         _ => solid(fill, class),
     }
@@ -251,6 +361,13 @@ impl Styles {
                 styles.lines.insert(index, (width, fill));
             }
         }
+        for (node, index) in listed("effectStyleLst")? {
+            let mut parts = xml::children(node).filter(Node::is_element);
+            let solid = parts.any(|n| !n.has_tag_name((a, "effectLst")));
+            let list = child(node, a, "effectLst")?.filter(|_| !solid);
+            let found = list.map(|list| cast::read(list, class)).transpose()?;
+            styles.effects.insert(index, found);
+        }
         Ok(styles)
     }
 }
@@ -276,7 +393,8 @@ impl Decoder {
             return self.paint(props);
         };
         let theme = self.mapped_theme();
-        let paint = area(fill, self.class)?.and_then(|r| r.fill(theme.as_ref(), None, size));
+        let paint = area(fill, self.class)?
+            .and_then(|r| r.fill(theme.as_ref(), None, size, Outline::Rectangle));
         self.complete &= paint.is_some();
         Ok(paint.flatten().map(SlidePaint::Fill))
     }
@@ -289,8 +407,31 @@ impl Decoder {
             _ => None,
         };
         let paint = self.styles.fills.get(&index);
-        let paint = paint.and_then(|r| r.fill(theme.as_ref(), supplied.as_ref(), self.page));
+        let paint = paint.and_then(|r| {
+            r.fill(
+                theme.as_ref(),
+                supplied.as_ref(),
+                self.page,
+                Outline::Rectangle,
+            )
+        });
         Ok(paint.map(|fill| fill.map_or(SlidePaint::None, SlidePaint::Fill)))
+    }
+
+    /// The effects of a list, and whether all of them are drawn.
+    fn cast(
+        &self,
+        list: Node<'_, '_>,
+        theme: Option<&Theme>,
+    ) -> Result<(Option<Shadow>, Effects, bool)> {
+        if !list.has_tag_name((self.class.drawing(), "effectLst")) {
+            return Ok((None, Effects::default(), false));
+        }
+        let cast = cast::read(list, self.class)?;
+        Ok(match cast.resolve(theme, None) {
+            Some((shadow, effects)) => (shadow, effects, cast.complete),
+            None => (None, Effects::default(), false),
+        })
     }
 
     pub(super) fn look(&self, shape: Node<'_, '_>, size: [u64; 2]) -> Result<Look> {
@@ -301,6 +442,12 @@ impl Decoder {
         };
         let style = child(shape, p, "style")?;
         let theme = self.mapped_theme();
+        let preset = child(props, a, "prstGeom")?.and_then(|n| n.attribute("prst"));
+        let outline = match preset {
+            Some("rect" | "roundRect") => Outline::Rectangle,
+            Some("ellipse") => Outline::Ellipse,
+            _ => Outline::Other,
+        };
         let resolve = |color: &ChartColor| color.resolve(theme.as_ref());
         // The color that a reference supplies to the recipe it names.
         let supplied = |reference: Node<'_, '_>| -> Result<Option<ChartColor>> {
@@ -313,8 +460,9 @@ impl Decoder {
             Recipe::None => Some(None),
             _ => recipe.color(theme.as_ref(), color).map(Some),
         };
-        let cover =
-            |recipe: &Recipe, color: Option<&ChartColor>| recipe.fill(theme.as_ref(), color, size);
+        let cover = |recipe: &Recipe, color: Option<&ChartColor>| {
+            recipe.fill(theme.as_ref(), color, size, outline)
+        };
         let mut missed = |node: Node<'_, '_>| {
             look.unread.get_or_insert(node.range());
         };
@@ -367,6 +515,27 @@ impl Decoder {
             }
         }
 
+        let own = xml::children(props)
+            .find(|n| n.has_tag_name((a, "effectLst")) || n.has_tag_name((a, "effectDag")));
+        let referred = reference("effectRef")?.filter(|(_, index)| own.is_none() && *index != 0);
+        if let Some(list) = own {
+            let (shadow, effects, complete) = self.cast(list, theme.as_ref())?;
+            (look.shadow, look.effects) = (shadow, effects);
+            if !complete {
+                missed(list);
+            }
+        } else if let Some((node, index)) = referred
+            && let Some(found) = self.styles.effects.get(&index)
+        {
+            let color = supplied(node)?;
+            let known = found.as_ref();
+            let drawn = known.and_then(|cast| cast.resolve(theme.as_ref(), color.as_ref()));
+            if drawn.is_none() || known.is_none_or(|cast| !cast.complete) {
+                missed(node);
+            }
+            (look.shadow, look.effects) = drawn.unwrap_or_default();
+        }
+
         if let Some(style) = style
             && let Some(node) = child(style, a, "fontRef")?
             && let Some(color) = supplied(node)?
@@ -397,6 +566,28 @@ pub(super) fn apply(
         let Some(&id) = members.get(&shape.range().start) else {
             continue;
         };
+        if shape.has_tag_name((p, "grpSp")) {
+            let props = child(shape, p, "grpSpPr")?;
+            let list = props.map(|props| child(props, decoder.class.drawing(), "effectLst"));
+            let Some(list) = list.transpose()?.flatten() else {
+                continue;
+            };
+            let theme = decoder.mapped_theme();
+            let (shadow, mut effects, complete) = decoder.cast(list, theme.as_ref())?;
+            // PowerPoint shows none on a group.
+            effects.inner_shadow = None;
+            let mut style = model.drawing_style(id)?.cloned().unwrap_or_default();
+            (style.shadow, style.effects) = (shadow, effects);
+            model.record_drawing_style(id, style)?;
+            if !complete {
+                model.report_paint(Location::Source {
+                    part: Arc::from(path),
+                    bytes: list.range(),
+                    object: Some(id),
+                })?;
+            }
+            continue;
+        }
         if !["sp", "cxnSp", "pic"]
             .iter()
             .any(|tag| shape.has_tag_name((p, *tag)))
@@ -415,6 +606,8 @@ pub(super) fn apply(
             style.fill = look.fill;
         }
         style.stroke = look.stroke;
+        style.shadow = look.shadow;
+        style.effects = look.effects;
         let text = super::super::art::is_text(model, id)?;
         let a = decoder.class.drawing();
         let props = child(shape, p, "spPr")?.filter(|_| text);
@@ -431,12 +624,25 @@ pub(super) fn apply(
             } else if let Some(preset) = child(props, a, "prstGeom")?
                 && let Some(name) = preset.attribute("prst").filter(|name| *name != "rect")
             {
-                style.form = presets::preset(name);
-                let adjusted = child(preset, a, "avLst")?
-                    .is_some_and(|list| xml::children(list).any(|n| n.is_element()));
-                // Without a measured outline the box stays a rectangle, and an adjusted preset
-                // has its default outline.
-                if style.form.is_none() || adjusted {
+                let list = child(preset, a, "avLst")?;
+                let guides: Vec<_> = list
+                    .into_iter()
+                    .flat_map(|list| xml::children(list).filter(Node::is_element))
+                    .collect();
+                let own: Option<Vec<presets::Adjustment<'_>>> = guides
+                    .iter()
+                    .map(|guide| {
+                        let value = guide.attribute("fmla")?.trim().strip_prefix("val ")?;
+                        Some((guide.attribute("name")?, value.trim().parse().ok()?))
+                    })
+                    .collect();
+                let read = own.is_some();
+                let found = presets::preset(name, &own.unwrap_or_default());
+                let exact = found.as_ref().is_some_and(|(_, exact)| *exact);
+                style.form = found.map(|(form, _)| form);
+                // Without a measured outline the box stays a rectangle, and a preset whose
+                // adjustments are not measured has its default outline.
+                if !read || !exact {
                     unread = Some((DiagnosticKind::UnknownLayoutOption, preset.range()));
                 }
             }

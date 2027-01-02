@@ -2,6 +2,11 @@ use crate::{Drawing, EditTarget, Form, Model, ModelError, Object, ObjectId, Shap
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+mod effects;
+mod shadow;
+pub use effects::{Effects, Glow, InnerShadow, Reflection};
+pub use shadow::Shadow;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Segment {
     Move([i64; 2]),
@@ -39,6 +44,16 @@ pub struct ColorStop {
     pub rgba: [u8; 4],
 }
 
+/// The lines of equal color in a gradient that starts inside its shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CenterForm {
+    /// Circles up to the one around the whole area, whatever its proportions.
+    Circle,
+    Rectangle,
+    /// The ellipse that fills the area, and smaller ones.
+    Ellipse,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fill {
     Solid([u8; 4]),
@@ -49,6 +64,15 @@ pub enum Fill {
     Radial {
         center: [i64; 2],
         radius_emu: u64,
+        stops: Vec<ColorStop>,
+    },
+    /// From the inside of the shape to its edge. Both lists are insets from left, top, right and
+    /// bottom in parts of 100000: `area` that of the gradient in the shape, negative beyond it,
+    /// and `focus` that of the place with the first color in the area.
+    Center {
+        form: CenterForm,
+        focus: [u32; 4],
+        area: [i32; 4],
         stops: Vec<ColorStop>,
     },
     /// Eight by eight dots. On a slide they start at its corner and keep their size and direction
@@ -67,13 +91,6 @@ pub struct Stroke {
     pub rgba: [u8; 4],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shadow {
-    pub offset_emu: [i64; 2],
-    pub blur_emu: u64,
-    pub rgba: [u8; 4],
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawingStyle {
     /// The outline of a text box that is not a plain rectangle.
@@ -82,6 +99,7 @@ pub struct DrawingStyle {
     pub stroke: Option<Stroke>,
     pub opacity: u8,
     pub shadow: Option<Shadow>,
+    pub effects: Effects,
     pub clip: Option<VectorPath>,
     pub flip_x: bool,
     pub flip_y: bool,
@@ -96,6 +114,7 @@ impl Default for DrawingStyle {
             stroke: None,
             opacity: 255,
             shadow: None,
+            effects: Effects::default(),
             clip: None,
             flip_x: false,
             flip_y: false,
@@ -109,6 +128,7 @@ impl DrawingStyle {
         self.fill.is_none()
             && self.stroke.is_none()
             && self.shadow.is_none()
+            && self.effects == Effects::default()
             && self.clip.is_none()
             && self.opacity == u8::MAX
     }
@@ -124,10 +144,21 @@ impl DrawingStyle {
             Some(Fill::Pattern { unit_emu: 0, .. } | Fill::Radial { radius_emu: 0, .. }) => {
                 Err(ModelError::InvalidLocation)
             }
-            Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. })
-                if stops.len() < 2
-                    || stops.iter().any(|stop| stop.offset > 100_000)
-                    || stops.windows(2).any(|w| w[0].offset > w[1].offset) =>
+            Some(Fill::Center { focus, area, .. })
+                if [0, 1].iter().any(|&i| {
+                    focus[i].saturating_add(focus[i + 2]) > 100_000
+                        || i64::from(area[i]) + i64::from(area[i + 2]) >= 100_000
+                }) =>
+            {
+                Err(ModelError::InvalidLocation)
+            }
+            Some(
+                Fill::Linear { stops, .. }
+                | Fill::Radial { stops, .. }
+                | Fill::Center { stops, .. },
+            ) if stops.len() < 2
+                || stops.iter().any(|stop| stop.offset > 100_000)
+                || stops.windows(2).any(|w| w[0].offset > w[1].offset) =>
             {
                 Err(ModelError::InvalidLocation)
             }

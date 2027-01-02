@@ -4,7 +4,7 @@ use eoc_model::{DiagnosticKind, Document, EditTarget, Location, ModelError};
 
 use crate::Conformance::{self, Strict, Transitional};
 use crate::word::model_text;
-use crate::{DocumentApp, Error, Package, Result};
+use crate::{Error, Package, Result};
 
 const MAIN: &str = "word/document.xml";
 
@@ -14,7 +14,7 @@ fn document(class: Conformance, body: &str) -> String {
 }
 
 fn open(class: Conformance, body: &str) -> Result<(Package, Document)> {
-    let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
+    let mut parts = crate::opc::unstyled(class)?;
     parts.set(MAIN, document(class, body))?;
     Package::open(&parts.encode()?)
 }
@@ -255,5 +255,155 @@ fn tracked_edits_do_not_bypass_document_restrictions_or_multiparagraph_fields() 
         tx.replace_utf8(target, &[(0..2, "x")])
     })?;
     assert_eq!(package.encode(&updated), Err(Error::Unrepresentable));
+    Ok(())
+}
+
+/// The text with its links, notes and bookmarks, and every stretch of it with the changes on it.
+type Content = (
+    String,
+    Vec<eoc_model::TextReference>,
+    Vec<(String, bool, bool)>,
+);
+
+fn content(snapshot: &eoc_model::Snapshot) -> Result<Content> {
+    let model = snapshot.model();
+    let id = model.order()[0];
+    let text = model_text(model, id)?;
+    let mut parts: Vec<(String, bool, bool)> = Vec::new();
+    for part in eoc_model::review_parts(text, model.text_formats(id)?, model.revisions(id)?) {
+        let marks = (part.inserted.is_some(), part.removed.is_some());
+        match parts.last_mut() {
+            Some((text, added, gone)) if (*added, *gone) == marks => text.push_str(&part.text),
+            _ => parts.push((part.text, marks.0, marks.1)),
+        }
+    }
+    let references = model.paragraph_properties(id)?.references.clone();
+    Ok((text.to_owned(), references, parts))
+}
+
+/// Each letter of the file with the run that it stands in.
+fn runs_of(xml: &str) -> Result<std::collections::BTreeMap<char, String>> {
+    let w = Transitional.word();
+    let doc = crate::xml::parse(xml)?;
+    let mut letters = std::collections::BTreeMap::new();
+    for run in doc.descendants().filter(|n| n.has_tag_name((w, "r"))) {
+        let effect = run.descendants().find(|n| n.has_tag_name((w, "effect")));
+        let effect = effect
+            .and_then(|n| n.attribute((w, "val")))
+            .unwrap_or("none");
+        let names = ["t", "delText"];
+        for text in run
+            .children()
+            .filter(|n| names.contains(&n.tag_name().name()))
+        {
+            let all = text.text().unwrap_or_default().chars();
+            letters.extend(all.map(|letter| (letter, effect.to_owned())));
+        }
+    }
+    Ok(letters)
+}
+
+#[test]
+fn an_edit_over_the_border_of_two_runs_is_written_right_or_refused() -> Result<()> {
+    let run = |effect: &str, text: &str| {
+        format!(
+            r#"<w:r><w:rPr><w:effect w:val="{effect}"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#
+        )
+    };
+    let (first, middle, last) = (run("one", "abc"), run("two", "def"), run("three", "ghi"));
+    let by = r#"w:id="5" w:author="A" w:date="2026-12-31T21:21:00Z""#;
+    for (name, body, note) in [
+        (
+            "link",
+            format!(r#"{first}<w:hyperlink w:anchor="here">{middle}</w:hyperlink>{last}"#),
+            false,
+        ),
+        (
+            "insertion",
+            format!("{first}<w:ins {by}>{middle}</w:ins>{last}"),
+            false,
+        ),
+        ("note", format!("{first}{middle}{last}"), true),
+        (
+            "bookmark",
+            format!(
+                r#"{first}<w:bookmarkStart w:id="1" w:name="B"/>{middle}<w:bookmarkEnd w:id="1"/>{last}"#
+            ),
+            false,
+        ),
+    ] {
+        let (mut package, mut doc) = open(Transitional, &format!("<w:p>{body}</w:p>"))?;
+        if note {
+            let start = doc.snapshot()?;
+            let id = start.model().order()[0];
+            let with_note = doc.edit(start.version(), |tx| {
+                let mut props = tx.model().paragraph_properties(id)?.clone();
+                let note = eoc_model::Note {
+                    citation: None,
+                    body: "N".into(),
+                    format: Default::default(),
+                };
+                props.references.push(eoc_model::TextReference {
+                    bytes: 3..3,
+                    kind: eoc_model::ReferenceKind::Footnote(note),
+                });
+                tx.set_paragraph_properties(id, props)
+            })?;
+            (package, doc) = Package::open(&package.encode(&with_note)?)?;
+        }
+        let start = doc.snapshot()?;
+        let id = start.model().order()[0];
+        let known = runs_of(package.parts.text(MAIN)?)?;
+        let (mut saved, mut refused) = (0, 0);
+        for from in 0..9 {
+            for to in from + 1..=9 {
+                // Also text whose letters are those beside the edit, which could hide where it went.
+                for new in ["", "x", "c", "d", "cd"] {
+                    for tracked in [false, true] {
+                        let now = doc.snapshot()?;
+                        let edited = doc.edit(now.version(), |tx| {
+                            if tracked {
+                                tx.track_text(id, from..to, new, "B", Some(10_000))
+                                    .map(drop)
+                            } else {
+                                tx.replace_utf8(EditTarget::Object(id), &[(from..to, new)])
+                            }
+                        });
+                        // Notes and links can refuse an edit that would take them apart.
+                        let Ok(edited) = edited else { continue };
+                        if edited.content_id() == now.content_id() {
+                            continue;
+                        }
+                        let label = format!("{name} {from}..{to} {new:?} tracked {tracked}");
+                        match package.encode(&edited) {
+                            Ok(bytes) => {
+                                saved += 1;
+                                let (copy, again) = Package::open(&bytes)?;
+                                let again = again.snapshot()?;
+                                assert_eq!(content(&again)?, content(&edited)?, "{label}");
+                                let found = runs_of(copy.parts.text(MAIN)?)?;
+                                for (letter, effect) in found {
+                                    if !new.contains(letter) && letter != 'N' {
+                                        assert_eq!(known.get(&letter), Some(&effect), "{label}");
+                                    }
+                                }
+                            }
+                            Err(Error::Unrepresentable) => {
+                                refused += 1;
+                                // A link that loses all of its text has to go as well, which can fail.
+                                let left = from > 3 || to < 6;
+                                let gone = new.is_empty() && name == "link" && !tracked && left;
+                                assert!(!gone, "{label} only takes text away");
+                            }
+                            Err(error) => panic!("{label}: {error:?}"),
+                        }
+                        doc.undo(edited.version())?;
+                    }
+                }
+            }
+        }
+        println!("{name}: {saved} saved, {refused} refused");
+        assert!(saved > 100, "{name}: {saved} saved, {refused} refused");
+    }
     Ok(())
 }

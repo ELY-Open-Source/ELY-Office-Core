@@ -1,9 +1,11 @@
 //! ECMA-376 Part 1 §§17.3.1.22, 22.1.2.77–79.
+use std::num::NonZeroU32;
 use std::ops::Range;
 
 use eoc_model::{Equation, Model, Object, ObjectId};
 use roxmltree::Node;
 
+use super::properties::font_size;
 use super::{Inline, picture, prefix, whitespace, wrapper};
 use crate::math::{omml_namespace, read_omml_node, write_omml};
 use crate::xml::{self, Edits};
@@ -18,7 +20,7 @@ pub(super) fn is_math(node: Node<'_, '_>) -> bool {
 
 fn charge(value: &Equation, remaining: &mut usize) -> Result<()> {
     let extra = match value {
-        Equation::Atom(text) => text.len(),
+        Equation::Atom(text) | Equation::Styled { text, .. } => text.len(),
         Equation::Delimiter { open, close, .. } => open.len() + close.len(),
         Equation::Matrix(rows) => rows.len() * size_of::<Vec<Equation>>(),
         _ => 0,
@@ -96,12 +98,20 @@ pub(super) fn collect<'a, 'i>(
         }
         let root = justified(node, omml_namespace(class)).unwrap_or(node);
         match read_omml_node(root, class) {
-            Ok((value, look)) => {
+            Ok((value, sizes, look)) => {
                 *remaining = remaining
                     .checked_sub(size_of::<Object>())
                     .ok_or(Error::Limit)?;
                 charge(&value, remaining)?;
-                items.push(Inline::Equation(node, value, look));
+                *remaining = remaining
+                    .checked_sub(size_of_val(sizes.as_slice()))
+                    .ok_or(Error::Limit)?;
+                // The notice about font settings also covers a size that cannot be read.
+                let sizes = sizes
+                    .into_iter()
+                    .map(|raw| font_size(raw?).ok())
+                    .collect::<Vec<Option<NonZeroU32>>>();
+                items.push(Inline::Equation(node, value, sizes, look));
             }
             Err(Error::Unsupported) => {}
             Err(other) => return Err(other),

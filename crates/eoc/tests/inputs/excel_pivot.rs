@@ -341,7 +341,6 @@ fn settings_that_change_the_cells_in_an_unknown_way_keep_the_report_as_it_is() -
     for (from, to) in [
         (r#" showAll="0""#, ""),
         (r#" showAll="0""#, r#" insertBlankRow="1" showAll="0""#),
-        (r#"<item x="0"/>"#, r#"<item n="Top" x="0"/>"#),
         (r#" indent="0""#, r#" indent="0" showHeaders="0""#),
         (r#" indent="0""#, r#" indent="0" gridDropZones="1""#),
         (r#"hideValuesRow="1""#, r#"hideValuesRow="1" altText="A""#),

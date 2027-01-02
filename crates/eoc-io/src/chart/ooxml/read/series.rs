@@ -590,8 +590,9 @@ impl Reader<'_, '_> {
         }
         let scatter = kind == ChartKind::Scatter;
         let categories = if scatter {
-            // Excel stores the places as text if one of them is a text.
-            Some(self.source(fields.require("xVal")?, false)?)
+            // Excel stores the places as text if one of them is a text, and counts points without any.
+            let places = fields.take("xVal");
+            places.map(|node| self.source(node, false)).transpose()?
         } else {
             fields
                 .take("cat")

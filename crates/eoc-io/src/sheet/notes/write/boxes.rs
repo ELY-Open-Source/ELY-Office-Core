@@ -16,15 +16,19 @@ const LATER: [&str; 9] = [
     "extLst",
 ];
 
-fn shape(class: Conformance, number: u32, (row, column): Cell, shown: bool) -> String {
+fn shape(class: Conformance, number: u32, corners: [CellPoint; 2], shown: bool) -> String {
     let (x, a) = (drawings::namespace(class), class.drawing());
-    let first = (column + 1).min(COLUMNS - 3);
-    let top = row.saturating_sub(1).min(ROWS - 5);
-    let (last, bottom) = (first + 2, top + 4);
+    let [from, to] = corners.map(|corner| {
+        let [across, down] = corner.offset;
+        format!(
+            "<xdr:col>{}</xdr:col><xdr:colOff>{across}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{down}</xdr:rowOff>",
+            corner.column, corner.row
+        )
+    });
     let title = number - 1024;
     let hidden = if shown { "" } else { r#" hidden="1""# };
     format!(
-        r#"<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice xmlns:v="{}" Requires="v"/><mc:Fallback><xdr:twoCellAnchor xmlns:xdr="{x}" xmlns:a="{a}" editAs="absolute"><xdr:from><xdr:col>{first}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{top}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{last}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{bottom}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{number}" name="Comment {title}"{hidden}/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFE1"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr/></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></mc:Fallback></mc:AlternateContent>"#,
+        r#"<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice xmlns:v="{}" Requires="v"/><mc:Fallback><xdr:twoCellAnchor xmlns:xdr="{x}" xmlns:a="{a}" editAs="absolute"><xdr:from>{from}</xdr:from><xdr:to>{to}</xdr:to><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{number}" name="Comment {title}"{hidden}/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFE1"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr/></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></mc:Fallback></mc:AlternateContent>"#,
         vml::V
     )
 }
@@ -87,6 +91,11 @@ pub(super) fn write(
         .filter(|note| note.visible == Some(true))
         .map(|note| note.cell)
         .collect();
+    let changed = plan.changes.values().filter_map(|change| change.next);
+    let places: BTreeMap<Cell, NoteBox> = changed
+        .chain(plan.added.values().copied())
+        .filter_map(|note| Some((note.cell, note.place?)))
+        .collect();
     let mut edits = Edits::default();
     let mut numbers = BTreeMap::new();
     let mut missing: BTreeSet<Cell> = plan.added.keys().copied().collect();
@@ -130,7 +139,12 @@ pub(super) fn write(
             .ok_or(Error::Limit)?;
         push(
             &mut added,
-            &shape(book.class, number, cell, shown.contains(&cell)),
+            &shape(
+                book.class,
+                number,
+                corners(cell, places.get(&cell).copied()),
+                shown.contains(&cell),
+            ),
         )?;
         numbers.insert(cell, number);
     }

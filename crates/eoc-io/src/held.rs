@@ -10,18 +10,34 @@ use eoc_model::{Fill, Format, Model, ObjectId, Script, Snapshot};
 use crate::{FileFormat, Result, odf};
 
 const DOCX: &[FormatProperty] = &[Baseline, AltLanguage];
-const PPTX: &[FormatProperty] = &[WidthPercent, Position, SnapToGrid, Hidden, UnderlineColor];
+const PPTX: &[FormatProperty] = &[
+    WidthPercent,
+    Position,
+    SnapToGrid,
+    Hidden,
+    UnderlineColor,
+    RightToLeft,
+];
 const ODT: &[FormatProperty] = &[
     Spacing,
     WidthPercent,
     Position,
     Kern,
     SnapToGrid,
+    RightToLeft,
     Baseline,
     AltLanguage,
 ];
 /// The second language goes to the Asian or complex slot where it fits one.
-const ODP: &[FormatProperty] = &[Spacing, WidthPercent, Position, Kern, SnapToGrid, Baseline];
+const ODP: &[FormatProperty] = &[
+    Spacing,
+    WidthPercent,
+    Position,
+    Kern,
+    SnapToGrid,
+    RightToLeft,
+    Baseline,
+];
 
 /// PowerPoint's own superscript and subscript, in 1/100000 of the size.
 const SUPERSCRIPT: i32 = 30_000;
@@ -175,7 +191,7 @@ pub(crate) fn hold_all(model: &mut Model, target: FileFormat) {
 fn mean(fill: &Fill) -> Option<[u8; 4]> {
     let parts: Vec<(f64, [u8; 4])> = match fill {
         Fill::Solid(_) => return None,
-        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } => {
+        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Center { stops, .. } => {
             let place = |i: usize| f64::from(stops[i].offset);
             let last = stops.len().checked_sub(1)?;
             (0..=last)

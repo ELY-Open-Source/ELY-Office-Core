@@ -193,11 +193,16 @@ pub(super) fn texts(
     let frame = Frame::new(layout, report);
     let (top, left) = (frame.first_data_row(), frame.first_data_column());
     let several = layout.values.len() > 1;
-    for (i, page) in layout.pages.iter().enumerate() {
+    for (page, (row, column)) in layout.pages.iter().zip(layout.page_places()) {
         match page.include.as_deref() {
-            None => report.all = report.all.take().or_else(|| sheet.text(i as u32, 1)),
+            None => report.all = report.all.take().or_else(|| sheet.text(row, column + 1)),
             Some([_]) => {}
-            Some(_) => report.several = report.several.take().or_else(|| sheet.text(i as u32, 1)),
+            Some(_) => {
+                report.several = report
+                    .several
+                    .take()
+                    .or_else(|| sheet.text(row, column + 1));
+            }
         }
     }
     let compact = layout
@@ -297,11 +302,15 @@ pub(super) fn texts(
                     report.grand_total = Some(text);
                 }
             }
-            (Kind::Data, Some(item)) if item.is_blank() => {
+            (Kind::Data, Some(item))
+                if item.is_blank() && field.is_none_or(|own| own.caption(item).is_none()) =>
+            {
                 report.blank.get_or_insert(text);
             }
             (Kind::Subtotal, Some(item)) if report.subtotal.is_none() => {
-                let Some(field) = field else { continue };
+                let Some(field) = field.filter(|own| own.subtotal_caption.is_none()) else {
+                    continue;
+                };
                 let label = label_text(item, field, report);
                 report.subtotal = text
                     .split_once(label.as_str())

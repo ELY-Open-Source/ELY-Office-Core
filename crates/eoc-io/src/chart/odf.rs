@@ -45,6 +45,26 @@ fn usual_view(rows: bool) -> View3d {
     }
 }
 
+/// The same for a pie, whose first slice starts at the rotation.
+fn usual_disc(rotation: u16) -> View3d {
+    View3d {
+        elevation: 30,
+        rotation: rotation % 360,
+        ..View3d::default()
+    }
+}
+
+/// What ODF keeps of a view.
+fn kept_view(chart: &Chart) -> Option<View3d> {
+    let view = chart.look.view?;
+    let disc = chart.series.iter().all(|s| s.kind == ChartKind::Pie);
+    Some(if disc {
+        usual_disc(view.rotation)
+    } else {
+        usual_view(view.rows)
+    })
+}
+
 struct Plot {
     horizontal: bool,
     secondary: bool,

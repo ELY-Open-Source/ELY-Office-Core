@@ -95,7 +95,8 @@ fn stop(node: Node<'_, '_>, formulas: &mut Vec<String>) -> Option<ScaleStop> {
         }
         _ => return None,
     };
-    Some(ScaleStop { value, rgb })
+    let color = rgb.into();
+    Some(ScaleStop { value, color })
 }
 
 fn decode(node: Node<'_, '_>, range: CellRange, priority: u32) -> Option<SheetRule> {

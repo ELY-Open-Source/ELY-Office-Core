@@ -1,6 +1,7 @@
 use eoc_model::{
-    Crop, Drawing, DrawingStyle, Model, ModelError, Object, ObjectId, Picture, PictureData,
-    Segment, Shadow, Shape, SlideObjectSettings, SlideRect, Stroke, Table, VectorPath,
+    Crop, Drawing, DrawingStyle, Effects, Glow, Model, ModelError, Object, ObjectId, Picture,
+    PictureData, Reflection, Segment, Shadow, Shape, SlideObjectSettings, SlideRect, Stroke, Table,
+    VectorPath,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -196,6 +197,7 @@ fn outline_crop_shadow_and_visible_bounds_are_separate_quantities() -> Result<()
                 offset_emu: [20, 0],
                 blur_emu: 2,
                 rgba: [0, 0, 0, 128],
+                ..Shadow::default()
             }),
             ..Default::default()
         },
@@ -431,5 +433,53 @@ fn a_connector_stays_on_its_sites_until_its_end_moves_to_another_shape() -> Resu
         Ok(())
     })?;
     assert!(line.is_some());
+    Ok(())
+}
+
+#[test]
+fn glow_and_reflection_count_as_visible() -> Result<()> {
+    let mut model = Model::default();
+    model.begin_slide()?;
+    let effects = Effects {
+        glow: Some(Glow {
+            radius_emu: 5,
+            rgba: [0, 0, 255, 255],
+        }),
+        ..Effects::default()
+    };
+    let style = DrawingStyle {
+        effects,
+        ..DrawingStyle::default()
+    };
+    let at = rect(100, 100, 40, 20);
+    let id = add(&mut model, at, Shape::Rectangle, style.clone())?;
+    let geometry = model.slide_geometry(id)?;
+    assert_eq!(geometry.bounds, at);
+    assert_eq!(geometry.visible_bounds, Some(rect(95, 95, 50, 30)));
+
+    let mirrored = |effects: Effects| Effects {
+        reflection: Some(Reflection {
+            distance_emu: 10,
+            blur_emu: 2,
+            places: [0, 100_000],
+            strengths: [50_000, 0],
+        }),
+        ..effects
+    };
+    let plain = DrawingStyle {
+        effects: mirrored(Effects::default()),
+        ..DrawingStyle::default()
+    };
+    let id = add(&mut model, at, Shape::Rectangle, plain)?;
+    // The picture reaches from 130 to 150, and its blur two further.
+    let visible = model.slide_geometry(id)?.visible_bounds;
+    assert_eq!(visible, Some(rect(98, 100, 44, 52)));
+    let both = DrawingStyle {
+        effects: mirrored(effects),
+        ..style
+    };
+    let id = add(&mut model, at, Shape::Rectangle, both)?;
+    let visible = model.slide_geometry(id)?.visible_bounds;
+    assert_eq!(visible, Some(rect(93, 95, 54, 57)));
     Ok(())
 }

@@ -261,6 +261,7 @@ impl Artwork {
             .get(index)
             .ok_or(RenderError::InvalidGrid)?;
         let plain = drawing.theme.as_deref().map(|own| &own.theme);
+        let screen = form == chart::ChartForm::Screen;
         Ok(Self(match &drawing.graphic {
             SheetGraphic::Shapes { extent, items } => Ink::Shapes(*extent, items.clone()),
             SheetGraphic::Chart(source) => {
@@ -277,11 +278,11 @@ impl Artwork {
             }
             SheetGraphic::Slicer(slicer) => Ink::Object(
                 size,
-                slicers::look(snapshot, (slicer, plain), size, fonts, style)?,
+                slicers::look(snapshot, (slicer, plain), size, fonts, style, screen)?,
             ),
             SheetGraphic::Timeline(timeline) => {
-                let look =
-                    timelines::look(snapshot.model(), (timeline, plain), size, fonts, style)?;
+                let model = snapshot.model();
+                let look = timelines::look(model, (timeline, plain), size, fonts, style, screen)?;
                 Ink::Object(size, look)
             }
             SheetGraphic::Extended(source) => {

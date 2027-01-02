@@ -37,7 +37,7 @@ fn defaults_paragraph_and_character_styles_and_direct_runs_choose_the_latin_lang
         );
         let settings =
             format!(r#"<w:settings xmlns:w="{w}"><w:themeFontLang w:val="en-JM"/></w:settings>"#);
-        let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
+        let mut parts = crate::opc::unstyled(class)?;
         parts.set(MAIN, source.clone())?;
         let base = parts.clone();
         let book = Opc::open(&base)?;

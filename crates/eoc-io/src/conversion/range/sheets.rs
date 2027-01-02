@@ -391,7 +391,9 @@ impl SheetRange<'_> {
             if !scope.whole(pivot.output)? {
                 add(pivot.output, vec![FormulaRegion]);
             }
-            add(pivot.output, vec![PivotCache(pivot.layout.source)]);
+            let lost = pivot.layout.lost.is_some();
+            let source = (!lost).then_some(PivotCache(pivot.layout.source));
+            add(pivot.output, source.into_iter().collect());
         }
         for rule in &table.annotations().rules {
             for part in areas.iter().filter_map(|&a| common(a, rule.range)) {

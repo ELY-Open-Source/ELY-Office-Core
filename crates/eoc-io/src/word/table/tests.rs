@@ -18,11 +18,13 @@ fn document(inner: &str, class: Conformance) -> String {
 
 /// A document with this table alone, and the styles or the theme it uses.
 fn package(table: &str, class: Conformance, related: &[(&str, &str)]) -> Result<Parts> {
-    let mut parts = crate::opc::blank(crate::DocumentApp::Doc, class)?;
+    let mut parts = crate::opc::unstyled(class)?;
     let (w, r) = (class.word(), class.rel());
     parts.set(
         MAIN,
-        format!(r#"<w:document xmlns:w="{w}"><w:body>{table}</w:body></w:document>"#),
+        format!(
+            r#"<w:document xmlns:w="{w}" xmlns:x="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>{table}</w:body></w:document>"#
+        ),
     )?;
     let mut links = String::new();
     for (kind, text) in related {
@@ -220,6 +222,7 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
             vertical: VerticalAlign::Bottom,
             direction: CellDirection::RightToLeft,
             fill: Some([0x47, 0xB2, 0xAB]),
+            transparency: 0,
             borders: [
                 Some(edge(BorderStyle::Single, 8)),
                 Some(edge(BorderStyle::Dotted, 4)),
@@ -227,6 +230,7 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
                 Some(edge(BorderStyle::Dashed, 6)),
             ],
             story: Vec::new(),
+            runs: None,
             flow: None,
             nested: vec![
                 (0, single("1")?),
@@ -1164,11 +1168,18 @@ fn rows_and_cells_in_content_controls_are_read_edited_in_place_and_keep_their_lo
             refused,
             Err(Error::Model(ModelError::Restricted { .. }))
         ));
-        // A control around a row would be lost if the table were written anew.
-        let moved = edit(&parts, |tx, model| {
-            tx.edit_table(model.order()[0], |table| table.insert_rows(1, 1))
+        // A new row stands beside the controls, and a row inside of one cannot go alone.
+        let (_, grown) = edit(&parts, |tx, model| {
+            tx.insert_table_rows(model.order()[0], 1, 1, 0)
+        })?;
+        let first = uneven("", &["a", "b"]);
+        let new = "<w:tr><w:trPr></w:trPr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>";
+        let expected = text(&parts)?.replace(&first, &format!("{first}{new}"));
+        assert_eq!(text(&grown)?, expected);
+        let gone = edit(&parts, |tx, model| {
+            tx.delete_table_rows(model.order()[0], 2, 1)
         });
-        assert!(matches!(moved, Err(Error::Unrepresentable)));
+        assert!(matches!(gone, Err(Error::Unrepresentable)));
     }
     Ok(())
 }
@@ -1284,6 +1295,144 @@ fn a_paragraph_in_a_copied_table_ends_like_a_copied_paragraph_of_the_body() -> R
             let free = matches!(kind, "plain" | "list");
             assert_eq!(result[0].is_ok(), free, "{kind} {:?}", result[0]);
         }
+    }
+    Ok(())
+}
+
+/// A row as Word writes it, with revision ids, the look of its band and properties for each cell.
+fn by_word(id: u32, cells: &[(&str, &str)]) -> String {
+    let cells: String = cells
+        .iter()
+        .enumerate()
+        .map(|(column, (settings, text))| {
+            let run = match *text {
+                "" => String::new(),
+                text => format!("<w:r><w:t>{text}</w:t></w:r>"),
+            };
+            format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>{settings}</w:tcPr><w:p x:paraId="{id:04}{column:04}" x:textId="77777777" w:rsidR="{id:08}">{run}</w:p></w:tc>"#
+            )
+        })
+        .collect();
+    format!(
+        r#"<w:tr w:rsidR="{id:08}" x:paraId="{id:08}" x:textId="77777777" w:rsidTr="{id:08}"><w:trPr><w:cnfStyle w:val="000000100000"/><w:cantSplit/></w:trPr>{cells}</w:tr>"#
+    )
+}
+
+/// The recorded place in the table style, which Word and the reader count again.
+const PLACE: &str = r#"<w:cnfStyle w:val="000000100000"/>"#;
+
+const WORD_TABLE: &str = r#"<w:tblPr><w:tblStyle w:val="T0"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#;
+
+fn fresh(cells: &[&str]) -> String {
+    let cells: String = cells
+        .iter()
+        .map(|settings| {
+            format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>{settings}</w:tcPr><w:p/></w:tc>"#
+            )
+        })
+        .collect();
+    format!("<w:tr><w:trPr><w:cantSplit/></w:trPr>{cells}</w:tr>")
+}
+
+#[test]
+fn rows_come_and_go_in_a_table_of_word_and_leave_the_others_as_they_are() -> Result<()> {
+    for class in CLASSES {
+        let rows = [
+            by_word(1, &[("", "a"), ("", "b")]),
+            by_word(2, &[("", "c"), ("", "d")]),
+            by_word(3, &[("", "e"), ("", "f")]),
+        ];
+        let whole = |rows: &[&str]| document(&format!("{WORD_TABLE}{}", rows.concat()), class);
+        let [a, b, c] = rows.each_ref().map(String::as_str);
+        let new = fresh(&["", ""]);
+        let parts = package(&whole(&[a, b, c]), class, &[])?;
+        for (at, like, expected) in [
+            (0, 0, [&new, a, b, c]),
+            (1, 0, [a, &new, b, c]),
+            (3, 2, [a, b, c, &new]),
+        ] {
+            let (after, saved) = edit(&parts, |tx, model| {
+                tx.insert_table_rows(model.order()[0], at, 1, like)
+            })?;
+            let source = text(&parts)?;
+            let expected = source.replace(&whole(&[a, b, c]), &whole(&expected));
+            assert_eq!(text(&saved)?, expected.replace(PLACE, ""));
+            let again = plain(&load(&saved, &mut MAX_EXPANDED_BYTES.clone())?)?;
+            assert_eq!(again.rows(), 4);
+            assert_eq!(again, plain(after.model())?);
+        }
+        for (at, count, expected) in [
+            (0, 1, [b, c].as_slice()),
+            (1, 1, &[a, c]),
+            (1, 2, &[a]),
+            (2, 1, &[a, b]),
+        ] {
+            let (_, saved) = edit(&parts, |tx, model| {
+                tx.delete_table_rows(model.order()[0], at, count)
+            })?;
+            let source = text(&parts)?;
+            let expected = source.replace(&whole(&[a, b, c]), &whole(expected));
+            assert_eq!(text(&saved)?, expected.replace(PLACE, ""));
+        }
+        // New text, a deleted row and a new row in one save.
+        let (_, saved) = edit(&parts, |tx, model| {
+            let table = model.order()[0];
+            tx.replace(block(model, 2, 0), Object::Paragraph("1".into()))?;
+            tx.delete_table_rows(table, 0, 1)?;
+            tx.insert_table_rows(table, 1, 1, 0)
+        })?;
+        let changed = c.replace(">e<", ">1<");
+        let expected = whole(&[b, &new, &changed]).replace(PLACE, "");
+        assert!(text(&saved)?.contains(&expected), "{}", text(&saved)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_row_inside_a_merged_cell_continues_it_and_one_that_holds_half_a_mark_stays() -> Result<()> {
+    let (start, on) = (r#"<w:vMerge w:val="restart"/>"#, "<w:vMerge/>");
+    for class in CLASSES {
+        let merged = [
+            by_word(1, &[(start, "a"), ("", "b")]),
+            by_word(2, &[(on, ""), ("", "c")]),
+            by_word(3, &[(on, ""), ("", "d")]),
+        ];
+        let inner = format!("{WORD_TABLE}{}", merged.concat());
+        let parts = package(&document(&inner, class), class, &[])?;
+        let (_, saved) = edit(&parts, |tx, model| {
+            tx.insert_table_rows(model.order()[0], 2, 1, 1)
+        })?;
+        let new = fresh(&[on, ""]);
+        let expected = [&merged[0], &merged[1], &new, &merged[2]].map(String::as_str);
+        let expected = expected.concat().replace(PLACE, "");
+        assert!(text(&saved)?.contains(&expected), "{}", text(&saved)?);
+        let (_, saved) = edit(&parts, |tx, model| {
+            tx.delete_table_rows(model.order()[0], 2, 1)
+        })?;
+        assert!(!text(&saved)?.contains(">d<"));
+        assert_eq!(open(&saved)?.cell(0, 0).map(|cell| cell.row_span), Some(2));
+
+        let marked = [
+            by_word(1, &[("", "a"), ("", "b")]),
+            by_word(2, &[("", "c"), ("", "d")]),
+        ]
+        .concat()
+        .replace(
+            "<w:r><w:t>b<",
+            r#"<w:bookmarkStart w:id="1" w:name="K"/><w:r><w:t>b<"#,
+        )
+        .replace(
+            ">d</w:t></w:r>",
+            r#">d</w:t></w:r><w:bookmarkEnd w:id="1"/>"#,
+        );
+        let inner = format!("{WORD_TABLE}{marked}");
+        let parts = package(&document(&inner, class), class, &[])?;
+        let gone = edit(&parts, |tx, model| {
+            tx.delete_table_rows(model.order()[0], 1, 1)
+        });
+        assert!(gone.is_err());
     }
     Ok(())
 }

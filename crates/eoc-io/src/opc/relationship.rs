@@ -14,6 +14,7 @@ pub(crate) const COMMENT_EX_NS: &str = "http://schemas.microsoft.com/office/word
 
 pub(crate) const NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
+#[derive(Clone)]
 pub(crate) struct Relation {
     pub kind: String,
     pub target: String,

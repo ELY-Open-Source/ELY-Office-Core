@@ -83,7 +83,7 @@ impl<'a, 'i> Layout<'a, 'i> {
                         drawing(before, key)?;
                         layout.frames.insert(key, frame);
                     }
-                    Inline::Equation(node, value, _) => {
+                    Inline::Equation(node, value, ..) => {
                         if before.object(key)? != &Object::Equation(value) {
                             return Err(Error::InvalidPackage);
                         }

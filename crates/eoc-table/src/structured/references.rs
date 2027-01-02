@@ -148,7 +148,7 @@ impl Revision<'_> {
                             if s.items == [Item::ThisRow] && site.is_none() {
                                 return Err(ModelError::InvalidFormula);
                             }
-                            s.area(self.original, self.owner, site, r.taken)
+                            s.area(self.original, self.owner, site)
                         }
                         _ => continue,
                     };

@@ -11,6 +11,9 @@ mod buffer;
 mod document;
 mod engine;
 mod failure;
+mod find;
+mod input;
+mod quota;
 mod raw;
 mod registry;
 mod snapshot;
@@ -22,6 +25,9 @@ pub use abi::*;
 pub use buffer::*;
 pub use document::*;
 pub use engine::*;
+pub use find::*;
+pub use input::*;
+pub use quota::*;
 pub use snapshot::*;
 pub use task::*;
 pub use view::*;
@@ -55,7 +61,11 @@ pub unsafe extern "C" fn eoc_version(info: *mut eoc_version_info) -> eoc_status 
                 | EOC_FEATURE_VIEWS
                 | EOC_FEATURE_CPU_TILES
                 | EOC_FEATURE_CALCULATION
-                | EOC_FEATURE_WORKERS)
+                | EOC_FEATURE_WORKERS
+                | EOC_FEATURE_QUOTAS
+                | EOC_FEATURE_FIND
+                | EOC_FEATURE_COMPOSITION
+                | EOC_FEATURE_CLIPBOARD)
                 .into(),
         });
         Ok(())

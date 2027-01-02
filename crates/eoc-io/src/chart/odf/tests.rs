@@ -586,6 +586,31 @@ fn bars_with_depth_keep_their_bodies_and_the_names_of_their_rows() -> Result<()>
 }
 
 #[test]
+fn a_pie_with_depth_keeps_the_angle_of_its_first_slice() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    for rotation in [0, 45, 300] {
+        let mut chart = bare(sheet, ChartKind::Pie);
+        // ODF holds one series of a pie.
+        chart.series.truncate(1);
+        chart.look.view = Some(usual_disc(rotation));
+        let xml = five_rounds(&doc, sheet, &chart, V1_4)?;
+        assert!(xml.contains(r#"chart:three-dimensional="true""#));
+        assert_eq!(xml.contains("chart:angle-offset"), rotation != 0);
+        // The other angles have no place in the file.
+        chart.look.view = chart.look.view.map(|view| eoc_model::View3d {
+            elevation: 60,
+            height: Some(200),
+            ..view
+        });
+        let read = read_odf(&serialize(&doc, sheet, &chart, V1_4)?, &[(sheet, SHEET)])?;
+        assert_eq!(read.look.view, Some(usual_disc(rotation)));
+        assert_eq!(read.look.first_angle, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn lights_and_a_camera_of_another_program_are_noted_as_missing() -> Result<()> {
     let (model, sheet) = sample()?;
     let doc = Document::new(model)?;

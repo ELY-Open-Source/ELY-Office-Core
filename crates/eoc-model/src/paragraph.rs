@@ -117,6 +117,8 @@ pub struct ParagraphFlow {
     pub bidi: Option<bool>,
     pub adjust_right_indent: Option<bool>,
     pub suppress_auto_hyphens: Option<bool>,
+    /// Leaves the lines out of the count of `LineNumbers`.
+    pub suppress_line_numbers: Option<bool>,
     /// Automatic line spacing uses 240ths of a line. Other distances are twips.
     pub line: Option<LineSpacing>,
     pub tabs: Vec<TabStop>,
@@ -256,6 +258,8 @@ pub struct Section {
     pub footer: HeaderFooter,
     pub number_format: NumberFormat,
     pub number_start: Option<u32>,
+    pub borders: Option<PageBorders>,
+    pub line_numbers: Option<LineNumbers>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,6 +346,9 @@ impl Page {
 
 impl Section {
     pub fn validate(&self) -> Result<(), ModelError> {
+        if self.line_numbers.is_some_and(|numbers| numbers.every == 0) {
+            return Err(ModelError::InvalidLocation);
+        }
         let (width, _) = self.page.content_size()?;
         let mut free = width;
         for (i, c) in self.columns.iter().enumerate() {
@@ -490,7 +497,7 @@ impl Model {
         };
         properties.validate(self, text)?;
         // Sections divide the body only.
-        if properties.section.is_some() && self.cell_of(id).is_some() {
+        if properties.section.is_some() && self.story_of(id).is_some() {
             return Err(ModelError::InvalidLocation);
         }
         let old = self.paragraph_properties(id)?;
@@ -576,8 +583,7 @@ impl Transaction<'_> {
         properties: ParagraphProperties,
     ) -> Result<(), ModelError> {
         self.0.check_edit_target(crate::EditTarget::Object(id))?;
-        let before = self.0.paragraph_properties(id)?;
-        let old = &before.references;
+        let old = &self.0.paragraph_properties(id)?.references;
         let kept = |references: &[crate::TextReference]| -> Vec<_> {
             let kinds = references.iter().map(|r| &r.kind);
             kinds
@@ -592,7 +598,7 @@ impl Transaction<'_> {
         if (properties.references.iter()).any(|new| new.is_opaque() && !known(new)) {
             return Err(ModelError::InvalidLocation);
         }
-        let old = &before.flow;
+        let old = &self.0.paragraph_properties(id)?.flow;
         let sides = |flow: &ParagraphFlow| (flow.start, flow.end, flow.first_line);
         let mut properties = properties;
         if sides(old) != sides(&properties.flow) {
@@ -602,7 +608,12 @@ impl Transaction<'_> {
             };
             properties.flow.settle_indents(old, &inherited);
         }
-        self.0.set_paragraph_properties(id, properties)
+        let changed = self.0.changed_headers(id, properties.section.as_deref())?;
+        self.0.set_paragraph_properties(id, properties)?;
+        for key in changed {
+            self.0.drop_running(key)?;
+        }
+        Ok(())
     }
 }
 

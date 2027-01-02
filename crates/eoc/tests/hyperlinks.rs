@@ -141,6 +141,32 @@ fn copied_and_cut_cells_take_their_links_along() {
 }
 
 #[test]
+fn links_go_to_a_sheet_that_the_file_does_not_have_yet() {
+    let (_, saved) = save(RICH, |tx| {
+        let data = sheet(tx.model(), "Data");
+        let new = workbook::add_sheet(tx, "New")?;
+        let copy = workbook::copy_sheet(tx, data, "Copy")?;
+        remap::copy_range(tx, area(data, 11..13, 0..1), at(copy, 30, 4))?;
+        remap::move_range(tx, area(data, 11..13, 0..1), at(new, 1, 1)).map(drop)
+    });
+    let loaded = open(&saved);
+    let wanted = |list: &[(u32, u32, &str)]| -> Vec<_> {
+        let list = list.iter();
+        list.map(|&(row, column, target)| (row, column, target.to_owned()))
+            .collect()
+    };
+    assert_eq!(links(loaded.model(), "Data"), []);
+    assert_eq!(
+        links(loaded.model(), "New"),
+        wanted(&[(1, 1, OUT), (2, 1, PLACE)])
+    );
+    assert_eq!(
+        links(loaded.model(), "Copy"),
+        wanted(&[(11, 0, OUT), (12, 0, PLACE), (30, 4, OUT), (31, 4, PLACE)])
+    );
+}
+
+#[test]
 fn a_cell_that_is_replaced_or_emptied_loses_its_link() {
     check(
         |tx, data, _| {

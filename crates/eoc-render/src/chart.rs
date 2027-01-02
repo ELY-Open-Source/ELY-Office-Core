@@ -2,8 +2,11 @@
 
 mod axes;
 mod buttons;
+mod depth;
+mod disc;
 mod errors;
 mod extended;
+mod fit;
 mod ink;
 mod paint;
 mod part;
@@ -228,7 +231,7 @@ struct Builder<'a> {
     fields: [Option<axes::Field>; 2],
     axes: [Option<ChartAxes>; 2],
     /// What lies behind the plot area of a chart with depth.
-    depth: Option<solid::Depth>,
+    depth: Option<depth::Depth>,
     grid: Option<table::Grid>,
     points: Vec<ChartPoint>,
     labels: Vec<ChartLabel>,

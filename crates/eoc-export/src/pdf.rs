@@ -2,6 +2,7 @@
 mod equation;
 mod font;
 mod gradient;
+mod grid;
 mod image;
 mod metadata;
 mod navigation;
@@ -170,14 +171,8 @@ impl Page {
         }
         self.content.push_str("/Artifact BMC\n");
         self.content.push_str(&color(rect.color));
-        writeln!(
-            self.content,
-            "{} {} {} {} re f\nEMC",
-            pt(rect.x),
-            pt(self.height - rect.y - rect.height),
-            pt(rect.width),
-            pt(rect.height)
-        )?;
+        let [x, y, width, height] = grid::rectangle(rect, [source.width, self.height]).map(pt);
+        writeln!(self.content, "{x} {y} {width} {height} re f\nEMC")?;
         Ok(())
     }
 
@@ -320,7 +315,8 @@ impl Page {
             for (index, [along, rise]) in rule.corners.iter().enumerate() {
                 let (right, up) = (along * cos - rise * sin, along * sin + rise * cos);
                 let x = real((item.x as f64 + right) / point);
-                let y = real(((self.height - item.baseline) as f64 + up) / point);
+                let y =
+                    real(((self.height - grid::baseline(item, self.height)) as f64 + up) / point);
                 let step = if index == 0 { "m" } else { "l" };
                 writeln!(self.content, "{x} {y} {step}")?;
             }
@@ -363,7 +359,12 @@ impl Page {
         }
         let mut current = None;
         let (cos, sin) = direction(item.turn);
-        for (index, cluster) in line.clusters[clusters].iter().enumerate() {
+        let down = grid::baseline(item, self.height) - item.baseline;
+        let starts = grid::starts(item, source.width);
+        let placed = line.clusters[clusters.clone()]
+            .iter()
+            .zip(&starts[clusters]);
+        for (index, (cluster, &start)) in placed.enumerate() {
             if index.is_multiple_of(128) {
                 out.check()?;
             }
@@ -379,9 +380,10 @@ impl Page {
                 return Err(invalid);
             }
             let text = item.text.get(cluster.bytes.clone()).ok_or(invalid)?;
-            let (x, y) = item.on_page(item.x + cluster.start, item.baseline);
-            let (x, y) = (pt(x), pt(self.height - y));
-            let (wide, high) = (cluster.x_size_emu, cluster.size_emu);
+            let (x, y) = item.on_page(start, item.baseline);
+            let (x, y) = (pt(x), pt(self.height - y - down));
+            let [wide, high] =
+                [cluster.x_size_emu, cluster.size_emu].map(|emu| grid::size(item, emu));
             let matrix = [wide * cos, wide * sin, -high * sin, high * cos].map(pt);
             let [a, b, c, d] = matrix;
             cursor = cluster.bytes.end;

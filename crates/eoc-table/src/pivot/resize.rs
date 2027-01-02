@@ -146,7 +146,9 @@ pub(crate) fn resize(
         }
         let mut pivots = old.to_vec();
         for p in &mut pivots {
-            p.layout.source = edit.project(p.layout.source, true)?;
+            if p.layout.lost.is_none() {
+                p.layout.source = edit.project(p.layout.source, true)?;
+            }
             p.output = edit.project(p.output, false)?;
             p.layout.anchor.row = p.output.first_row;
             p.layout.anchor.column = p.output.first_column;

@@ -4,6 +4,7 @@ mod common;
 #[path = "../../eoc/tests/robust/rng.rs"]
 mod rng;
 
+use std::cell::Cell;
 use std::fs;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
@@ -413,7 +414,7 @@ fn typing_in_a_view_changes_the_document_once_or_not_at_all() {
 const SECRET: &[u8] = b"test-only";
 
 /// A worker process with its documents.
-struct Desk(eoc_worker);
+struct Desk(eoc_worker, Cell<bool>);
 
 impl Drop for Desk {
     fn drop(&mut self) {
@@ -436,7 +437,7 @@ fn start(host: &Host, program: &Path, folder: &Path, app: u32) -> Option<Desk> {
         return None;
     }
     must(status);
-    Some(Desk(worker))
+    Some(Desk(worker, Cell::new(false)))
 }
 
 impl Desk {
@@ -469,8 +470,18 @@ impl Desk {
         desk.expect("no worker of this build")
     }
 
+    /// Every second call runs as a task and must end the same way.
+    fn turn(&self) -> bool {
+        self.1.replace(!self.1.get())
+    }
+
     fn open(&self, options: &eoc_worker_file_options) -> Option<u64> {
         let mut document = 0;
+        if self.turn() {
+            // SAFETY: The callers keep the path and the credential readable, and the handle is writable.
+            let begun = unsafe { eoc_worker_open_file_async(self.0, options, &mut document) };
+            return result(begun, document);
+        }
         // SAFETY: The callers keep the path and the credential readable, and the number is writable.
         let opened = done(unsafe { eoc_worker_open_file(self.0, options, &mut document) });
         assert_eq!(opened, document != 0);
@@ -485,7 +496,7 @@ impl Desk {
     }
 
     fn run(&self, document: u64, command: u32, text: &str) -> eoc_worker_state {
-        let (revision, mut state) = (self.info(document).revision, sized());
+        let (revision, mut state) = (self.info(document).revision.revision, sized());
         let (text, length) = (text.as_ptr().cast(), text.len() as u64);
         // SAFETY: The text is as long as declared and the structure is writable.
         must(unsafe {
@@ -609,10 +620,20 @@ fn files_of_a_worker_open_as_in_rust_and_are_saved_whole_or_not_at_all() {
                 }
                 let (before, mut info) = (fs::read(&path).ok(), sized());
                 // SAFETY: The path is at least as long as declared and the structure is writable.
-                let written = done(unsafe {
+                let written = unsafe {
                     let text = text.as_ptr().cast();
-                    eoc_worker_save_as(desk.0, document, text, length, replace, &mut info)
-                });
+                    if desk.turn() {
+                        let mut task = 0;
+                        let begun = eoc_worker_save_as_async(
+                            desk.0, document, text, length, replace, &mut task,
+                        );
+                        result(begun, task).is_some()
+                    } else {
+                        done(eoc_worker_save_as(
+                            desk.0, document, text, length, replace, &mut info,
+                        ))
+                    }
+                };
                 let allowed = match kind {
                     0 | 2 => !cut && replace < 2,
                     1 => !cut && replace == 1,
@@ -624,7 +645,7 @@ fn files_of_a_worker_open_as_in_rust_and_are_saved_whole_or_not_at_all() {
                 }
                 let after = fs::read(&path).ok();
                 let now = desk.info(document);
-                assert_eq!(now.revision, state.revision);
+                assert_eq!(now.revision.revision, state.revision);
                 if written {
                     assert_eq!(held(&after.unwrap()), Some(state.object_count));
                     assert_eq!((now.modified, now.saved_revision), (0, state.revision));
@@ -653,14 +674,18 @@ fn a_lost_document_is_taken_over_only_with_its_own_branch_and_credential() {
     let secret = std::str::from_utf8(SECRET).unwrap();
     let sealed = msoffice_crypto::encrypt_ooxml_with_params(&plain, secret, params).unwrap();
     let path = folder.join("sealed.docx");
-    fs::write(&path, sealed).unwrap();
+    fs::write(&path, &sealed).unwrap();
     let path = path.to_str().unwrap();
     let kept = folder.join("kept");
 
     let desk = Desk::new(&host, &kept, EOC_APP_DOC);
     for wrong in [&b""[..], b"test-onlY", b"test-only\0", b"\xff"] {
         assert_eq!(desk.open(&file(path, wrong)), None);
+        assert_eq!(desk.open_bytes(&sealed, wrong), None);
     }
+    let loose = desk.open_bytes(&sealed, SECRET).unwrap();
+    assert_eq!(desk.info(loose).has_file, 0);
+    must(eoc_worker_close_document(desk.0, loose));
     let document = desk.open(&file(path, SECRET)).unwrap();
     let state = desk.run(document, EOC_WORKER_INSERT_PARAGRAPH, "left behind");
     // Closing the worker keeps the change for the next one.
@@ -704,4 +729,1241 @@ fn a_lost_document_is_taken_over_only_with_its_own_branch_and_credential() {
     drop(desk);
     drop(host);
     fs::remove_dir_all(folder).unwrap();
+}
+
+const FONT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+
+/// One file opened in this process and in a worker. Each side numbers its objects itself.
+struct Twins<'a> {
+    desk: &'a Desk,
+    paper: Paper,
+    document: u64,
+    view: eoc_view,
+    window: u64,
+    /// What the generated calls really did: pasted, composed, found, replaced and pasted a clip.
+    reached: &'a [Cell<u32>; 5],
+}
+
+#[derive(Clone, Copy)]
+enum Insert {
+    Paste,
+    Compose,
+}
+
+fn note(reached: &Cell<u32>, happened: bool) {
+    reached.set(reached.get() + u32::from(happened));
+}
+
+fn texts(objects: &Texts) -> Vec<&Option<String>> {
+    objects.iter().map(|(_, text)| text).collect()
+}
+
+/// The same place on the other side. A number that names nothing here names nothing there.
+fn twin(mut at: eoc_target, from: &Texts, to: &Texts) -> eoc_target {
+    if at.object != 0 {
+        let index = from.iter().position(|(id, _)| *id == at.object);
+        at.object = index.map_or(u64::MAX, |index| to[index].0);
+    }
+    at
+}
+
+/// What a call that started a task came to. A save has nothing to take and gives 0.
+fn result(begun: eoc_status, task: eoc_task) -> Option<u64> {
+    if !done(begun) {
+        return None;
+    }
+    let (mut info, mut value): (eoc_task_info, _) = (sized(), 0);
+    // SAFETY: The structure and the handle are writable.
+    unsafe {
+        must(eoc_task_wait(task, EOC_WAIT_FOREVER));
+        must(eoc_task_info_get(task, &mut info));
+        assert_ne!(info.status, EOC_INTERNAL_ERROR);
+        if !matches!(
+            info.result,
+            EOC_RESULT_NONE | EOC_RESULT_UNCHANGED | EOC_RESULT_REVISION
+        ) {
+            must(eoc_task_take(task, &mut value));
+        }
+    }
+    must(eoc_task_release(task));
+    (info.status == EOC_OK).then_some(value)
+}
+
+fn finished(task: eoc_task) -> eoc_task_info {
+    let mut info: eoc_task_info = sized();
+    // SAFETY: The structure is writable.
+    unsafe {
+        must(eoc_task_wait(task, EOC_WAIT_FOREVER));
+        must(eoc_task_info_get(task, &mut info));
+    }
+    assert_ne!(info.status, EOC_INTERNAL_ERROR);
+    must(eoc_task_release(task));
+    info
+}
+
+/// The bytes of a buffer, which is released.
+fn taken(buffer: eoc_buffer) -> Vec<u8> {
+    // SAFETY: The bytes live until the release, and the structure is writable.
+    unsafe {
+        let mut bytes: eoc_bytes = zeroed();
+        must(eoc_buffer_data(buffer, &mut bytes));
+        let data = match bytes.length {
+            0 => Vec::new(),
+            n => std::slice::from_raw_parts(bytes.data, n as usize).to_vec(),
+        };
+        must(eoc_buffer_release(buffer));
+        data
+    }
+}
+
+fn edit_target() -> eoc_target {
+    eoc_target {
+        object: 0,
+        row: 0,
+        column: 0,
+        kind: 0,
+        reserved: 0,
+    }
+}
+
+/// The matches of a search with the place of their object instead of its number.
+fn matches(found: eoc_matches, objects: &Texts) -> Vec<(Option<usize>, [u64; 5])> {
+    let mut out = Vec::new();
+    loop {
+        let (mut range, mut count): (eoc_selection, _) = (sized(), 0);
+        // SAFETY: The structure and the number are writable.
+        let more =
+            done(unsafe { eoc_matches_get(found, out.len() as u64, &mut range, &mut count) });
+        assert_eq!(more, (out.len() as u64) < count);
+        if !more {
+            break;
+        }
+        let at = range.target;
+        let place = objects.iter().position(|(id, _)| *id == at.object);
+        let (row, column) = (at.row.into(), at.column.into());
+        out.push((
+            place,
+            [row, column, at.kind.into(), range.anchor, range.focus],
+        ));
+    }
+    must(eoc_matches_release(found));
+    out
+}
+
+impl Desk {
+    fn open_bytes(&self, bytes: &[u8], secret: &[u8]) -> Option<u64> {
+        let mut document = 0;
+        let (length, secret_length) = (bytes.len() as u64, secret.len() as u64);
+        if self.turn() {
+            // SAFETY: Both ranges are readable and the handle is writable.
+            let begun = unsafe {
+                eoc_worker_open_bytes_async(
+                    self.0,
+                    bytes.as_ptr(),
+                    length,
+                    secret.as_ptr(),
+                    secret_length,
+                    &mut document,
+                )
+            };
+            return result(begun, document);
+        }
+        // SAFETY: Both ranges are readable and the number is writable.
+        let opened = done(unsafe {
+            eoc_worker_open_bytes(
+                self.0,
+                bytes.as_ptr(),
+                length,
+                secret.as_ptr(),
+                secret_length,
+                &mut document,
+            )
+        });
+        opened.then_some(document)
+    }
+
+    /// As `Paper::objects`, for a document of this worker.
+    fn objects(&self, document: u64) -> Texts {
+        let info = self.info(document);
+        let now = info.revision;
+        let text = |target: &eoc_target| {
+            let mut buffer = 0;
+            // SAFETY: Both values are readable and the handle is writable.
+            let found =
+                done(unsafe { eoc_worker_text(self.0, document, &now, target, &mut buffer) });
+            found.then(|| String::from_utf8(taken(buffer)).unwrap())
+        };
+        let cells = |object| {
+            let mut out = String::new();
+            for index in 0..9 {
+                let target = eoc_target {
+                    object,
+                    row: index / 3,
+                    column: index % 3,
+                    kind: EOC_TARGET_CELL,
+                    reserved: 0,
+                };
+                let (mut cell, mut buffer): (eoc_cell_result, _) = (sized(), 0);
+                // SAFETY: Every value is valid, and a text lives as long as its buffer.
+                unsafe {
+                    if done(eoc_worker_cell(
+                        self.0,
+                        document,
+                        &now,
+                        &target,
+                        &mut cell,
+                        &mut buffer,
+                    )) {
+                        let text = owned(cell.text);
+                        must(eoc_buffer_release(buffer));
+                        out.push_str(&format!(
+                            "{} {} {} {text};",
+                            cell.state, cell.value_kind, cell.number
+                        ));
+                    }
+                }
+            }
+            out
+        };
+        (0..info.object_count)
+            .map(|index| {
+                let mut object: eoc_object_info = sized();
+                // SAFETY: The revision is readable and the structure is writable.
+                must(unsafe { eoc_worker_object(self.0, document, &now, index, &mut object) });
+                let id = object.object;
+                let target = eoc_target {
+                    object: id,
+                    row: 0,
+                    column: 0,
+                    kind: EOC_TARGET_OBJECT,
+                    reserved: 0,
+                };
+                let found = text(&target);
+                let table = object.kind == EOC_OBJECT_TABLE;
+                (id, if table { Some(cells(id)) } else { found })
+            })
+            .collect()
+    }
+}
+
+impl<'a> Twins<'a> {
+    fn open(
+        host: &Host,
+        desk: &'a Desk,
+        reached: &'a [Cell<u32>; 5],
+        bytes: &[u8],
+    ) -> Option<Self> {
+        let paper = host.open(bytes);
+        let document = desk.open_bytes(bytes, &[]);
+        assert_eq!(document.is_some(), paper.is_some());
+        let (paper, document) = (paper?, document?);
+        let (mut view, mut window) = (0, 0);
+        // SAFETY: The handle and the number are writable.
+        unsafe {
+            must(eoc_view_attach(paper.0, 6_000_000, 9_000_000, &mut view));
+            must(eoc_worker_view_attach(
+                desk.0,
+                document,
+                6_000_000,
+                9_000_000,
+                &mut window,
+            ));
+        }
+        Some(Self {
+            desk,
+            paper,
+            document,
+            view,
+            window,
+            reached,
+        })
+    }
+
+    /// Both sides hold the same content, which is returned with the numbers of each.
+    fn same(&self) -> (Texts, Texts) {
+        let (here, there) = (self.paper.objects(), self.desk.objects(self.document));
+        assert_eq!(texts(&here), texts(&there));
+        let mut info: eoc_document_info = sized();
+        // SAFETY: The structure is writable.
+        must(unsafe { eoc_document_info_get(self.paper.0, &mut info) });
+        let other = self.desk.info(self.document);
+        assert_eq!(
+            (info.app, info.format, info.variant, info.revision.revision),
+            (
+                other.app,
+                other.format,
+                other.variant,
+                other.revision.revision
+            )
+        );
+        assert_eq!(
+            (info.can_undo, info.can_redo),
+            (other.can_undo, other.can_redo)
+        );
+        (here, there)
+    }
+
+    /// Gives the document the text that the selections aim at.
+    fn fill(&self, app: DocumentApp) {
+        let text = "a文é1";
+        let mut edit: eoc_edit = sized();
+        edit.kind = EOC_EDIT_INSERT_PARAGRAPH;
+        if app == DocumentApp::Table {
+            edit.kind = EOC_EDIT_SET_CELL;
+            edit.value_kind = EOC_VALUE_TEXT;
+            edit.target.object = self.paper.objects()[0].0;
+            edit.target.kind = EOC_TARGET_CELL;
+        }
+        (edit.text, edit.text_length) = (text.as_ptr().cast(), text.len() as u64);
+        self.apply(vec![edit], 0);
+    }
+
+    fn edit(&self, rng: &mut Rng) {
+        let here = self.same().0;
+        let late = u64::from(rng.one_in(9));
+        let mut edits: Vec<_> = (0..1 + rng.below(3)).map(|_| edit(rng, &here)).collect();
+        if rng.one_in(3) {
+            let formula = "=A1+1";
+            let edit = &mut edits[0];
+            *edit = sized();
+            edit.kind = EOC_EDIT_SET_CELL;
+            edit.target = target(rng, &here, true);
+            edit.value_kind = EOC_VALUE_FORMULA;
+            edit.text = formula.as_ptr().cast();
+            edit.text_length = formula.len() as u64;
+        }
+        self.apply(edits, late);
+    }
+
+    /// Applies the same edits on both sides, with a revision that is `late` ahead.
+    fn apply(&self, mut edits: Vec<eoc_edit>, late: u64) {
+        let (here, there) = self.same();
+        let (mut local, mut remote) = (self.paper.revision(), self.desk.info(self.document));
+        local.revision += late;
+        remote.revision.revision += late;
+        let mut others = edits.clone();
+        for (edit, other) in edits.iter_mut().zip(&mut others) {
+            other.target = twin(edit.target, &here, &there);
+            edit.target = twin(edit.target, &here, &here);
+        }
+        let count = edits.len() as u64;
+        let (mut changed, mut moved) = (vec![0; edits.len()], vec![0; edits.len()]);
+        let (mut after, mut later) = (local, remote.revision);
+        // SAFETY: Every range is as long as declared, and both lists have room for all edits.
+        let (applied, repeated) = unsafe {
+            (
+                done(eoc_document_edit(
+                    self.paper.0,
+                    &local,
+                    edits.as_ptr(),
+                    count,
+                    changed.as_mut_ptr(),
+                    &mut after,
+                )),
+                done(eoc_worker_edit(
+                    self.desk.0,
+                    self.document,
+                    &remote.revision,
+                    others.as_ptr(),
+                    count,
+                    moved.as_mut_ptr(),
+                    &mut later,
+                )),
+            )
+        };
+        assert_eq!(applied, repeated, "{}", message());
+        let (here, there) = self.same();
+        if applied {
+            assert_eq!(after.revision, later.revision);
+            let place = |objects: &Texts, id: u64| objects.iter().position(|(o, _)| *o == id);
+            for (id, other) in changed.into_iter().zip(moved) {
+                assert_eq!(place(&here, id), place(&there, other));
+            }
+        }
+    }
+
+    /// One call of every kind that has to succeed, at text that is there.
+    fn plain(&self, rng: &mut Rng) {
+        let counts = || [0, 1, 2, 3].map(|kind| self.reached[kind].get());
+        let before = counts();
+        self.input(rng, Some(Insert::Paste));
+        self.input(rng, Some(Insert::Compose));
+        self.find(rng, Some(false));
+        self.find(rng, Some(true));
+        assert_eq!(counts(), before.map(|count| count + 1));
+    }
+
+    /// Selects at two places. Returns whether something is selected. A plain call selects the first letter.
+    fn select(&self, rng: &mut Rng, plain: bool) -> bool {
+        let (here, there) = self.same();
+        let now = self.paper.revision();
+        let other = self.desk.info(self.document).revision;
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        for first in [true, false] {
+            let cell = rng.one_in(2);
+            let mut place = target(rng, &here, cell);
+            if let Some((id, text)) = here.last().filter(|_| plain || rng.one_in(2)) {
+                // Only the list of a table's cells ends like this.
+                let table = text.as_ref().is_some_and(|text| text.ends_with(';'));
+                place = edit_target();
+                (place.object, place.kind) = (*id, u32::from(table));
+            }
+            let (at, to) = (twin(place, &here, &here), twin(place, &here, &there));
+            let mut mode = if first { 0 } else { rng.below(4) as u32 };
+            let mut offset = rng.below(6) as u64;
+            if plain {
+                (mode, offset) = (u32::from(!first), u64::from(first));
+            }
+            // SAFETY: Every value is readable.
+            let (chosen, repeated) = unsafe {
+                if !plain && rng.one_in(3) {
+                    (
+                        done(eoc_view_select(self.view, &now, &at, mode)),
+                        done(eoc_worker_view_select(
+                            desk, document, window, &other, &to, mode,
+                        )),
+                    )
+                } else {
+                    (
+                        done(eoc_view_select_text(self.view, &now, &at, offset, mode)),
+                        done(eoc_worker_view_select_text(
+                            desk, document, window, &other, &to, offset, mode,
+                        )),
+                    )
+                }
+            };
+            assert_eq!(chosen, repeated, "{}", message());
+            if first && !chosen {
+                return false;
+            }
+        }
+        self.same_ranges();
+        true
+    }
+
+    /// Both views have the same first text selection.
+    fn same_ranges(&self) {
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        let (mut range, mut twin_range): (eoc_selection, eoc_selection) = (sized(), sized());
+        let (mut count, mut twin_count) = (0, 0);
+        // SAFETY: Structures and numbers are writable.
+        unsafe {
+            let found = done(eoc_view_selection(self.view, 0, &mut range, &mut count));
+            let repeated = done(eoc_worker_view_selection(
+                desk,
+                document,
+                window,
+                0,
+                &mut twin_range,
+                &mut twin_count,
+            ));
+            assert_eq!((found, count), (repeated, twin_count));
+        }
+        assert_eq!(
+            (range.anchor, range.focus),
+            (twin_range.anchor, twin_range.focus)
+        );
+    }
+
+    /// Types or deletes at a selection.
+    fn write(&self, rng: &mut Rng) {
+        if !self.select(rng, false) {
+            return;
+        }
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        let late = u64::from(rng.one_in(9));
+        let (mut local, mut other) = (self.paper.revision(), self.desk.info(document).revision);
+        local.revision += late;
+        other.revision += late;
+        let (length, direction) = (rng.below(WORDS.len() + 1) as u64, rng.below(3) as u32);
+        let (mut after, mut later) = (local, other);
+        let text = WORDS.as_ptr().cast();
+        // SAFETY: The revisions are valid and the text is as long as declared.
+        let (written, repeated) = unsafe {
+            if rng.one_in(2) {
+                (
+                    done(eoc_view_type_text(
+                        self.view, &local, text, length, &mut after,
+                    )),
+                    done(eoc_worker_view_type_text(
+                        desk, document, window, &other, text, length, &mut later,
+                    )),
+                )
+            } else {
+                (
+                    done(eoc_view_delete_text(
+                        self.view, &local, direction, &mut after,
+                    )),
+                    done(eoc_worker_view_delete_text(
+                        desk, document, window, &other, direction, &mut later,
+                    )),
+                )
+            }
+        };
+        assert_eq!(written, repeated, "{}", message());
+        assert_eq!(after.revision, later.revision);
+        self.same();
+    }
+
+    /// Focus, actions, caret, copied text, and then a paste or a composition at a selection.
+    fn input(&self, rng: &mut Rng, plain: Option<Insert>) {
+        if !self.select(rng, plain.is_some()) {
+            return;
+        }
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        let (now, other) = (self.paper.revision(), self.desk.info(document).revision);
+        let focused = u32::from(plain.is_some() || !rng.one_in(6));
+        must(eoc_view_set_focus(self.view, focused));
+        must(eoc_worker_view_set_focus(desk, document, window, focused));
+        let (mut info, mut twin_info): (eoc_view_info, eoc_view_info) = (sized(), sized());
+        // SAFETY: Both structures are writable.
+        unsafe {
+            must(eoc_view_info_get(self.view, &mut info));
+            must(eoc_worker_view_info_get(
+                desk,
+                document,
+                window,
+                &mut twin_info,
+            ));
+        }
+        let facts = |info: &eoc_view_info| {
+            let sizes = (info.targets, info.ranges, info.composition != 0);
+            (sizes, info.focused, info.can_go_back)
+        };
+        assert_eq!(facts(&info), facts(&twin_info));
+        for action in 0..12 {
+            let (mut state, mut reason, mut twin_state, mut twin_reason) = (0, 0, 0, 0);
+            // SAFETY: The revisions are readable and the numbers writable.
+            let (told, repeated) = unsafe {
+                let told = eoc_view_action(self.view, &now, action, &mut state, &mut reason);
+                let told = done(told);
+                let repeated = eoc_worker_view_action(
+                    desk,
+                    document,
+                    window,
+                    &other,
+                    action,
+                    &mut twin_state,
+                    &mut twin_reason,
+                );
+                (told, done(repeated))
+            };
+            assert_eq!(
+                (told, state, reason),
+                (repeated, twin_state, twin_reason),
+                "action {action} {}",
+                message()
+            );
+        }
+        let (index, movement) = (rng.below(3) as u64, rng.below(7) as u32);
+        let extend = rng.below(3) as u32;
+        let (mut text, mut twin_text) = (0, 0);
+        // SAFETY: The revisions are readable and the handles writable.
+        unsafe {
+            let copied = done(eoc_view_copy_text(self.view, &now, index, &mut text));
+            let repeated = done(eoc_worker_view_copy_text(
+                desk,
+                document,
+                window,
+                &other,
+                index,
+                &mut twin_text,
+            ));
+            assert_eq!(copied, repeated, "{}", message());
+            if copied {
+                assert_eq!(taken(text), taken(twin_text));
+            }
+            let moved = done(eoc_view_move_caret(self.view, &now, movement, extend));
+            let repeated =
+                eoc_worker_view_move_caret(desk, document, window, &other, movement, extend);
+            assert_eq!(moved, done(repeated), "{}", message());
+        }
+        self.same_ranges();
+        let insert = plain.unwrap_or(if rng.one_in(2) {
+            Insert::Compose
+        } else {
+            Insert::Paste
+        });
+        match insert {
+            Insert::Compose => self.compose(rng, &now, &other, plain.is_some()),
+            Insert::Paste => self.paste(rng, &now, &other, plain.is_some()),
+        }
+        self.same();
+    }
+
+    fn paste(&self, rng: &mut Rng, now: &eoc_revision, other: &eoc_revision, plain: bool) {
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        let mut texts = Vec::new();
+        let count = if plain { 1 } else { rng.below(4) };
+        for _ in 0..count {
+            texts.push(eoc_text {
+                data: WORDS.as_ptr().cast(),
+                length: if plain {
+                    4
+                } else {
+                    rng.below(WORDS.len() + 1) as u64
+                },
+            });
+        }
+        let (pointer, count) = (texts.as_ptr(), texts.len() as u64);
+        let (mut after, mut later) = (*now, *other);
+        // SAFETY: The texts are as many and as long as declared, and the revisions writable.
+        let (pasted, repeated) = unsafe {
+            (
+                done(eoc_view_paste_text(
+                    self.view, now, pointer, count, &mut after,
+                )),
+                done(eoc_worker_view_paste_text(
+                    desk, document, window, other, pointer, count, &mut later,
+                )),
+            )
+        };
+        assert_eq!(pasted, repeated, "{}", message());
+        note(&self.reached[0], pasted && after.revision > now.revision);
+        assert_eq!(after.revision, later.revision);
+    }
+
+    fn compose(&self, rng: &mut Rng, now: &eoc_revision, other: &eoc_revision, plain: bool) {
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        let (mut id, mut twin_id) = (0, 0);
+        // SAFETY: The revisions are readable and the numbers writable.
+        let (begun, repeated) = unsafe {
+            (
+                done(eoc_view_begin_composition(self.view, now, &mut id)),
+                done(eoc_worker_view_begin_composition(
+                    desk,
+                    document,
+                    window,
+                    other,
+                    &mut twin_id,
+                )),
+            )
+        };
+        assert_eq!(begun, repeated, "{}", message());
+        if !begun {
+            return;
+        }
+        let text = WORDS.as_ptr().cast();
+        for _ in 0..rng.below(3) {
+            let length = rng.below(WORDS.len() + 1) as u64;
+            let wrong = u64::from(rng.one_in(6));
+            // SAFETY: The text is as long as declared.
+            unsafe {
+                let updated = eoc_view_update_composition(self.view, id + wrong, text, length);
+                let updated = done(updated);
+                let repeated = eoc_worker_view_update_composition(
+                    desk,
+                    document,
+                    window,
+                    twin_id + wrong,
+                    text,
+                    length,
+                    0,
+                );
+                assert_eq!(updated, done(repeated), "{}", message());
+                // The caret lies behind the text, which only the worker shows and checks.
+                assert!(!done(eoc_worker_view_update_composition(
+                    desk, document, window, twin_id, text, 1, 2
+                )));
+            }
+        }
+        let (mut at, mut twin_at) = (edit_target(), edit_target());
+        let (mut offset, mut twin_offset) = (0, 0);
+        // SAFETY: Every output is writable.
+        unsafe {
+            let found = eoc_view_composition_anchor(self.view, id, &mut at, &mut offset);
+            let found = done(found);
+            let repeated = eoc_worker_view_composition_anchor(
+                desk,
+                document,
+                window,
+                twin_id,
+                &mut twin_at,
+                &mut twin_offset,
+            );
+            assert_eq!(found, done(repeated), "{}", message());
+        }
+        assert_eq!(
+            (offset, at.row, at.column, at.kind),
+            (twin_offset, twin_at.row, twin_at.column, twin_at.kind)
+        );
+        if !plain && rng.one_in(3) {
+            must(eoc_view_cancel_composition(self.view, id));
+            must(eoc_worker_view_cancel_composition(
+                desk, document, window, twin_id,
+            ));
+            assert!(!done(eoc_view_cancel_composition(self.view, id)));
+            assert!(!done(eoc_worker_view_cancel_composition(
+                desk, document, window, twin_id
+            )));
+            return;
+        }
+        let length = if plain {
+            4
+        } else {
+            rng.below(WORDS.len() + 1) as u64
+        };
+        let (mut after, mut later) = (*now, *other);
+        // SAFETY: The text is as long as declared and the revisions writable.
+        let (written, repeated) = unsafe {
+            let written = eoc_view_commit_composition(self.view, id, text, length, &mut after);
+            let written = done(written);
+            let repeated = eoc_worker_view_commit_composition(
+                desk, document, window, twin_id, text, length, &mut later,
+            );
+            (written, done(repeated))
+        };
+        assert_eq!(written, repeated, "{}", message());
+        note(&self.reached[1], written);
+        assert_eq!(after.revision, later.revision);
+        if !written {
+            must(eoc_view_cancel_composition(self.view, id));
+            must(eoc_worker_view_cancel_composition(
+                desk, document, window, twin_id,
+            ));
+        }
+    }
+
+    /// Searches or replaces with the same options on both sides. A plain call says whether it replaces.
+    fn find(&self, rng: &mut Rng, plain: Option<bool>) {
+        let (here, there) = self.same();
+        let pattern = rng.pick(&["a", "文", "1", "é", "\n", "(a|1)", "[", "", "A", "n."]);
+        let lend = |text: &str| eoc_text {
+            data: text.as_ptr().cast(),
+            length: text.len() as u64,
+        };
+        let mut options: eoc_find_options = sized();
+        options.expected = self.paper.revision();
+        options.expected.revision += u64::from(rng.one_in(9));
+        options.pattern = lend(pattern);
+        options.replacement = lend(rng.pick(&["", "x", "$1", "文a"]));
+        (options.flags, options.scope) = (rng.below(17) as u32, rng.below(4) as u32);
+        let cell = rng.one_in(2);
+        let place = target(rng, &here, cell);
+        (options.start, options.end) = (rng.below(4) as u64, rng.below(6) as u64);
+        if plain.is_some() {
+            options.expected = self.paper.revision();
+            (options.pattern, options.replacement) = (lend("a"), lend("a1"));
+            (options.flags, options.scope) = (0, EOC_FIND_DOCUMENT);
+        }
+        let mut other = options;
+        options.target = twin(place, &here, &here);
+        other.target = twin(place, &here, &there);
+        other.expected = self.desk.info(self.document).revision;
+        other.expected.revision += options.expected.revision - self.paper.revision().revision;
+        let (desk, document) = (self.desk.0, self.document);
+        let (mut task, mut twin_task) = (0, 0);
+        if plain.unwrap_or_else(|| rng.one_in(3)) {
+            // SAFETY: The options and their texts are readable and the handles writable.
+            let (begun, repeated) = unsafe {
+                (
+                    done(eoc_document_replace_async(
+                        self.paper.0,
+                        &options,
+                        &mut task,
+                    )),
+                    done(eoc_worker_replace_async(
+                        desk,
+                        document,
+                        &other,
+                        &mut twin_task,
+                    )),
+                )
+            };
+            assert_eq!(begun, repeated, "{}", message());
+            if begun {
+                let (mine, twins) = (finished(task), finished(twin_task));
+                assert_eq!(
+                    (mine.status == EOC_OK, mine.replaced),
+                    (twins.status == EOC_OK, twins.replaced)
+                );
+                note(&self.reached[3], mine.replaced > 0);
+            }
+            self.same();
+            return;
+        }
+        // SAFETY: The options and their texts are readable and the handles writable.
+        let (found, repeated) = unsafe {
+            let begun = eoc_document_find_async(self.paper.0, &options, &mut task);
+            let found = result(begun, task);
+            let begun = eoc_worker_find_async(desk, document, &other, &mut twin_task);
+            (found, result(begun, twin_task))
+        };
+        let (found, repeated) = match (found, repeated) {
+            (Some(found), Some(repeated)) => (found, repeated),
+            (None, None) => return,
+            different => panic!("{different:?} {}", message()),
+        };
+        let found = matches(found, &here);
+        assert_eq!(found, matches(repeated, &there));
+        note(&self.reached[2], !found.is_empty());
+    }
+
+    /// Copies, hands damaged and whole clips on and pastes them. The sides differ from here on.
+    fn clips(&self, rng: &mut Rng, saved: bool) {
+        let plain = rng.one_in(2);
+        if !self.select(rng, plain) {
+            return;
+        }
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        let now = self.desk.info(document).revision;
+        let cut = rng.below(3) as u32;
+        let mut clip: eoc_worker_clip = sized();
+        // SAFETY: The revision is readable and the structure writable.
+        let copied =
+            done(unsafe { eoc_worker_view_copy(desk, document, window, &now, cut, &mut clip) });
+        if !copied {
+            return;
+        }
+        let part = |clip, format, index| {
+            let mut part: eoc_clip_part = sized();
+            // SAFETY: The structure is writable.
+            let found = done(unsafe {
+                eoc_worker_clip_get(desk, document, clip, format, index, &mut part)
+            });
+            found.then(|| (taken(part.data), part.start, part.end))
+        };
+        let text = part(clip.clip, EOC_CLIP_TEXT, 0).unwrap().0;
+        assert!(part(clip.clip, EOC_CLIP_PICTURE, clip.pictures).is_none());
+        assert!(part(clip.clip + 1, EOC_CLIP_TEXT, 0).is_none());
+        if cut == 1 {
+            let mut after = now;
+            if rng.one_in(2) {
+                let late = eoc_revision {
+                    revision: now.revision + 1,
+                    ..now
+                };
+                // SAFETY: Both revisions are valid values.
+                unsafe {
+                    assert!(!done(eoc_worker_finish_cut(
+                        desk, document, clip.clip, &late, &mut after
+                    )));
+                    done(eoc_worker_finish_cut(
+                        desk, document, clip.clip, &now, &mut after,
+                    ));
+                }
+            } else {
+                must(eoc_worker_abandon_cut(desk, document, clip.clip));
+            }
+            // A cut ends once.
+            assert!(!done(eoc_worker_abandon_cut(desk, document, clip.clip)));
+        }
+        let whole = part(clip.clip, EOC_CLIP_PACKAGE, 0);
+        assert!(whole.is_some() || !saved, "{}", message());
+        for format in [EOC_CLIP_HTML, EOC_CLIP_RTF, EOC_CLIP_PACKAGE, 9] {
+            let Some((mut data, start, end)) = part(clip.clip, format, 0) else {
+                continue;
+            };
+            damage(rng, &mut data);
+            let locale = rng.pick(&["en-US", "de-DE", "", "xx"]);
+            let mut source: eoc_clip_source = sized();
+            source.format = format;
+            (source.data, source.length) = (data.as_ptr(), data.len() as u64);
+            if format == EOC_CLIP_HTML {
+                (source.start, source.end) = (start, end);
+                source.year = 2027;
+                source.locale = locale.as_ptr().cast();
+                source.locale_length = locale.len() as u64;
+            }
+            let mut held: eoc_worker_clip = sized();
+            // SAFETY: The source and its ranges are readable and the structure writable.
+            done(unsafe { eoc_worker_hold_clip(desk, document, &source, &mut held) });
+        }
+        // A package is a file, which cannot hold what the document's own file cannot hold.
+        let Some((whole, ..)) = whole else { return };
+        let mut source: eoc_clip_source = sized();
+        source.format = EOC_CLIP_PACKAGE;
+        (source.data, source.length) = (whole.as_ptr(), whole.len() as u64);
+        let (mut held, mut pasted): (eoc_worker_clip, eoc_worker_pasted) = (sized(), sized());
+        // SAFETY: The source is readable and both structures are writable.
+        unsafe {
+            must(eoc_worker_hold_clip(desk, document, &source, &mut held));
+            assert_eq!(part(held.clip, EOC_CLIP_TEXT, 0).unwrap().0, text);
+            let now = self.desk.info(document).revision;
+            let whole = done(eoc_worker_view_paste_clip(
+                desk,
+                document,
+                window,
+                &now,
+                held.clip,
+                &mut pasted,
+            ));
+            note(&self.reached[4], whole);
+        }
+    }
+
+    fn calculate(&self, rng: &mut Rng) {
+        let mut options: eoc_recalculate_options = sized();
+        (options.now, options.seed) = (45_888., rng.next());
+        options.command = rng.below(4) as u32;
+        let mut other = options;
+        options.cell_limit = 10_000;
+        options.expected = self.paper.revision();
+        other.expected = self.desk.info(self.document).revision;
+        let (desk, document) = (self.desk.0, self.document);
+        let (mut task, mut twin_task) = (0, 0);
+        let mut bad = other;
+        match rng.below(3) {
+            0 => bad.cell_limit = 1,
+            1 => bad.parallelism = 1,
+            _ => bad.version = 9,
+        }
+        // SAFETY: The options are readable and the handles writable.
+        let (begun, repeated) = unsafe {
+            assert!(!done(eoc_worker_recalculate_async(
+                desk,
+                document,
+                &bad,
+                &mut twin_task
+            )));
+            (
+                done(eoc_document_recalculate_async(
+                    self.paper.0,
+                    &options,
+                    &mut task,
+                )),
+                done(eoc_worker_recalculate_async(
+                    desk,
+                    document,
+                    &other,
+                    &mut twin_task,
+                )),
+            )
+        };
+        assert_eq!(begun, repeated, "{}", message());
+        if begun {
+            let (here, there) = (finished(task), finished(twin_task));
+            assert_eq!(
+                (here.status == EOC_OK, here.failed_cells),
+                (there.status == EOC_OK, there.failed_cells)
+            );
+        }
+        self.same();
+    }
+
+    /// Sets a window as Rust would and draws it. Returns whether there was a picture.
+    fn draw(&self, rng: &mut Rng) -> bool {
+        use eoc::render::{Point, Viewport};
+        const NUMBERS: [f64; 7] = [0., 0.5, 1., 2., -1., 95_250., f64::NAN];
+        let usual = rng.one_in(2);
+        let mut number = |usually: f64| {
+            if usual {
+                usually
+            } else {
+                NUMBERS[rng.below(NUMBERS.len())]
+            }
+        };
+        let mut options: eoc_viewport = sized();
+        (options.zoom, options.system_scale) = (number(0.5), number(1.));
+        (options.scroll_x, options.scroll_y) = (number(0.), number(0.));
+        (options.frozen_x, options.frozen_y) = (number(0.), number(0.));
+        let least = usize::from(usual);
+        options.width = (least + rng.below(200)) as u32;
+        options.height = (least + rng.below(200)) as u32;
+        options.right_to_left = if usual { 0 } else { rng.below(3) as u32 };
+        let point = |x, y| Point { x, y };
+        let expected = options.right_to_left < 2
+            && Viewport::new(
+                options.width,
+                options.height,
+                options.zoom,
+                options.system_scale,
+            )
+            .and_then(|view| view.with_scroll(point(options.scroll_x, options.scroll_y)))
+            .and_then(|view| view.with_frozen(point(options.frozen_x, options.frozen_y)))
+            .is_ok();
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        let now = self.desk.info(document).revision;
+        let (mut pixels, mut tile, mut hit): (_, eoc_tile, eoc_worker_hit) = (0, sized(), sized());
+        // SAFETY: Every value is readable or writable.
+        unsafe {
+            let set = done(eoc_worker_view_set_viewport(
+                desk, document, window, &options,
+            ));
+            assert_eq!(set, expected, "{}", message());
+            if !set {
+                return false;
+            }
+            let (x, y) = (rng.below(220) as f64 - 10., rng.below(220) as f64 - 10.);
+            done(eoc_worker_view_hit(desk, document, window, x, y, &mut hit));
+            let mut late = now;
+            late.revision += 1;
+            self.marks(rng, &now, &late);
+            assert!(!done(eoc_worker_view_paint(
+                desk,
+                document,
+                window,
+                &late,
+                &mut pixels,
+                &mut tile
+            )));
+            if !done(eoc_worker_view_paint(
+                desk,
+                document,
+                window,
+                &now,
+                &mut pixels,
+                &mut tile,
+            )) {
+                return false;
+            }
+        }
+        assert_eq!(
+            (tile.area.width, tile.area.height),
+            (options.width, options.height)
+        );
+        let size = tile.stride * u64::from(options.height);
+        assert_eq!(taken(pixels).len() as u64, size);
+        true
+    }
+
+    /// Asks for the carets and selections with too little room, enough or too much.
+    fn marks(&self, rng: &mut Rng, now: &eoc_revision, late: &eoc_revision) {
+        let (desk, document, window) = (self.desk.0, self.document, self.window);
+        let mut marks: [eoc_worker_mark; 4] = [sized(); 4];
+        let damaged = rng.one_in(6);
+        if damaged {
+            marks[rng.below(4)].version = 2;
+        }
+        let capacity = if damaged { 4 } else { rng.below(5) };
+        let (pointer, room, mut count) = (marks.as_mut_ptr(), capacity as u64, u64::MAX);
+        // SAFETY: There is room for the marks, and every other value is readable or writable.
+        unsafe {
+            assert!(!done(eoc_worker_view_marks(
+                desk, document, window, late, pointer, room, &mut count
+            )));
+            let found = done(eoc_worker_view_marks(
+                desk, document, window, now, pointer, room, &mut count,
+            ));
+            if !found {
+                assert_eq!(count, u64::MAX);
+                return;
+            }
+        }
+        assert!(!damaged);
+        let (told, rest) = marks.split_at(capacity.min(count as usize));
+        for mark in told {
+            assert!(matches!(
+                mark.kind,
+                EOC_OVERLAY_CARET | EOC_OVERLAY_SELECTION
+            ));
+            assert!(mark.corners.iter().all(|corner| corner.is_finite()));
+            assert_eq!(mark.kind == EOC_OVERLAY_CARET, mark.target.object == 0);
+        }
+        assert!(rest.iter().all(|mark| mark.kind == 0));
+    }
+
+    fn resources(&self, rng: &mut Rng) {
+        let (desk, document) = (self.desk.0, self.document);
+        let mut font = FONT.to_vec();
+        damage(rng, &mut font);
+        let (data, size) = (font.as_ptr(), font.len() as u64);
+        let (word, length) = (rng.below(7) as u32, rng.below(WORDS.len() + 1) as u64);
+        let text = WORDS.as_ptr().cast();
+        // SAFETY: Both ranges are as long as declared.
+        unsafe {
+            assert_eq!(
+                done(eoc_document_add_font(self.paper.0, data, size)),
+                done(eoc_worker_add_font(desk, document, data, size))
+            );
+            assert_eq!(
+                done(eoc_document_set_chart_word(
+                    self.paper.0,
+                    word,
+                    text,
+                    length
+                )),
+                done(eoc_worker_set_chart_word(
+                    desk, document, word, text, length
+                ))
+            );
+        }
+        // Without a font that can be used nothing is drawn.
+        let (data, size) = (FONT.as_ptr(), FONT.len() as u64);
+        // SAFETY: The font is as long as declared.
+        unsafe {
+            must(eoc_document_add_font(self.paper.0, data, size));
+            must(eoc_worker_add_font(desk, document, data, size));
+        }
+        self.same();
+    }
+
+    /// Encodes both sides and notes the bytes of the worker as stored. Returns whether its format can hold it.
+    fn store(&self) -> bool {
+        let (desk, document) = (self.desk.0, self.document);
+        let now = self.desk.info(document).revision;
+        let (mut snapshot, mut here, mut there) = (0, 0, 0);
+        // SAFETY: The revision is readable and the handles are writable.
+        let (saved, repeated) = unsafe {
+            must(eoc_document_snapshot(self.paper.0, &mut snapshot));
+            let saved = eoc_document_save(self.paper.0, snapshot, EOC_SAVE_NEW_FILE, &mut here);
+            let saved = done(saved);
+            must(eoc_snapshot_release(snapshot));
+            (
+                saved,
+                if self.desk.turn() {
+                    let mut task = 0;
+                    let begun = eoc_worker_encode_async(desk, document, &now, &mut task);
+                    let found = result(begun, task);
+                    there = found.unwrap_or_default();
+                    found.is_some()
+                } else {
+                    done(eoc_worker_encode(desk, document, &now, &mut there))
+                },
+            )
+        };
+        assert_eq!(saved, repeated, "{}", message());
+        if !saved {
+            return false;
+        }
+        assert_eq!(held(&taken(here)), held(&taken(there)));
+        let mut wrong = now;
+        wrong.revision += 1;
+        // SAFETY: Both revisions are readable.
+        unsafe {
+            assert!(!done(eoc_worker_mark_saved(desk, document, &wrong)));
+            must(eoc_worker_mark_saved(desk, document, &now));
+        }
+        assert_eq!(self.desk.info(document).modified, 0);
+        true
+    }
+}
+
+#[test]
+fn a_document_of_a_worker_answers_every_call_as_one_of_this_process() {
+    use eoc::{Conformance::Transitional, OdfVersion::V1_4};
+    let host = Host::new();
+    let folder = scratch("worker-twins");
+    let reached = [const { Cell::new(0) }; 5];
+    let (mut found, mut drawn) = (0, 0);
+    for (app, number) in [
+        (DocumentApp::Doc, EOC_APP_DOC),
+        (DocumentApp::Table, EOC_APP_TABLE),
+        (DocumentApp::Show, EOC_APP_SHOW),
+    ] {
+        let desk = Desk::new(&host, &folder.join(format!("kept-{number}")), number);
+        for seed in 0..seeds() / 5 {
+            eprintln!("twins {app:?} seed {seed}");
+            let mut rng = Rng::new(rng::mix(seed, &format!("twins {number}")));
+            let format = if rng.one_in(2) {
+                app.odf(V1_4)
+            } else {
+                app.ooxml(Transitional)
+            };
+            let mut bytes = empty(format);
+            let damaged = rng.one_in(4);
+            if damaged {
+                damage(&mut rng, &mut bytes);
+            }
+            let Some(twins) = Twins::open(&host, &desk, &reached, &bytes) else {
+                continue;
+            };
+            found += 1;
+            if app != DocumentApp::Show {
+                twins.fill(app);
+                if !damaged {
+                    twins.plain(&mut rng);
+                }
+            }
+            for _ in 0..8 {
+                match rng.below(11) {
+                    0..3 => twins.edit(&mut rng),
+                    3 | 4 => twins.write(&mut rng),
+                    5 | 6 => twins.input(&mut rng, None),
+                    7 | 8 => twins.find(&mut rng, None),
+                    9 if desk.info(twins.document).can_undo == 1 => {
+                        twins.paper.undo();
+                        desk.run(twins.document, EOC_WORKER_UNDO, "");
+                        twins.same();
+                    }
+                    _ => twins.calculate(&mut rng),
+                }
+            }
+            twins.resources(&mut rng);
+            drawn += u32::from(twins.draw(&mut rng));
+            let saved = twins.store();
+            twins.clips(&mut rng, saved);
+            must(eoc_worker_view_release(
+                desk.0,
+                twins.document,
+                twins.window,
+            ));
+            must(eoc_worker_discard_document(desk.0, twins.document));
+        }
+    }
+    assert!(found > 0 && drawn > 0);
+    eprintln!("reached {reached:?}");
+    assert!(reached.iter().all(|times| times.get() > 0), "{reached:?}");
+    drop(host);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn quotas_are_taken_whole_or_not_at_all() {
+    let host = Host::new();
+    let read = || {
+        let mut quotas: eoc_quotas = sized();
+        // SAFETY: The structure is writable.
+        must(unsafe { eoc_engine_quotas_get(host.0, &mut quotas) });
+        [
+            quotas.memory,
+            quotas.document_memory,
+            quotas.task_memory,
+            quotas.temporary_disk,
+            quotas.high,
+            quotas.low,
+            quotas.reserved_memory,
+            quotas.retained_scratch,
+            quotas.reclaim_ms.into(),
+            quotas.recovery_ms.into(),
+        ]
+    };
+    let (mut taken, mut refused) = (0, 0);
+    for seed in 0..seeds() {
+        let mut rng = Rng::new(rng::mix(seed, "quotas"));
+        let mut number = || match rng.below(4) {
+            0 => 0,
+            1 => rng.below(9) as u64,
+            2 => rng.next(),
+            _ => u64::MAX,
+        };
+        let mut quotas: eoc_quotas = sized();
+        (quotas.memory, quotas.reserved_memory) = (number(), number());
+        (quotas.high, quotas.low) = (number(), number());
+        (quotas.document_memory, quotas.task_memory) = (number(), number());
+        (quotas.temporary_disk, quotas.retained_scratch) = (number(), number());
+        (quotas.reclaim_ms, quotas.recovery_ms) = (number() as u32, number() as u32);
+        if rng.one_in(9) {
+            quotas.version = 2;
+        }
+        let before = read();
+        // SAFETY: The structure is readable.
+        let set = done(unsafe { eoc_engine_quotas_set(host.0, &quotas) });
+        let after = read();
+        let limit = |bytes| if bytes == 0 { u64::MAX } else { bytes };
+        let shown = |bytes| if bytes == u64::MAX { 0 } else { bytes };
+        let ordinary = limit(quotas.memory).saturating_sub(quotas.reserved_memory);
+        assert_eq!(set, quotas.version == 1 && ordinary > 0, "{}", message());
+        if !set {
+            refused += 1;
+            assert_eq!(after, before);
+            continue;
+        }
+        taken += 1;
+        let high = limit(quotas.high).min(ordinary);
+        let expected = [
+            shown(quotas.memory),
+            shown(quotas.document_memory),
+            shown(quotas.task_memory),
+            shown(quotas.temporary_disk),
+            shown(high),
+            shown(limit(quotas.low).min(high)),
+            quotas.reserved_memory,
+            quotas.retained_scratch,
+            quotas.reclaim_ms.into(),
+            quotas.recovery_ms.into(),
+        ];
+        assert_eq!(after, expected);
+    }
+    assert!(taken > 0 && refused > 0);
 }

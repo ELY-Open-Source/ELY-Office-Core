@@ -1,7 +1,11 @@
+mod beside;
 mod edits;
 mod ends;
 mod foreign;
+mod moves;
 mod office;
+mod remarks;
+mod rows;
 
 use super::*;
 use crate::Conformance::{Strict, Transitional};
@@ -21,7 +25,12 @@ fn part<'a>(book: &'a Package, name: &str) -> Result<&'a str> {
 
 fn fixture(class: Conformance, body: &str) -> Result<Parts> {
     let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
-    let source = parts.text(MAIN)?.replace("<w:p/>", body);
+    let source = parts.text(MAIN)?.to_owned();
+    let (head, mut tail) = source.split_once("<w:p/>").ok_or(Error::InvalidPackage)?;
+    if body.ends_with("</w:sectPr>") {
+        tail = "</w:body></w:document>";
+    }
+    let source = [head, body, tail].concat();
     parts.set(MAIN, source)?;
     Ok(parts)
 }
@@ -410,7 +419,20 @@ fn reply_to_a_classic_comment_binds_the_last_paragraph_and_leaves_unknown_metada
             Ok(())
         })?;
         let (copy, opened) = Package::open(&book.encode(&changed)?)?;
-        assert_eq!(part(&copy, MAIN)?, part(&book, MAIN)?);
+        // Word shows an answer only when the text has a mark for it.
+        let marked = |key: i64| {
+            [
+                format!(r#"<w:commentRangeStart w:id="{key}"/>"#),
+                format!(r#"<w:commentRangeEnd w:id="{key}"/>"#),
+                format!(r#"<w:r><w:commentReference w:id="{key}"/></w:r>"#),
+            ]
+        };
+        let mut text = part(&copy, MAIN)?.replace(r#" xml:space="preserve""#, "");
+        for mark in marked(0) {
+            assert_eq!(text.matches(&mark).count(), 1, "{text}");
+            text = text.replace(&mark, "");
+        }
+        assert_eq!(text, part(&book, MAIN)?);
         let xml = part(&copy, "word/comments1.xml")?;
         assert!(xml.contains(unrelated) && xml.contains(r#"x:k="4""#));
         let tree = xml::parse(xml)?;
@@ -442,8 +464,15 @@ fn reply_to_a_classic_comment_binds_the_last_paragraph_and_leaves_unknown_metada
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].text, NEW);
         let deleted = opened.edit(state.version(), |tx| tx.remove_comment(id).map(drop))?;
-        assert_eq!(copy.encode(&deleted), Err(Error::Unrepresentable));
-        assert_eq!(part(&copy, "word/comments1.xml")?, xml);
+        // A deleted comment takes along what only its file knows about it. The others stay.
+        let (last, _) = Package::open(&copy.encode(&deleted)?)?;
+        let notes = part(&last, "word/comments1.xml")?;
+        assert!(
+            notes.contains(unrelated) && !notes.contains("x:k="),
+            "{notes}"
+        );
+        assert!(!part(&last, "word/commentsExtended1.xml")?.contains("<w15:commentEx "));
+        assert!(!part(&last, MAIN)?.contains("w:comment"));
     }
     Ok(())
 }

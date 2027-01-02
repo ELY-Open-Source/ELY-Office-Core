@@ -286,6 +286,7 @@ pub(crate) fn hold(flow: &mut ParagraphFlow, version: OdfVersion) -> Vec<&'stati
         (&mut flow.top_line_punct, false, "compressed-punctuation"),
         (&mut flow.adjust_right_indent, true, "document-grid"),
         (&mut flow.suppress_auto_hyphens, false, "hyphenation"),
+        (&mut flow.suppress_line_numbers, false, "line-numbers"),
     ] {
         if field.take().is_some_and(|value| value != plain) {
             lost.push(name);
@@ -403,6 +404,7 @@ impl Value {
             || flow.bidi.is_some()
             || flow.adjust_right_indent.is_some()
             || flow.suppress_auto_hyphens.is_some()
+            || flow.suppress_line_numbers.is_some()
             || flow.borders.is_some()
             || flow.shading.is_some()
             || flow.frame.is_some()

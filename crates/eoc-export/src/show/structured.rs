@@ -1,7 +1,8 @@
 use super::{Error, LIMIT, Line, Result, charge, checkpoint, layout};
-use eoc_model::{Object, ObjectId, SlideRect, Snapshot};
+use eoc_model::{Fill, Object, ObjectId, SlideRect, SlideSize, Snapshot, TextFormat};
 use eoc_render::{EMU_PER_LOGICAL_PX, ImagePage, chart};
 use eoc_text::{FontIssue, Fonts, LineBox, TextStyle};
+use std::sync::Arc;
 
 mod cells;
 mod image;
@@ -20,19 +21,25 @@ pub(crate) struct Plot {
 
 pub(crate) struct Grid {
     pub size: [i64; 2],
+    /// How far it reaches over the left and upper side of its frame.
+    pub outside: [i64; 2],
+    /// What lies behind all cells, and its size from the corner of the frame.
+    pub ground: Option<(Fill, [u64; 2])>,
     pub bands: Vec<Band>,
     pub labels: Vec<Caption>,
 }
 
 pub(crate) struct Band {
     pub rect: [i64; 4],
-    pub color: [u8; 3],
+    pub color: [u8; 4],
 }
 
 pub(crate) struct Caption {
     /// Row and column of the owning cell.
     pub cell: (u32, u32),
     pub line: Line,
+    /// Runs of the text. A color of theirs goes before that of the line.
+    pub formats: Arc<[TextFormat]>,
     pub angle: i32,
 }
 
@@ -40,6 +47,7 @@ impl Structured {
     pub(super) fn new(
         snapshot: &Snapshot,
         id: ObjectId,
+        slide: SlideSize,
         fonts: &mut Fonts,
         issues: &mut Vec<FontIssue>,
         remaining: &mut usize,
@@ -49,9 +57,12 @@ impl Structured {
         bounds.validate()?;
         charge(remaining, size_of::<Self>())?;
         Ok(Self(match model.object(id)? {
-            Object::Table(table) => Content::Table(cells::layout(
-                snapshot, id, table, bounds, fonts, issues, remaining,
-            )?),
+            Object::Table(table) => {
+                let place = (bounds, slide);
+                Content::Table(cells::layout(
+                    snapshot, id, table, place, fonts, issues, remaining,
+                )?)
+            }
             Object::Chart(_) => {
                 let unit = EMU_PER_LOGICAL_PX as u64;
                 let pixels = |n: u64| {
@@ -74,6 +85,20 @@ impl Structured {
             }
             _ => return Err(Error::UnsupportedObject(id)),
         }))
+    }
+
+    /// What is drawn for an object with this frame. Its text may make a table higher, and half of
+    /// its outer lines lies outside.
+    pub(super) fn area(&self, frame: SlideRect) -> SlideRect {
+        match &self.0 {
+            Content::Table(grid) => SlideRect {
+                left_emu: frame.left_emu - grid.outside[0],
+                top_emu: frame.top_emu - grid.outside[1],
+                width_emu: grid.size[0] as u64,
+                height_emu: grid.size[1] as u64,
+            },
+            Content::Chart(_) => frame,
+        }
     }
 
     pub(super) fn chart(&self) -> Option<&chart::ChartLayout> {

@@ -29,7 +29,7 @@ impl UnreadKind {
 }
 
 /// The pages on which a header or footer variant prints.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum RunningPages {
     Odd,
     Even,

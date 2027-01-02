@@ -8,13 +8,12 @@ use std::sync::Arc;
 use eoc_model::memory::Scope;
 use eoc_model::{
     BannerItem, CalculatedValue, CellAddress, CellHorizontal, CellRange, ConditionalStyle,
-    DiagnosticKind, DrawingAnchor, Format, Location, ObjectId, Snapshot, Table, TextFormat,
-    Version,
+    DiagnosticKind, DrawingAnchor, Location, ObjectId, Snapshot, Table, TextFormat, Version,
 };
 use eoc_render::chart::ChartForm;
 use eoc_render::{
-    CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, LineRules, Rect, Rotation,
-    text_style,
+    CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, LineRules, MAX_EMU, Rect,
+    Rotation, text_style,
 };
 use eoc_table::CellOverlay;
 use eoc_table::drawings::{Artwork, Piece, reach};
@@ -23,10 +22,10 @@ use eoc_table::grid::{
     CellFrame, CellText, Margins, TextFrame, centered_columns, check_boxes, is_empty, line_rules,
     place, shape_cell, stands_right,
 };
-use eoc_table::print::{PrintPage, PrintRect};
+use eoc_table::print::{PrintPage, PrintRect, heading_format};
 use eoc_table::rules::SkippedRule;
 use eoc_table::workbook::table;
-use eoc_text::{FontIssue, Fonts, LineBox, TextStyle};
+use eoc_text::{FontIssue, Fonts, LineBox, Paragraph, TextStyle};
 
 use super::{PrintedCell, PrintedPage, SheetError, SheetOutput, WaitingCells, shown};
 use crate::image::{PageError, Resolution, Result, checkpoint, snap};
@@ -696,21 +695,24 @@ impl Placer<'_, '_> {
             let placed = banner::place(banner, &values, &band, self.fonts, self.style)?;
             page.marks.extend(placed);
         }
-        // Excel 16.0.20625 prints headings upright and black in the plain font, whatever its look.
-        let plain = Format {
-            font_family: model.default_format().font_family.clone(),
-            font_size_hundredths_pt: model.default_format().font_size_hundredths_pt,
-            ..Format::default()
-        };
-        let style = text_style(self.style, &plain);
-        for (rect, label) in output.layout.headings(source) {
-            let mark = banner::label(
-                &label,
-                rect,
-                (source.percent, output.layout.printed(index).is_some()),
-                self.fonts,
-                &style,
-            )?;
+        let style = text_style(self.style, &heading_format(model, self.fonts));
+        // Headings in another font than the Normal one still name that one as missing.
+        let named = model.default_format().font_family.as_deref();
+        let mut missing = Vec::new();
+        if data.print_settings().headings
+            && named.is_some_and(|name| self.fonts.heading_family(name).is_some())
+        {
+            let normal = text_style(self.style, model.default_format());
+            let sample = Paragraph::new(MAX_EMU as i64, normal.size_emu);
+            let layout = self.fonts.layout("0", &normal, &[], &sample);
+            missing = layout
+                .map_err(|error| SheetError::Geometry(error.into()))?
+                .issues;
+        }
+        for heading in output.layout.headings(data, index) {
+            let printed = (source.percent, output.layout.printed(index).is_some());
+            let mut mark = banner::label(&heading, printed, self.fonts, &style)?;
+            mark.issues.extend(missing.iter().cloned());
             page.marks.push(mark);
         }
 

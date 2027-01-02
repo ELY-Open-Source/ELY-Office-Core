@@ -4,8 +4,9 @@ use std::sync::Arc;
 use eoc_model::{Alignment, ListLevel, ListSuffix, Marker, NumberFormat};
 use roxmltree::Node;
 
+use super::super::references::field::synchronized;
 use super::{points, signed};
-use crate::odf::{STYLE, TEXT, text::FO};
+use crate::odf::{OFFICE, STYLE, TEXT, text::FO};
 use crate::xml::escape;
 use crate::{Error, Result};
 
@@ -74,6 +75,9 @@ const NUMBERS: [(NumberFormat, &str); 5] = [
     (NumberFormat::UpperLetter, "A"),
     (NumberFormat::LowerLetter, "a"),
 ];
+
+/// How Word names these numbers in ODT.
+const WORD_CHINESE: &str = "一, 十, 一○○(简), ...";
 
 fn placeholders(depth: usize, count: usize) -> String {
     (depth + 1 - count..=depth)
@@ -150,19 +154,24 @@ fn level(style: Node<'_, '_>, depth: usize) -> Result<ListLevel> {
         }
         (Marker::Bullet, format!("{prefix}{bullet}{suffix}"), 1)
     } else if style.has_tag_name((TEXT, "list-level-style-number")) {
-        if matches!(
-            style.attribute((STYLE, "num-letter-sync")),
-            Some("true" | "1")
-        ) || style.has_attribute((STYLE, "num-list-format-name"))
-        {
-            return Err(Error::Unsupported);
-        }
         let kind = style
             .attribute((STYLE, "num-format"))
             .ok_or(Error::Unsupported)?;
+        let repeated = matches!(
+            style.attribute((STYLE, "num-letter-sync")),
+            Some("true" | "1")
+        );
+        let root = style.document().root_element();
+        let version = root.attribute((OFFICE, "version")).unwrap_or_default();
+        if repeated && matches!(kind, "a" | "A") && !synchronized(version) {
+            return Err(Error::Unsupported);
+        }
         let format = NUMBERS
             .iter()
-            .chain(&[(NumberFormat::Decimal, "")])
+            .chain(&[
+                (NumberFormat::Decimal, ""),
+                (NumberFormat::ChineseCounting, WORD_CHINESE),
+            ])
             .find(|(_, raw)| *raw == kind)
             .map(|(f, _)| *f)
             .ok_or(Error::Unsupported)?;

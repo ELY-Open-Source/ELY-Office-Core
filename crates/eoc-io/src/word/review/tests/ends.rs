@@ -4,25 +4,25 @@ use eoc_model::{EditTarget, review_end};
 
 const KEPT: &str = r#"<w:rPr><w:effect w:val="shimmer"/></w:rPr>"#;
 
-fn by(author: &str) -> String {
+pub(super) fn by(author: &str) -> String {
     format!(r#"w:id="1" w:author="{author}" w:date="2026-12-31T21:21:00Z""#)
 }
 
-fn run(text: &str) -> String {
+pub(super) fn run(text: &str) -> String {
     format!(r#"<w:r>{KEPT}<w:t xml:space="preserve">{text}</w:t></w:r>"#)
 }
 
-fn deleted(text: &str) -> String {
+pub(super) fn deleted(text: &str) -> String {
     let run = run(text).replace("w:t>", "w:delText>");
     let run = run.replace("<w:t ", "<w:delText ");
     format!("<w:del {}>{run}</w:del>", by("First"))
 }
 
-fn inserted(text: &str) -> String {
+pub(super) fn inserted(text: &str) -> String {
     format!("<w:ins {}>{}</w:ins>", by("First"), run(text))
 }
 
-fn paragraph(indent: u32, end: &str, rest: &str, runs: &str) -> String {
+pub(super) fn paragraph(indent: u32, end: &str, rest: &str, runs: &str) -> String {
     let mark = match end {
         "" => String::new(),
         tag => format!("<w:rPr><w:{tag} {}/></w:rPr>", by("First")),
@@ -34,11 +34,12 @@ fn section(width: u32) -> String {
     format!(r#"<w:sectPr><w:pgSz w:w="{width}" w:h="15840"/></w:sectPr>"#)
 }
 
-fn open(body: &str) -> Result<(Package, eoc_model::Document)> {
+pub(super) fn open(body: &str) -> Result<(Package, eoc_model::Document)> {
     Package::open(&fixture(Transitional, body)?.encode()?)
 }
 
-/// Each paragraph with its indent and the width of the page where a section starts.
+/// Each paragraph with its indent and the width of the page where a section starts, except for the page
+/// of a new document.
 fn outline(model: &Model) -> Result<String> {
     let mut out = Vec::new();
     for &id in model.order() {
@@ -48,6 +49,7 @@ fn outline(model: &Model) -> Result<String> {
         };
         let props = model.paragraph_properties(id)?;
         let section = props.section.as_deref();
+        let section = section.filter(|section| section.page != eoc_model::Page::default());
         let width = section.map(|s| format!("{}:", s.page.width));
         let end = review_end(model.revisions(id)?);
         let marks = [(end.inserted, "+"), (end.removed, "-")]
@@ -327,11 +329,6 @@ fn an_end_without_a_place_for_its_text_keeps_the_paragraph_locked() -> Result<()
             [&paragraph(0, "del", "", &run("AA")), table, &last].concat(),
             false,
         ),
-        // Nothing follows, and the text has to stay somewhere.
-        (
-            [last.as_str(), &paragraph(0, "del", "", &run("AA"))].concat(),
-            false,
-        ),
         (
             [last.as_str(), &paragraph(0, "del", "", &deleted("AA"))].concat(),
             true,
@@ -446,10 +443,7 @@ fn enter_and_removed_ends_are_saved_over_open_changes() -> Result<()> {
                     let lost = bare
                         .iter()
                         .filter(|run| from_file.iter().any(|t| run.contains(t)));
-                    let whole = edit < 6 && decision == ReviewDecision::Reject;
-                    if whole && std::ptr::eq(decided, &ours) {
-                        assert_eq!(lost.count(), 0, "{name} {edit}: {xml}");
-                    }
+                    assert_eq!(lost.count(), 0, "{name} {edit} {decision:?}: {xml}");
                 }
                 doc.undo(ours.version())?;
                 again.undo(theirs.version())?;

@@ -54,6 +54,7 @@ impl Format {
         self.strike = changes.strike.or(self.strike);
         self.caps = changes.caps.or(self.caps);
         self.small_caps = changes.small_caps.or(self.small_caps);
+        self.rtl = changes.rtl.or(self.rtl);
         self.baseline = changes.baseline.or(self.baseline);
         if changes.alt_language.is_some() {
             self.alt_language.clone_from(&changes.alt_language);

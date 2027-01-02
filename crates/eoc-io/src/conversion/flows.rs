@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eoc_model::{
-    Alignment, ListLevel, Marker, Model, Object, ObjectId, ParagraphFlow, Snapshot, StyleId,
-    TabStop,
+    Alignment, CharacterIndents, ListLevel, Marker, Model, Object, ObjectId, ParagraphFlow,
+    Snapshot, StyleId, TabStop,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -27,6 +27,30 @@ fn tabs(model: &Model, own: &[TabStop], parent: Option<StyleId>) -> Result<Vec<T
         next = model.style(id)?.parent;
     }
     Ok(flow.tabs)
+}
+
+type Distances = (Option<i32>, Option<i32>, Option<i32>);
+
+/// Start, end and first line of the paragraphs that count them in characters, as Word shows them.
+fn distances(model: &Model) -> Result<BTreeMap<ObjectId, Distances>> {
+    let mut found = BTreeMap::new();
+    let mut grid = None;
+    for id in model.walk() {
+        if !matches!(model.object(id)?, Object::Paragraph(_)) {
+            continue;
+        }
+        if let Some(section) = model.paragraph_properties(id)?.section.as_deref() {
+            grid = section.grid;
+        }
+        let mut flow = model.resolved_paragraph(id)?.1;
+        let counts = flow.character_indents;
+        let stated = [counts.start, counts.end, counts.first_line];
+        if stated.into_iter().flatten().any(|count| count != 0) {
+            model.measure_indents(id, grid.as_ref(), &mut flow)?;
+            found.insert(id, (flow.start, flow.end, flow.first_line));
+        }
+    }
+    Ok(found)
 }
 
 fn hold(
@@ -59,6 +83,7 @@ pub(super) fn settle(
             effect: ConversionEffect::Discard,
         }));
     };
+    let distances = distances(source.model())?;
     let mut styles = Vec::new();
     for id in model.style_ids() {
         let Some(old) = model.named_style(id)? else {
@@ -67,6 +92,7 @@ pub(super) fn settle(
         let style = model.style(id)?;
         let mut name = old.clone();
         name.flow.suppress_numbering = false;
+        name.flow.character_indents = CharacterIndents::default();
         if name.flow.numbering.take().is_some() {
             // Its paragraphs get the list themselves.
             note(None, vec!["list-of-a-style"]);
@@ -94,6 +120,13 @@ pub(super) fn settle(
         let mut properties = old.clone();
         let mut format = model.paragraph_format(id)?;
         properties.flow.tabs = tabs(model, &old.flow.tabs, model.object_style(id)?)?;
+        properties.flow.character_indents = CharacterIndents::default();
+        if let Some(&(start, end, first_line)) = distances.get(&id) {
+            properties.flow.start = start;
+            properties.flow.end = end;
+            properties.flow.first_line = first_line;
+            note(Some(id), vec!["character-indent"]);
+        }
         if listed && old.flow.numbering.is_none() && !old.flow.suppress_numbering {
             properties.flow.numbering = model.resolved_paragraph(id)?.1.numbering;
         }

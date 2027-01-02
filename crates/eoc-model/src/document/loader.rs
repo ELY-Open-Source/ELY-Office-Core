@@ -189,6 +189,10 @@ fn merged(
     }
     model.character_widths |= chunk.character_widths;
     model.plain_bold |= chunk.plain_bold;
+    model.plain_of_office |= chunk.plain_of_office;
+    if model.slicer_looks.is_none() {
+        model.slicer_looks = chunk.slicer_looks.clone();
+    }
     if model.sheet_palette.is_none() {
         model.sheet_palette = chunk.sheet_palette.clone();
     }
@@ -213,6 +217,7 @@ fn merged(
     }
     model.incoming = model.incoming.union(chunk.incoming.clone());
     model.owners = model.owners.union(chunk.owners.clone());
+    model.running = model.running.union(chunk.running.clone());
     model.chart_tables = model.chart_tables.union(chunk.chart_tables.clone());
     model.comments.append(&chunk.comments)?;
     model.workbook.append(&chunk.workbook)?;

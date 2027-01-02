@@ -251,7 +251,7 @@ fn same_references(
         })
 }
 
-fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
+fn verify_word_objects(out: &Parts, before: &Model, expected: &Model) -> Result<()> {
     let mut actual = Model::default();
     let mut remaining = MAX_EXPANDED_BYTES;
     let odf = out.contains("mimetype");
@@ -266,7 +266,7 @@ fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
     } else {
         opc::Opc::open(out)?.read_range(0..usize::MAX, &mut actual, &mut remaining)?;
     }
-    let pairs = blocks::pairs(expected, &actual)?;
+    let pairs = blocks::pairs((!odf).then_some(before), expected, &actual)?;
     review::verify(expected, &actual, &pairs)?;
     let mut mapped = std::collections::BTreeMap::new();
     for (old, new) in pairs {
@@ -613,6 +613,18 @@ impl Package {
                     }
                     None => (source, before),
                 };
+                let divided = if self.input.app() == DocumentApp::Doc {
+                    word::divide_source(source, before, after)?
+                } else {
+                    None
+                };
+                let (source, before, after) = match &divided {
+                    Some((parts, before, after)) => {
+                        out = parts.clone();
+                        (parts, before, after)
+                    }
+                    None => (source, before, after),
+                };
                 opc::Opc::open(source)?
                     .write(before, after, &mut out)
                     .inspect_err(|code| eprintln!("stage=opc_write code={code:?}"))?;
@@ -668,7 +680,7 @@ impl Package {
         if self.input.app() == DocumentApp::Doc
             && (has_word_structures(before)? || has_word_structures(after)?)
         {
-            verify_word_objects(&out, after).inspect_err(|code| {
+            verify_word_objects(&out, before, after).inspect_err(|code| {
                 eprintln!(
                     "stage=word_objects_verify revision={} code={code:?}",
                     snapshot.version().revision

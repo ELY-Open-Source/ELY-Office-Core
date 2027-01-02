@@ -1,5 +1,5 @@
 //! [MS-XLSX] 2.6.23. The look of a sparkline group.
-use eoc_model::{SparkColor, SparkGaps, SparkKind, SparkLimit, SparkLook, SparkNumber};
+use eoc_model::{SheetColor, SparkGaps, SparkKind, SparkLimit, SparkLook, SparkNumber};
 
 use super::*;
 use crate::sheet::constraints::flag;
@@ -10,17 +10,31 @@ fn finite(text: &str) -> Result<SparkNumber> {
     SparkNumber::new(finite_number(text)?).ok_or(Error::InvalidXml)
 }
 
-fn color(group: Node<'_, '_>, name: &str) -> Result<Option<SparkColor>> {
-    let Some(node) = group.children().find(|n| n.has_tag_name((X14, name))) else {
-        return Ok(None);
-    };
+fn color(group: Node<'_, '_>, name: &str) -> Result<Option<SheetColor>> {
+    let node = group.children().find(|n| n.has_tag_name((X14, name)));
+    node.map(stated).transpose()
+}
+
+/// The color that an element states. One of the theme stays one.
+pub(super) fn stated(node: Node<'_, '_>) -> Result<SheetColor> {
     if let Some(slot) = node.attribute("theme") {
         let slot = slot.parse().map_err(|_| Error::InvalidXml)?;
         let tint = finite(node.attribute("tint").unwrap_or("0"))?;
-        return Ok(Some(SparkColor::Theme { slot, tint }));
+        return Ok(SheetColor::Theme { slot, tint });
     }
     let rgb = Colors::default().resolve(Some(node), [0; 3])?;
-    Ok(Some(SparkColor::Rgb(rgb)))
+    Ok(SheetColor::Rgb(rgb))
+}
+
+/// The attributes that state a color in the file.
+pub(super) fn attributes(color: SheetColor) -> String {
+    match color {
+        SheetColor::Rgb([r, g, b]) => format!(r#"rgb="FF{r:02X}{g:02X}{b:02X}""#),
+        SheetColor::Theme { slot, tint } if tint.get() == 0. => format!(r#"theme="{slot}""#),
+        SheetColor::Theme { slot, tint } => {
+            format!(r#"theme="{slot}" tint="{}""#, tint.get())
+        }
+    }
 }
 
 fn limit(group: Node<'_, '_>, kind: &str, value: &str) -> Result<SparkLimit> {
@@ -39,7 +53,7 @@ fn limit(group: Node<'_, '_>, kind: &str, value: &str) -> Result<SparkLimit> {
 pub(super) fn look(group: Node<'_, '_>) -> Result<SparkLook> {
     let on = |key| flag(group, key).map(|value| value.unwrap_or(false));
     let usual = SparkLook::default();
-    let point = |key, name| -> Result<Option<SparkColor>> {
+    let point = |key, name| -> Result<Option<SheetColor>> {
         if !on(key)? {
             return Ok(None);
         }

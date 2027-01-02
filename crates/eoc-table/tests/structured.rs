@@ -91,11 +91,27 @@ fn put(
     set_value(tx, at(sheet, row, column), Data::Formula(source.into()))
 }
 
+/// Excel 16.0.20625 shows #SPILL! in every row for =[Qty]*Sales[Price] typed into a column of the table.
+#[test]
+fn whole_columns_typed_into_a_table_column_cannot_spill() {
+    let (doc, sheet, id) = sample();
+    edit(&doc, |tx| {
+        let source = "=[Qty]*Sales[Price]";
+        structured::set_calculated(tx, sheet, id, 3, Some(source.into()))
+    });
+    let state = run(&mut Calculator::default(), &doc);
+    for row in [1, 2] {
+        let result = state.confirmed_result(at(sheet, row, 2));
+        assert_eq!(result, Some(&V::Error("#SPILL!".into())), "{row}");
+    }
+}
+
 #[test]
 fn implicit_and_explicit_current_rows_have_distinct_dependencies_from_full_columns() {
     let (doc, sheet, id) = sample();
     let before = edit(&doc, |tx| {
-        structured::set_calculated(tx, sheet, id, 3, Some("=[Qty]*Sales[Price]".into()))?;
+        let source = "=[@Qty]*Sales[@Price]";
+        structured::set_calculated(tx, sheet, id, 3, Some(source.into()))?;
         structured::set_total(tx, sheet, id, 1, TableTotal::Label("Qty".into()))?;
         structured::set_total(tx, sheet, id, 3, TableTotal::Function(TotalFunction::Sum))?;
         let other = add_sheet(tx, "Sheet2")?;

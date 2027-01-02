@@ -125,10 +125,6 @@ fn read_root(
     };
     let (series, [primary, secondary]) =
         reader.plot_area(chart.require("plotArea")?, &mut look, &mut language)?;
-    // Without right angles the view has a perspective, which is not drawn.
-    if look.view.is_some_and(|view| !view.right_angled) {
-        return Err(seen.map_or(Error::Unsupported, |node| scope.refuse(node)));
-    }
     look.language = language;
     // Without the element only a single series gives the chart a title.
     look.title.automatic &= stated || series.len() == 1;
@@ -429,7 +425,15 @@ impl Reader<'_, '_> {
                 }
                 ChartKind::Scatter
             }
-            "pieChart" => ChartKind::Pie,
+            "pieChart" => {
+                // The angles of a view would make a disc of it.
+                scope.support(node, look.view.is_none())?;
+                ChartKind::Pie
+            }
+            "pie3DChart" => {
+                look.view.get_or_insert_default();
+                ChartKind::Pie
+            }
             "doughnutChart" => ChartKind::Doughnut,
             _ => return Err(scope.refuse(node)),
         };

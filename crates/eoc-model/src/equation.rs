@@ -1,4 +1,11 @@
-use crate::{ModelError, Object, ObjectId, Transaction};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use crate::{Model, ModelError, Object, ObjectId, Transaction};
+
+/// Font sizes in hundredths of a point that parts of an equation state for themselves. Every part has
+/// a place, a part before those inside of it.
+pub type EquationSizes = [Option<NonZeroU32>];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MathOperator {
@@ -6,9 +13,22 @@ pub enum MathOperator {
     Sum,
 }
 
+/// Letters that do not slant as variables do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MathStyle {
+    Upright,
+    Bold,
+    BoldItalic,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Equation {
+    /// Its letters are variables and slant.
     Atom(String),
+    Styled {
+        style: MathStyle,
+        text: String,
+    },
     Row(Vec<Equation>),
     Fraction {
         numerator: Box<Equation>,
@@ -50,7 +70,7 @@ impl Equation {
         let mut list: &[Equation] = &[];
         let mut rows: &[Vec<Equation>] = &[];
         let slots: [Option<&Equation>; 3] = match self {
-            Self::Atom(_) => [None; 3],
+            Self::Atom(_) | Self::Styled { .. } => [None; 3],
             Self::Row(values) => {
                 list = values;
                 [None; 3]
@@ -91,7 +111,7 @@ impl Equation {
 
     fn child_mut(&mut self, index: usize) -> Result<&mut Self, ModelError> {
         let children: [Option<&mut Equation>; 3] = match self {
-            Self::Atom(_) => return Err(ModelError::InvalidLocation),
+            Self::Atom(_) | Self::Styled { .. } => return Err(ModelError::InvalidLocation),
             Self::Row(values) => return values.get_mut(index).ok_or(ModelError::InvalidLocation),
             Self::Matrix(rows) => {
                 return rows
@@ -124,6 +144,26 @@ impl Equation {
             .ok_or(ModelError::InvalidLocation)
     }
 
+    fn parts(&self) -> usize {
+        let mut count = 0;
+        let mut pending = vec![self];
+        while let Some(part) = pending.pop() {
+            count += 1;
+            pending.extend(part.children());
+        }
+        count
+    }
+
+    /// The size that the first part states. In Word it decides about the line of the equation.
+    pub fn first_size(&self, sizes: &EquationSizes) -> Option<NonZeroU32> {
+        let (mut part, mut place) = (self, 0);
+        while let Self::Row(items) = part {
+            part = items.first()?;
+            place += 1;
+        }
+        sizes.get(place).copied().flatten()
+    }
+
     pub fn validate(&self) -> Result<(), ModelError> {
         fn visit(eq: &Equation, depth: usize, remaining: &mut usize) -> Result<(), ModelError> {
             if depth > 64 || *remaining == 0 {
@@ -150,6 +190,52 @@ impl Equation {
         }
         let mut remaining = 65536;
         visit(self, 1, &mut remaining)
+    }
+}
+
+/// The sizes after an equation has changed. New parts only have one when all others agree.
+pub(crate) fn kept_sizes(
+    sizes: Option<&Arc<EquationSizes>>,
+    old: &Object,
+    new: &Object,
+) -> Option<Arc<EquationSizes>> {
+    let (sizes, Object::Equation(old), Object::Equation(new)) = (sizes?, old, new) else {
+        return None;
+    };
+    let parts = new.parts();
+    if parts == old.parts() {
+        return Some(sizes.clone());
+    }
+    let mut stated = sizes.iter().flatten();
+    let first = *stated.next()?;
+    stated
+        .all(|size| *size == first)
+        .then(|| vec![Some(first); parts].into())
+}
+
+impl Model {
+    /// Empty when no part states a size.
+    pub fn equation_sizes(&self, id: ObjectId) -> Result<&EquationSizes, ModelError> {
+        Ok(self.entry(id)?.equation_sizes.as_deref().unwrap_or(&[]))
+    }
+
+    pub fn set_equation_sizes(
+        &mut self,
+        id: ObjectId,
+        sizes: Vec<Option<NonZeroU32>>,
+    ) -> Result<(), ModelError> {
+        let Object::Equation(equation) = self.object(id)? else {
+            return Err(ModelError::InvalidLocation);
+        };
+        if sizes.len() != equation.parts() {
+            return Err(ModelError::InvalidEquation);
+        }
+        let stated = sizes.iter().any(Option::is_some);
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .equation_sizes = stated.then(|| sizes.into());
+        Ok(())
     }
 }
 

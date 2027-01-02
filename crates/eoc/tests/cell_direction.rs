@@ -1,9 +1,9 @@
 //! Side and order of texts in both directions against the pages that Microsoft Excel 16.0.20625 prints.
-use eoc::model::{CellDirection, Snapshot};
+use eoc::model::{CellDirection, Document, Snapshot};
 use eoc::table::grid::GridView;
 use eoc::table::{edit, workbook};
 use eoc::text::{Fonts, TextStyle};
-use eoc::{SaveTarget, Session};
+use eoc::{SaveTarget, Session, Source};
 use eoc_io::{DocumentApp, OdfVersion, Result};
 
 const BOOK: &[u8] = include_bytes!("../../../tests/excel/look/direction.xlsx");
@@ -113,30 +113,27 @@ fn texts_of_both_directions_stand_and_run_as_in_excel() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn the_three_reading_orders_of_excel_stay_apart_when_cells_are_edited_and_saved() -> Result<()> {
+/// What column B states in both sheets.
+fn orders(state: &Snapshot) -> Vec<Option<CellDirection>> {
+    let sheets = state.model().order()[..2].iter();
+    let grids = sheets.map(|&id| workbook::table(state.model(), id).unwrap().grid().unwrap());
+    grids
+        .flat_map(|grid| (0..756).map(|row| grid.stated_direction(row, 1)))
+        .collect()
+}
+
+/// Changes the orders of two cells, and gives the state with the orders that it has to keep.
+fn changed(doc: &Document, first: &Snapshot) -> Result<(Snapshot, Vec<Option<CellDirection>>)> {
     use CellDirection::{LeftToRight, RightToLeft};
-    let mut session = Session::default();
-    let file = session.open_bytes(BOOK)?;
-    let doc = session.document(file)?;
-    let first = doc.snapshot()?;
-    let orders = |state: &Snapshot| -> Vec<_> {
-        let sheets = state.model().order()[..2].iter();
-        let grids = sheets.map(|&id| workbook::table(state.model(), id).unwrap().grid().unwrap());
-        grids
-            .flat_map(|grid| (0..756).map(|row| grid.stated_direction(row, 1)))
-            .collect()
-    };
-    let excel: Vec<_> = ANSWERS
-        .lines()
-        .skip(1)
-        .map(|answer| match answer.split('\t').nth(4).unwrap() {
-            "-5003" => Some(LeftToRight),
-            "-5004" => Some(RightToLeft),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(orders(&first), excel);
+    let answers = ANSWERS.lines().skip(1);
+    let excel = answers.map(|answer| match answer.split('\t').nth(4).unwrap() {
+        "-5003" => Some(LeftToRight),
+        "-5004" => Some(RightToLeft),
+        _ => None,
+    });
+    let mut wanted: Vec<_> = excel.collect();
+    assert_eq!(orders(first), wanted);
+    assert_eq!((wanted[0], wanted[2]), (None, Some(LeftToRight)));
     // Context becomes left to right in one cell, and the other way round in another. The new weight makes
     // every style of the column be written again.
     let id = first.model().order()[0];
@@ -147,21 +144,51 @@ fn the_three_reading_orders_of_excel_stay_apart_when_cells_are_edited_and_saved(
             grid.set_bold(0..756, 1..2, true)
         })
     })?;
-    let mut wanted = excel.clone();
     (wanted[0], wanted[2]) = (Some(LeftToRight), None);
-    assert_eq!((excel[0], excel[2]), (None, Some(LeftToRight)));
     assert_eq!(orders(&state), wanted);
+    Ok((state, wanted))
+}
+
+fn read(bytes: &[u8]) -> Result<Vec<Option<CellDirection>>> {
+    let mut session = Session::default();
+    let file = session.open_bytes(bytes)?;
+    Ok(orders(&session.document(file)?.snapshot()?))
+}
+
+#[test]
+fn the_three_reading_orders_of_excel_stay_apart_when_cells_are_edited_and_saved() -> Result<()> {
+    let mut session = Session::default();
+    let file = session.open_bytes(BOOK)?;
+    let doc = session.document(file)?;
+    let first = doc.snapshot()?;
+    let (state, wanted) = changed(doc, &first)?;
     let plan = session.plan_conversion(&state, DocumentApp::Table.odf(OdfVersion::V1_4))?;
-    let saved = [
-        session.encode(&state, SaveTarget::NewFile)?,
-        plan.encode_confirmed()?,
-    ];
-    for bytes in saved {
-        let mut other = Session::default();
-        let file = other.open_bytes(&bytes)?;
-        assert_eq!(orders(&other.document(file)?.snapshot()?), wanted);
-    }
+    assert_eq!(read(&session.encode(&state, SaveTarget::NewFile)?)?, wanted);
+    assert_eq!(read(&plan.encode_confirmed()?)?, wanted);
     let undone = session.document(file)?.undo(state.version())?;
-    assert_eq!(orders(&undone), excel);
+    assert_eq!(orders(&undone), orders(&first));
+    Ok(())
+}
+
+#[test]
+fn the_reading_orders_are_saved_over_the_file_on_disk() -> Result<()> {
+    let name = format!("eoc-reading-orders-{}.xlsx", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, BOOK).unwrap();
+    let source = std::fs::File::open(&path).unwrap();
+    let mut session = Session::default();
+    let id = session.open(Source {
+        file: &source,
+        credential: None,
+    })?;
+    let doc = session.document(id)?;
+    let (state, wanted) = changed(doc, &doc.snapshot()?)?;
+    let saved = session.encode(&state, SaveTarget::Original)?;
+    drop(session);
+    drop(source);
+    std::fs::write(&path, saved).unwrap();
+    let found = read(&std::fs::read(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(found?, wanted);
     Ok(())
 }

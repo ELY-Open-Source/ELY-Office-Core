@@ -2,8 +2,11 @@
 #[path = "support/tables.rs"]
 mod tables;
 
-use eoc_text::{Feature, FontIssueKind, Fonts, Ink, Paragraph, Synthesis, TextStyle, is_picture};
-use tables::{rebuilt, words};
+use eoc_text::{
+    Feature, FontIssueKind, Fonts, Ink, OfficeApp, OfficeFonts, Paragraph, Synthesis, TextStyle,
+    is_picture,
+};
+use tables::{rebuilt, renamed, words};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 const HEBREW: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Hebr/font.ttf");
@@ -110,6 +113,37 @@ impl OutlineBuilder for Count {
     fn close(&mut self) {}
 }
 
+/// Word and PowerPoint 16.0.20625 leave "fi" apart and join the letters of an Arabic word.
+#[test]
+fn optional_ligatures_that_are_off_stay_on_in_arabic_text_of_word_and_slides() {
+    let mut fonts = Fonts::default();
+    fonts.add_embedded(ARABIC.into()).unwrap();
+    let off = [*b"liga", *b"clig", *b"calt"].map(|tag| Feature { tag, value: 0 });
+    // Alef, two times lam, shadda, superscript alef and heh.
+    let text = "\u{627}\u{644}\u{644}\u{651}\u{670}\u{647}";
+    let mut letters = |features: &[Feature], word: bool, slide: bool| {
+        let style = TextStyle {
+            features: features.to_vec(),
+            ..TextStyle::default()
+        };
+        let mut page = Paragraph::new(i64::from(i32::MAX), 200_000);
+        page.word_metrics = word;
+        page.slide = slide;
+        let line = fonts
+            .layout(text, &style, &[], &page)
+            .unwrap()
+            .lines
+            .remove(0);
+        let glyphs = line.clusters.iter().map(|cluster| cluster.glyphs.len());
+        glyphs.sum::<usize>()
+    };
+    let joined = letters(&[], false, false);
+    let apart = letters(&off, false, false);
+    assert!(joined < apart, "{joined} {apart}");
+    assert_eq!(letters(&off, true, false), joined);
+    assert_eq!(letters(&off, false, true), joined);
+}
+
 #[test]
 fn a_glyph_that_is_only_a_picture_becomes_a_box_and_is_reported() {
     let face = Face::parse(LATIN, 0).unwrap();
@@ -155,4 +189,35 @@ fn a_glyph_that_is_only_a_picture_becomes_a_box_and_is_reported() {
     };
     assert_eq!(issue.kind, FontIssueKind::MissingGlyph);
     assert_eq!(issue.bytes, 1..2);
+}
+
+/// The fonts that Word, Excel and PowerPoint 16.0.20625 took for a check mark as an emoji with an
+/// aeroplane right behind it, and for the aeroplane alone.
+#[test]
+fn a_sign_right_behind_an_emoji_is_one_too_except_on_slides() {
+    let emoji = renamed(LATIN, &[('\u{2714}', 'a'), ('\u{2708}', 'b')]);
+    let symbol = renamed(LATIN, &[('\u{2714}', 'c'), ('\u{2708}', 'd')]);
+    for app in [OfficeApp::Word, OfficeApp::Excel, OfficeApp::PowerPoint] {
+        let mut fonts = Fonts::default();
+        fonts.add_embedded_as("Calibri", LATIN.into()).unwrap();
+        let emoji = fonts.add_embedded_as("Segoe UI Emoji", emoji.clone().into());
+        let symbol = fonts.add_embedded_as("Segoe UI Symbol", symbol.clone().into());
+        let (emoji, symbol) = (emoji.unwrap()[0], symbol.unwrap()[0]);
+        fonts.follow_office(OfficeFonts::new(app, None));
+        let style = TextStyle {
+            families: vec!["Calibri".into()],
+            ..TextStyle::default()
+        };
+        let mut page = Paragraph::new(i64::from(i32::MAX), 200_000);
+        page.slide = app == OfficeApp::PowerPoint;
+        let mut used = |text: &str| -> Vec<_> {
+            let layout = fonts.layout(text, &style, &[], &page).unwrap();
+            let clusters = layout.lines[0].clusters.iter();
+            clusters.map(|cluster| cluster.font).collect()
+        };
+        let behind = if page.slide { symbol } else { emoji };
+        assert_eq!(used("\u{2714}\u{fe0f}\u{2708}"), [emoji, behind], "{app:?}");
+        assert_eq!(used("\u{2708}"), [symbol], "{app:?}");
+        assert_eq!(used("a\u{2708}")[1], symbol, "{app:?}");
+    }
 }

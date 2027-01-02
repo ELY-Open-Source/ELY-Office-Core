@@ -636,6 +636,55 @@ fn a_pattern_starts_at_the_corner_of_the_slide_and_does_not_turn_with_its_shape(
 }
 
 #[test]
+fn gradients_from_the_inside_reach_the_picture_and_the_pdf() {
+    use eoc_model::{CenterForm, ColorStop};
+    for (form, kind, shadings) in [
+        (CenterForm::Circle, 3, 1),
+        (CenterForm::Ellipse, 3, 1),
+        (CenterForm::Rectangle, 2, 4),
+    ] {
+        let (mut model, [page]) = deck();
+        let fill = Fill::Center {
+            form,
+            focus: [50_000; 4],
+            area: [0; 4],
+            // Three different colors mix evenly.
+            stops: [
+                (0, [0, 0, 0, 255]),
+                (50_000, [100, 0, 50, 255]),
+                (100_000, [200, 0, 100, 255]),
+            ]
+            .map(|(offset, rgba)| ColorStop { offset, rgba })
+            .into(),
+        };
+        solid(
+            &mut model,
+            page,
+            drawing(Shape::Rectangle, 1, 1, 4, 2),
+            BLUE,
+        );
+        let id = model.page_objects().unwrap()[&page][0];
+        let style = DrawingStyle {
+            fill: Some(fill),
+            ..Default::default()
+        };
+        model.set_drawing_style(id, style).unwrap();
+        let snap = snapshot(model);
+        let mut fonts = fonts();
+        let mut output = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
+        let image = output.image(0, 40, [255; 4], &mut || false).unwrap();
+        let red = |x: u32, y: u32| sample(&image, 40 + x, 40 + y)[0];
+        assert!(red(80, 40) < 6, "{form:?}");
+        // Halfway to the right edge: half of the way, or a share of half the diagonal.
+        let half = if form == CenterForm::Circle { 89 } else { 100 };
+        assert!(red(120, 40).abs_diff(half) < 4, "{form:?} {}", red(120, 40));
+        let pdf = pdf(&output);
+        let count = pdf.matches(&format!("/ShadingType {kind}")).count();
+        assert_eq!(count, shadings, "{form:?}");
+    }
+}
+
+#[test]
 fn a_text_box_is_painted_in_its_outline_and_its_text_keeps_to_the_area_for_text() {
     use eoc_model::{Form, FormPath, FormShade, FormStep, Object, Operand};
     let (mut model, [page]) = deck();

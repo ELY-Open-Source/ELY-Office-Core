@@ -2,14 +2,14 @@
 //! out. tests/excel/look/rows.tsv and baselines.tsv hold its answers.
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
     CellDirection, CellVertical, Format, GridTracks, Model, Object, Table, Underline, WorksheetGrid,
 };
-use eoc_render::text_style;
+use eoc_render::{EMU_PER_PT, text_style};
 use eoc_text::{Fonts, PixelMetrics, TextStyle};
 
 use super::{RenderError, Result};
@@ -39,10 +39,60 @@ fn apart(metrics: &PixelMetrics) -> u32 {
     metrics.ascent.saturating_sub(metrics.em)
 }
 
+/// How far a font with leading reaches above its size once half of the leading lies there, doubled. Yu
+/// Gothic is such a font. Others keep all of their leading above the letters.
+fn reach(font: &PixelMetrics) -> Option<u32> {
+    let reach = (2 * font.ascent + font.leading).checked_sub(2 * font.em)?;
+    (font.reduced && font.leading > 0 && reach > 0).then_some(reach)
+}
+
+/// What lies above and below the baseline of a line on paper, without the space beside the text box.
+fn paper_parts(font: &PixelMetrics) -> [u32; 2] {
+    match reach(font) {
+        Some(reach) => [font.em + reach / 2, font.descent + reach / 2],
+        None => [font.ascent + font.leading, font.descent + apart(font)],
+    }
+}
+
+/// The metrics on paper. Letters that fill the size of the font exactly, without any leading, get two units
+/// of it, as those of MS Gothic. bench/office/excel_missing_normal.ps1 showed it at eight sizes.
+fn on_paper(mut font: PixelMetrics) -> PixelMetrics {
+    if font.leading == 0 && font.ascent + font.descent == font.em {
+        font.leading = 2;
+    }
+    font
+}
+
 /// Units of one line of this font on paper, which are also those of a row in it.
 fn paper_line(font: &PixelMetrics) -> u32 {
+    if reach(font).is_some() {
+        return paper_parts(font).iter().sum::<u32>() + PAPER_GAP;
+    }
     let gap = PAPER_GAP.max(font.leading.div_ceil(2));
     font.ascent + font.descent + font.leading + apart(font) + gap
+}
+
+/// A printed line of headings, in units of the page.
+pub(crate) struct HeadingLine {
+    pub height: u32,
+    /// From the upper edge down to the baseline.
+    pub top: u32,
+    pub leading: u32,
+}
+
+pub(crate) fn heading_line(
+    fonts: &Fonts,
+    style: &TextStyle,
+    percent: NonZeroU16,
+) -> Result<HeadingLine> {
+    let size = (style.size_emu * 100 / EMU_PER_PT) as u32;
+    let resolution = PAPER * u32::from(percent.get()) / 100;
+    let font = on_paper(fonts.pixel_metrics(&style.families, style.style, size, resolution)?);
+    Ok(HeadingLine {
+        height: paper_line(&font),
+        top: paper_parts(&font)[0] + PAPER_GAP,
+        leading: font.leading,
+    })
 }
 
 impl FontRow {
@@ -111,7 +161,11 @@ impl RowMetrics {
             let size = size.map_or(USUAL_SIZE, NonZeroU32::get);
             let at =
                 |resolution| fonts.pixel_metrics(&shown.families, shown.style, size, resolution);
-            Ok(FontRow::new(&at(screen)?, at(resolution)?, *line))
+            let mut output = at(resolution)?;
+            if resolution == PAPER {
+                output = on_paper(output);
+            }
+            Ok(FontRow::new(&at(screen)?, output, *line))
         };
         let plain = measure(&key(default, default.bold.unwrap_or_default()))?;
         let mut known = BTreeMap::new();
@@ -169,7 +223,8 @@ impl RowMetrics {
     /// The distance of the baseline from the lower edge of the row.
     fn below(&self, pixels: u32) -> i64 {
         let units = if self.resolution == PAPER {
-            let page = u64::from(self.plain.output.descent + PAPER_GAP);
+            let plain = &self.plain.output;
+            let page = u64::from(paper_parts(plain)[1] + PAPER_GAP);
             let steps = u64::from(self.plain.below + 1);
             (2 * u64::from(pixels) * page + steps) / (2 * steps)
         } else {
@@ -359,11 +414,11 @@ impl RowLines {
             .get(&last)
             .map_or(metrics.plain.below, |part| part[1]);
         let [ascent, descent] = [font.output.ascent, font.output.descent].map(f64::from);
-        // On paper the external leading lies above the letters.
-        let lead = if paper {
-            f64::from(font.output.leading)
+        // On paper the external leading lies above the letters, or half of it.
+        let over = if paper {
+            f64::from(paper_parts(&font.output)[0])
         } else {
-            0.
+            ascent
         };
         let [above, around] = if paper { [8., 4.] } else { [1., 0.] };
         let mut bottom = metrics.below(below);
@@ -377,8 +432,8 @@ impl RowLines {
         }
         LinePlace {
             bottom,
-            top: metrics.length(ascent + lead + above),
-            middle: metrics.length((ascent + lead - descent) / 2. + around),
+            top: metrics.length(over + above),
+            middle: metrics.length((over - descent) / 2. + around),
             pitch: if paper {
                 metrics.length(f64::from(paper_line(&font.output)))
             } else {
@@ -588,6 +643,69 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 130);
+    }
+
+    /// Segoe UI with 9 points is higher above the baseline than its size. The distance is the one that
+    /// bench/office/excel_headings.ps1 shows.
+    #[test]
+    fn what_a_font_has_above_its_size_lies_below_the_printed_baseline_too() {
+        let metrics = |em, ascent, descent| PixelMetrics {
+            em,
+            ascent,
+            descent,
+            ..PixelMetrics::default()
+        };
+        let plain = FontRow::new(&metrics(18, 20, 5), metrics(75, 81, 19), Underline::None);
+        let rows = RowMetrics {
+            screen: SCREEN,
+            resolution: PAPER,
+            plain,
+            fonts: BTreeMap::new(),
+        };
+        assert_eq!(rows.below(plain.below), 29 * 1524);
+        assert_eq!(paper_line(&plain.output), 114);
+    }
+
+    /// Type size in units, ascent, descent and leading of a font, then the height of its rows and the place
+    /// of the baseline below their upper edge in Excel.
+    const GOTHIC: [[u32; 6]; 21] = [
+        [50, 49, 15, 16, 87, 65],
+        [67, 66, 20, 21, 113, 84],
+        [75, 74, 23, 24, 128, 94],
+        [83, 82, 25, 26, 140, 103],
+        [92, 91, 28, 29, 154, 113],
+        [100, 98, 30, 31, 164, 121],
+        [117, 115, 35, 37, 192, 141],
+        [133, 131, 40, 42, 219, 160],
+        [150, 148, 45, 47, 245, 179],
+        [167, 164, 50, 53, 271, 198],
+        [200, 197, 60, 63, 324, 236],
+        [233, 229, 70, 73, 375, 273],
+        [300, 295, 91, 94, 483, 350],
+        [67, 58, 9, 0, 77, 68],
+        [75, 64, 11, 0, 85, 74],
+        [83, 71, 12, 0, 93, 81],
+        [92, 79, 13, 0, 102, 89],
+        [100, 86, 14, 0, 110, 96],
+        [117, 101, 16, 0, 127, 111],
+        [150, 129, 21, 0, 160, 139],
+        [200, 172, 28, 0, 210, 182],
+    ];
+
+    #[test]
+    fn rows_of_yu_gothic_and_ms_gothic_are_as_high_as_in_excel() {
+        for (index, [em, ascent, descent, leading, height, top]) in GOTHIC.into_iter().enumerate() {
+            let font = on_paper(PixelMetrics {
+                em,
+                ascent,
+                descent,
+                leading,
+                reduced: index < 13,
+                ..PixelMetrics::default()
+            });
+            assert_eq!(paper_line(&font), height, "{font:?}");
+            assert_eq!(paper_parts(&font)[0] + PAPER_GAP, top, "{font:?}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 pub(crate) mod cache;
 pub(crate) mod convert;
 pub(crate) mod settings;
+pub(crate) use matrix::anchors;
 pub(crate) use merges::complete as complete_merges;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -11,7 +12,7 @@ use roxmltree::{Attribute, Node};
 
 use super::{OFFICE, TABLE, TEXT, text, units};
 use crate::settle::Waiting;
-use crate::sheet::order;
+use crate::sheet::{order, signs};
 use crate::xml::{Edits, escape};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
@@ -978,6 +979,9 @@ pub(super) fn write(
         *remaining = remaining
             .checked_sub(size_of::<Object>())
             .ok_or(Error::Limit)?;
+        let old = signs::lowered(before, source, old)?;
+        let new = signs::lowered(after, id, new)?;
+        let (old, new) = (old.as_ref(), new.as_ref());
         if !merges::same(old, new) {
             return merges::replace(sheets[index], new, remaining, edits, (after, id));
         }

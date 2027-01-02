@@ -633,13 +633,14 @@ pub(super) fn model(scope: &Scope<'_>, comments: bool, flat: bool) -> Result<(Mo
                 }
                 return Err(Error::Unrepresentable);
             };
-            out.record_cell_note(
+            let note = out.record_cell_note(
                 Comment {
                     target: CommentTarget::Cell(CellAddress { table: new, ..at }),
                     ..from.comment(key)?.clone()
                 },
                 shown,
             )?;
+            out.record_cell_note_box(note, from.cell_note_box(key)?)?;
         }
     }
     Ok((out, tabs))
@@ -661,7 +662,10 @@ fn pivots(
             {
                 continue;
             }
-            let mut kinds = vec![super::SheetDependencyKind::PivotCache(pivot.layout.source)];
+            let mut kinds = Vec::new();
+            if pivot.layout.lost.is_none() {
+                kinds.push(super::SheetDependencyKind::PivotCache(pivot.layout.source));
+            }
             if !scope.whole(pivot.output)? {
                 kinds.push(super::SheetDependencyKind::FormulaRegion);
             }
@@ -679,6 +683,7 @@ fn pivots(
                     table: new,
                     ..pivot.output
                 },
+                body_columns: pivot.body_columns,
                 cache: pivot.cache.clone(),
             });
         }

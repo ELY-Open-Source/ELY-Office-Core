@@ -12,7 +12,7 @@ use super::{
     stacking,
 };
 use crate::chart::odf::write::{error_key, logical};
-use crate::chart::odf::{Plot, usual_view};
+use crate::chart::odf::{Plot, kept_view};
 use crate::chart::reference;
 use crate::odf::paragraph;
 use crate::xml::escape;
@@ -384,8 +384,13 @@ fn plot_area(source: &Chart, plot: &Plot) -> Result<Look> {
         let stored = settings.gap_width.iter().any(Option::is_some);
         chart(&mut look, "group-bars-per-axis", stored);
     }
-    if !settings.first_angle.is_multiple_of(360) {
-        let offset = (450 - i32::from(settings.first_angle)).rem_euclid(360);
+    let disc = settings.view.filter(|_| {
+        let mut kinds = source.series.iter().map(|s| s.kind);
+        kinds.all(|kind| kind == ChartKind::Pie)
+    });
+    let first = disc.map_or(settings.first_angle, |view| view.rotation);
+    if !first.is_multiple_of(360) {
+        let offset = (450 - i32::from(first)).rem_euclid(360);
         chart(&mut look, "angle-offset", offset);
     }
     if let Some(size) = settings.hole_size {
@@ -395,10 +400,10 @@ fn plot_area(source: &Chart, plot: &Plot) -> Result<Look> {
         chart(&mut look, "lines", true);
     }
     if let Some(view) = settings.view {
-        refuse(view != usual_view(view.rows))?;
+        refuse(Some(view) != kept_view(source))?;
         chart(&mut look, "three-dimensional", true);
         chart(&mut look, "deep", view.rows);
-        chart(&mut look, "right-angled-axes", true);
+        chart(&mut look, "right-angled-axes", disc.is_none());
     }
     Ok(look)
 }

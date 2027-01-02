@@ -592,6 +592,29 @@ fn slicer_frame<'a, 'i>(anchor: Node<'a, 'i>, x: &str) -> Option<Node<'a, 'i>> {
 
 type Placed<'a, 'i> = (Node<'a, 'i>, DrawingAnchor, Node<'a, 'i>);
 
+/// The corners of the boxes of notes by their numbers.
+pub(super) fn note_boxes(book: &Opc<'_>, part: &str) -> Result<BTreeMap<String, [CellPoint; 2]>> {
+    let doc = xml::parse(book.xml(part)?)?;
+    let x = namespace(book.class);
+    let mut found = BTreeMap::new();
+    for entry in doc.root_element().children().filter(|n| is_note_box(*n)) {
+        let named = |n: &Node<'_, '_>| n.has_tag_name((x, "cNvPr"));
+        let number = entry
+            .descendants()
+            .find(named)
+            .and_then(|n| n.attribute("id"));
+        let place = entry
+            .descendants()
+            .find(|n| n.has_tag_name((x, "twoCellAnchor")));
+        if let (Some(number), Some(place)) = (number, place)
+            && let Some(DrawingAnchor::Cells(corners)) = anchor(place, x)?
+        {
+            found.insert(number.to_owned(), corners);
+        }
+    }
+    Ok(found)
+}
+
 /// The box of a note, which a strict workbook of Excel repeats for readers without VML.
 fn is_note_box(node: Node<'_, '_>) -> bool {
     node.has_tag_name((xml::MC, "AlternateContent"))
@@ -833,6 +856,13 @@ pub(super) fn read(
         named.then(|| Arc::new(ChartTheme { theme, scripts }))
     });
     let slicers = slicers::read(book, path, sheets)?;
+    let own_looks = if slicers.is_empty() {
+        BTreeMap::new()
+    } else {
+        let styles = book.styles()?;
+        let root = styles.as_ref().map(roxmltree::Document::root_element);
+        slicers::looks(root, &super::styles::Colors::read(book, root)?)?
+    };
     let timelines = slicers::timelines(book, path, sheets)?;
     let names = book
         .xml(&part)?
@@ -879,7 +909,8 @@ pub(super) fn read(
             if let Some(shown) = slicers::shown(object) {
                 let found = match shown {
                     Shown::Slicer(name) => slicers.get(name).map(|slicer| {
-                        let drawn = eoc_table::slicers::draws_style(&slicer.style);
+                        let drawn = eoc_table::slicers::draws_style(&slicer.style)
+                            || own_looks.contains_key(&slicer.style);
                         (SheetGraphic::Slicer(slicer.clone().into()), drawn)
                     }),
                     Shown::Timeline(name) => timelines.get(name).map(|timeline| {

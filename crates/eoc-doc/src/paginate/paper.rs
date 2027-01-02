@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use eoc_model::{Alignment, Object, ObjectId, ReferenceKind, Section, SectionBreak, Shared};
 
@@ -67,7 +68,7 @@ impl Pager<'_> {
             self.options.review_view(),
         );
         self.pages.push(sheet);
-        Ok(())
+        self.make_room()
     }
 
     pub(super) fn next_column(&mut self) -> Result<()> {
@@ -144,6 +145,7 @@ impl Pager<'_> {
             }
             self.layout = layout;
             if !next_column {
+                self.make_room()?;
                 self.begin_region(occupied, 0);
                 self.previous = previous;
                 if joined && self.layout.columns.len() > 1 {
@@ -178,7 +180,8 @@ impl Pager<'_> {
             };
             let variant = if section.different_first && self.starts[&owner] == page.physical {
                 2
-            } else if section.different_even && page.physical.is_multiple_of(2) {
+            } else if section.different_even && self.ordinal(owner, page.physical).is_multiple_of(2)
+            {
                 1
             } else {
                 0
@@ -223,7 +226,7 @@ impl Pager<'_> {
         Ok(names)
     }
 
-    fn references(&self) -> Result<BTreeMap<String, String>> {
+    pub(super) fn references(&self) -> Result<BTreeMap<String, String>> {
         let names = self.active_fields()?;
         let mut values = BTreeMap::new();
         if names.is_empty() {
@@ -299,7 +302,12 @@ impl Pager<'_> {
         Ok(texts)
     }
 
-    pub(super) fn running_text(&mut self, index: usize, text: PageText) -> Result<()> {
+    pub(super) fn running_text(
+        &mut self,
+        index: usize,
+        text: PageText,
+        references: &Arc<BTreeMap<String, String>>,
+    ) -> Result<()> {
         self.pages[index].displayed = text.displayed;
         self.pages[index].in_section = text.in_section;
         let Some(owner) = self.pages[index]
@@ -315,10 +323,32 @@ impl Pager<'_> {
             .section
             .as_deref()
             .unwrap_or(&default);
+        let printed = if self.model.has_running_stories() {
+            let same = |page: &&OutputPage| page.section == Some(owner);
+            let end = self.pages[index..].iter().take_while(same).count() as u32;
+            let numbers = super::running::Numbers {
+                page: (text.ordinal, section.number_format),
+                total: self.pages.len() as u32,
+                section: text.in_section + end.saturating_sub(1),
+                date: self.options.date.clone(),
+                references: Arc::clone(references),
+            };
+            self.print_stories(index, numbers)?
+        } else {
+            [false; 2]
+        };
+        let shown = [
+            printed[0] || !text.header.is_empty(),
+            printed[1] || !text.footer.is_empty(),
+        ];
+        self.edge_page(index, section, shown)?;
         let paper = page_layout(section, self.pages[index].physical)?;
         let x = emu(paper.body_x.start)..emu(paper.body_x.end);
-        for (value, header) in [(text.header, true), (text.footer, false)] {
-            if value.is_empty() {
+        for ((value, header), printed) in [(text.header, true), (text.footer, false)]
+            .into_iter()
+            .zip(printed)
+        {
+            if value.is_empty() || printed {
                 continue;
             }
             self.charge(value.len())?;

@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use super::lexer::{Kind, Syntax, quoted, scan};
 use super::operators::{self, Operators};
-use super::reference::{Read, Taken, name_char};
+use super::reference::{Read, name_char};
 use super::storage::bare_name;
 use super::{
     Binary, Endpoint, ErrorKind, ExpressionKind, Formula, Reference, Result, Target, error, limit,
@@ -91,7 +91,6 @@ fn area(source: &str, start: usize) -> Result<Read> {
         end_sheet,
         workbook,
         target: Target::Cells { first, last },
-        taken: Taken::Whole,
     })))
 }
 
@@ -137,7 +136,6 @@ pub(super) fn reference(source: &str, start: usize) -> Result<Read> {
         end_sheet: None,
         workbook,
         target: Target::Name(name),
-        taken: Taken::Whole,
     })))
 }
 

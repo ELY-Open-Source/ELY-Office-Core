@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use eoc_model::{
     CellAddress, Document, Model, ModelError, Object, ObjectId, PivotField, PivotItem, PivotLayout,
-    PivotSource, PivotTable, SheetGraphic, SlicerSource, Snapshot, Table, Transaction,
+    PivotSource, PivotTable, SheetDrawing, SheetGraphic, SlicerSource, Snapshot, Table,
+    Transaction,
 };
 
-use super::Result;
-use super::pivots::{Recheck, check_gaps, failed, field, freed, reports};
+use super::pivots::{Own, Recheck, check_gaps, failed, freed, own, reports, rest};
+use super::{Result, drop_object};
 use crate::pivot;
 use crate::workbook::table;
 
@@ -71,6 +72,10 @@ pub(crate) fn controls<'m>(
 /// The pivot tables that a slicer or timeline can control: all on the records of those it has.
 pub fn connections(model: &Model, sheet: ObjectId, index: usize) -> Result<Vec<Connection>> {
     let (_, source, _) = found(model, sheet, index)?;
+    // Excel connects an object that has lost its pivot tables to no other one.
+    if source.rest.is_some() {
+        return Ok(Vec::new());
+    }
     let first = *reports(model, source)
         .first()
         .ok_or(ModelError::InvalidLocation)?;
@@ -90,33 +95,15 @@ fn at(model: &Model, anchor: CellAddress) -> Result<&PivotTable> {
     found.ok_or(ModelError::InvalidCell(anchor))
 }
 
-/// The chosen values of a field. A group on the same field names its labels and not the values.
-fn included(layout: &PivotLayout, own: u32) -> Option<&Vec<PivotItem>> {
-    let mut fields = layout
-        .placed()
-        .filter(|field| field.field == own && !grouped(field));
+/// The chosen values of a field, or labels of a group. All reports on the same records share the groups.
+fn included<'a>(layout: &'a PivotLayout, own: &Own) -> Option<&'a Vec<PivotItem>> {
+    let mut fields = layout.placed().filter(|field| own.is(field));
     fields.find_map(|field| field.include.as_ref())
 }
 
-fn grouped(field: &PivotField) -> bool {
-    field.group.is_some() || field.texts.is_some()
-}
-
-fn include(layout: &mut PivotLayout, own: u32, items: Option<&Vec<PivotItem>>) -> Result<()> {
-    if layout.placed().all(|field| field.field != own) {
-        layout.filters.push(PivotField::new(own));
-    }
-    let axes = [
-        &mut layout.rows,
-        &mut layout.columns,
-        &mut layout.pages,
-        &mut layout.filters,
-    ];
-    let fields = axes.into_iter().flatten();
-    for field in fields.filter(|field| field.field == own) {
-        if grouped(field) {
-            return Err(ModelError::InvalidLocation);
-        }
+fn include(layout: &mut PivotLayout, own: &Own, items: Option<&Vec<PivotItem>>) -> Result<()> {
+    own.take_part(layout)?;
+    for field in own.places(layout) {
         field.include = items.cloned();
     }
     Ok(())
@@ -138,7 +125,7 @@ pub fn connect(
         return Err(ModelError::InvalidLocation);
     }
     let first = *old.first().ok_or(ModelError::InvalidLocation)?;
-    let own = field(first, fields)?;
+    let own = own(first, fields)?;
     let wanted: BTreeSet<_> = pivots.iter().copied().collect();
     let known: BTreeSet<_> = old.iter().map(|pivot| pivot.layout.anchor).collect();
     let mut next = fields.clone();
@@ -151,17 +138,19 @@ pub fn connect(
             next.pivots.push((pivot.layout.anchor.table, name));
         } else {
             released.push(pivot.layout.anchor);
-            layouts.push(freed(pivot, own, timed));
+            layouts.push(freed(pivot, &own, timed));
         }
     }
-    let chosen = included(&first.layout, own);
-    let days = first.layout.dates.iter().find(|dates| dates.field == own);
+    let chosen = included(&first.layout, &own);
+    let mut days = first.layout.dates.iter();
+    let days = days.find(|dates| dates.field == own.field);
     let mut joined = Vec::new();
     for anchor in wanted.difference(&known) {
         let pivot = at(model, *anchor)?;
         let place = PivotSource {
             pivots: vec![(anchor.table, pivot.layout.name.clone())],
             field: fields.field.clone(),
+            rest: None,
         };
         if !Arc::ptr_eq(&pivot.cache, &first.cache) || controls(model, &place, timed).is_some() {
             return Err(ModelError::InvalidLocation);
@@ -169,13 +158,11 @@ pub fn connect(
         let mut layout = pivot.layout.clone();
         if timed {
             // A timeline needs its field among the filters, as a slicer does.
-            if layout.placed().all(|field| field.field != own) {
-                layout.filters.push(PivotField::new(own));
-            }
-            layout.dates.retain(|dates| dates.field != own);
+            own.take_part(&mut layout)?;
+            layout.dates.retain(|dates| dates.field != own.field);
             layout.dates.extend(days.cloned());
         } else {
-            include(&mut layout, own, chosen)?;
+            include(&mut layout, &own, chosen)?;
         }
         next.pivots.extend(place.pivots);
         joined.push(*anchor);
@@ -196,6 +183,51 @@ pub fn connect(
         Ok(())
     });
     pivot::update_with(doc, source, layouts, Some(also)).map_err(failed)
+}
+
+/// Releases the pivot tables of a worksheet that is about to be deleted. Objects elsewhere that have no
+/// other one keep their choice and go on without.
+pub(crate) fn leave(tx: &mut Transaction<'_>, gone: ObjectId) -> Result<()> {
+    let model = tx.model();
+    let mut next = BTreeMap::new();
+    let name = &model.sheet(gone).ok_or(ModelError::InvalidLocation)?.name;
+    for (cache, source, _) in objects(model) {
+        let mut left = source.clone();
+        left.pivots.retain(|(sheet, _)| *sheet != gone);
+        if left.pivots.is_empty() && !source.pivots.is_empty() {
+            let drawings = sheets(model).flat_map(|(_, sheet)| sheet.drawings());
+            let mut slicers = drawings.filter_map(|drawing| match &drawing.graphic {
+                SheetGraphic::Slicer(slicer) => Some(&**slicer),
+                _ => None,
+            });
+            let slicer = slicers.find(|slicer| slicer.cache == cache);
+            left.rest = Some(Arc::new(rest(model, source, slicer)?));
+        }
+        // The records stay, as in a report whose source goes.
+        if let Some(rest) = &mut left.rest
+            && let Some(report) = &rest.report
+            && report.layout.lost.is_none()
+            && report.layout.source.table == gone
+        {
+            let mut report = PivotTable::clone(report);
+            pivot::part(&mut report.layout, table(model, gone)?, name);
+            Arc::make_mut(rest).report = Some(Arc::new(report));
+        }
+        if left != *source {
+            next.insert(cache.to_owned(), left);
+        }
+    }
+    for (cache, source) in next {
+        relink(tx, &cache, &source)?;
+    }
+    Ok(())
+}
+
+/// Whether the choice of this object can outlive the pivot tables of a worksheet.
+pub(crate) fn outlives(model: &Model, drawing: &SheetDrawing, gone: ObjectId) -> bool {
+    object(&drawing.graphic).is_some_and(|(_, source, _)| {
+        source.pivots.iter().any(|(sheet, _)| *sheet != gone) || rest(model, source, None).is_ok()
+    })
 }
 
 /// Slicers and timelines find their pivot tables by name, so they follow a new one.
@@ -224,7 +256,7 @@ pub(crate) fn rename_reports(
 }
 
 /// Gives every object of a cache another source.
-fn relink(tx: &mut Transaction<'_>, cache: &str, source: &PivotSource) -> Result<()> {
+pub(super) fn relink(tx: &mut Transaction<'_>, cache: &str, source: &PivotSource) -> Result<()> {
     let ids: Vec<_> = sheets(tx.model()).map(|(id, _)| id).collect();
     for id in ids {
         let old = table(tx.model(), id)?;
@@ -251,6 +283,56 @@ fn relink(tx: &mut Transaction<'_>, cache: &str, source: &PivotSource) -> Result
     Ok(())
 }
 
+/// Removes the slicers on groups of these pivot tables that are dissolved, as Excel does.
+pub(crate) fn ungrouped(
+    tx: &mut Transaction<'_>,
+    pivots: &[(ObjectId, String)],
+    groups: &[String],
+) -> Result<()> {
+    let lost = |drawing: &SheetDrawing| {
+        let found = object(&drawing.graphic);
+        found.is_some_and(|(_, source, timed)| {
+            !timed
+                && groups.contains(&source.field.to_lowercase())
+                && source.pivots.iter().any(|pivot| pivots.contains(pivot))
+        })
+    };
+    let next = |model: &Model| {
+        let mut all = sheets(model);
+        all.find_map(|(id, sheet)| Some((id, sheet.drawings().iter().position(lost)?)))
+    };
+    while let Some((sheet, index)) = next(tx.model()) {
+        drop_object(tx, sheet, index)?;
+    }
+    Ok(())
+}
+
+/// A field that leaves the axes goes on taking part in the filters while an object controls it.
+fn stay(model: &Model, layout: &mut PivotLayout) {
+    let Ok(before) = at(model, layout.anchor) else {
+        return;
+    };
+    let name = (layout.anchor.table, before.layout.name.clone());
+    for (_, source, _) in objects(model).filter(|(_, source, _)| source.pivots.contains(&name)) {
+        let Ok(own) = own(before, source) else {
+            continue;
+        };
+        let old = &before.layout;
+        let axes = old.rows.iter().chain(&old.columns).chain(&old.pages);
+        let left = axes.into_iter().find(|field| own.is(field));
+        let Some(left) = left.filter(|_| !layout.placed().any(|field| own.is(field))) else {
+            continue;
+        };
+        layout.filters.push(PivotField {
+            group: left.group.clone(),
+            texts: left.texts.clone(),
+            include: left.include.clone(),
+            captions: left.captions.clone(),
+            ..PivotField::new(left.field)
+        });
+    }
+}
+
 /// Whether an object that controls this pivot table also controls another one.
 pub(crate) fn controls_others(model: &Model, pivot: &PivotTable) -> bool {
     let name = (pivot.layout.anchor.table, pivot.layout.name.clone());
@@ -259,6 +341,9 @@ pub(crate) fn controls_others(model: &Model, pivot: &PivotTable) -> bool {
 
 /// Adds the pivot tables that are connected to changed ones. A choice in one of them counts for all.
 pub(crate) fn spread(model: &Model, mut layouts: Vec<PivotLayout>) -> Result<Vec<PivotLayout>> {
+    for layout in &mut layouts {
+        stay(model, layout);
+    }
     let mut changes = Vec::new();
     for layout in &layouts {
         let Ok(before) = at(model, layout.anchor) else {
@@ -273,37 +358,32 @@ pub(crate) fn spread(model: &Model, mut layouts: Vec<PivotLayout>) -> Result<Vec
             if layout.source != before.layout.source {
                 return Err(ModelError::InvalidCell(layout.anchor));
             }
-            let Some(own) = before.cache.position(&source.field) else {
+            let Ok(own) = own(before, source) else {
                 continue;
             };
             let dates = |layout: &PivotLayout| {
                 let mut all = layout.dates.iter();
-                all.find(|dates| dates.field == own).cloned()
+                all.find(|dates| dates.field == own.field).cloned()
             };
-            let (items, days) = (included(layout, own).cloned(), dates(layout));
+            let (items, days) = (included(layout, &own).cloned(), dates(layout));
             let same = if timed {
                 days == dates(&before.layout)
             } else {
-                items.as_ref() == included(&before.layout, own)
+                items.as_ref() == included(&before.layout, &own)
             };
-            // A field that leaves the axes takes its choice along.
-            let values = |field: &PivotField| field.field == own && !grouped(field);
-            let gone = !timed && !layout.placed().any(values);
+            // Without its field a report has no choice that counts for the others.
+            let gone = !timed && !layout.placed().any(|field| own.is(field));
             if !same && !gone {
                 changes.push((source, timed, own, items, days, &before.cache));
             }
         }
     }
     let given: BTreeSet<_> = layouts.iter().map(|layout| layout.anchor).collect();
-    let labelled = |pivot: &PivotTable, own: u32| {
-        let mut fields = pivot.layout.placed().filter(|field| field.field == own);
-        !fields.all(|field| !grouped(field))
-    };
     for (source, timed, own, items, days, cache) in changes {
         for pivot in reports(model, source) {
-            // The items of a group are its labels, and a given layout stays as it was given.
+            // A given layout stays as it was given.
             let shares = Arc::ptr_eq(&pivot.cache, cache);
-            if given.contains(&pivot.layout.anchor) || !shares || !timed && labelled(pivot, own) {
+            if given.contains(&pivot.layout.anchor) || !shares {
                 continue;
             }
             let place = layouts
@@ -315,10 +395,10 @@ pub(crate) fn spread(model: &Model, mut layouts: Vec<PivotLayout>) -> Result<Vec
             });
             let layout = &mut layouts[place];
             if timed {
-                layout.dates.retain(|dates| dates.field != own);
+                layout.dates.retain(|dates| dates.field != own.field);
                 layout.dates.extend(days);
             } else {
-                include(layout, own, items.as_ref())?;
+                include(layout, &own, items.as_ref())?;
             }
         }
     }

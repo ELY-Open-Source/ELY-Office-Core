@@ -343,23 +343,26 @@ fn remove(mut nodes: Vec<Node<'_, '_>>, edits: &mut Edits) -> Result<()> {
     Ok(())
 }
 
+// The model keeps a bar next to its extension, a file has all extensions behind the other rules.
 fn ordered(data: &SheetAnnotations) -> Vec<&SheetRule> {
-    let mut rules: Vec<_> = data.rules.iter().collect();
-    rules.sort_by_key(|r| {
-        let priority = if let RuleSettings::Conditional(options) = &r.settings {
-            options.priority
-        } else {
-            0
-        };
+    fn place(rule: &SheetRule) -> (bool, bool, u32, [u32; 4], &[String]) {
+        let priority = rule.settings.priority().unwrap_or(0);
+        let range = rule.range;
         (
-            r.kind == RuleKind::Validation,
+            rule.kind == RuleKind::Validation,
+            rule.settings.is_extension(),
             priority,
-            r.range.first_row,
-            r.range.first_column,
-            r.range.row_count,
-            r.range.column_count,
+            [
+                range.first_row,
+                range.first_column,
+                range.row_count,
+                range.column_count,
+            ],
+            &rule.formulas,
         )
-    });
+    }
+    let mut rules: Vec<_> = data.rules.iter().collect();
+    rules.sort_by(|a, b| place(a).cmp(&place(b)));
     rules
 }
 
@@ -477,6 +480,6 @@ pub(super) fn patch<'a>(
         return Err(Error::Unrepresentable);
     }
     output = native::add(output, target, styles)?;
-    verify(model, id, &output, target, styles)?;
+    verify(model, id, &output, &native::completed(target), styles)?;
     Ok(output)
 }

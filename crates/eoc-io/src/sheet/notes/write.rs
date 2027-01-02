@@ -18,6 +18,7 @@ fn item(model: &Model, id: CommentId) -> Result<Item<'_>> {
         data,
         thread: model.comment_thread(id)?,
         visible: model.cell_note_visible(id)?,
+        place: model.cell_note_box(id)?,
         ids: [id, model.comment_source(id)?.unwrap_or(id)],
     })
 }

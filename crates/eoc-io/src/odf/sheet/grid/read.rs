@@ -42,12 +42,16 @@ fn tracks<'a>(
             _ => return Err(Error::InvalidXml),
         }
         if let Some(name) = node.attribute((TABLE, "style-name"))
+            && !name.starts_with(styles::DEFAULT_RUN)
             && let Some(size) = catalog.size(spec.family, Some(name))?
-            && (Some(size) != values.default_size()
-                || default.is_some() && !name.starts_with(styles::DEFAULT_RUN))
+            && (default.is_some() || Some(size) != values.default_size())
         {
             charge(remaining)?;
             values.set_size(span.clone(), Some(size))?;
+            if spec.family == ROW && catalog.fitted(name)? {
+                charge(remaining)?;
+                values.set_fitted(span.clone())?;
+            }
         }
         if spec.family == COLUMN {
             push(

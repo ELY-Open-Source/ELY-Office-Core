@@ -262,8 +262,36 @@ fn bodies_their_view_and_the_names_of_their_rows_roundtrip() -> Result<()> {
         assert_eq!(read_ooxml(&xml, &sheets)?, chart);
         let seen = xml.replace(r#"<c:rAngAx val="1"/>"#, r#"<c:rAngAx val="0"/>"#);
         assert_ne!(seen, xml);
-        assert_eq!(read_ooxml(&seen, &sheets), Err(Error::Unsupported));
+        let mut free = chart.clone();
+        free.look.view = free.look.view.map(|view| View3d {
+            right_angled: false,
+            perspective: 30,
+            ..view
+        });
+        assert_eq!(read_ooxml(&seen, &sheets)?, free);
     }
+    Ok(())
+}
+
+#[test]
+fn a_pie_with_depth_roundtrips_and_a_flat_one_has_no_view() -> Result<()> {
+    let (mut model, source) = fixture()?;
+    let sheets = [(source, "1")];
+    let mut chart = Chart::new("1".into(), vec![series(source, Pie)]);
+    chart.look.view = Some(View3d {
+        elevation: 45,
+        rotation: 120,
+        height: Some(60),
+        ..View3d::default()
+    });
+    let id = model.insert(Object::Chart(chart.clone()))?;
+    let snapshot = Document::new(model)?.snapshot()?;
+    let xml = write_ooxml(&snapshot, id, &sheets, Transitional, None)?;
+    assert_eq!(xml.matches("<c:pie3DChart>").count(), 1);
+    assert!(!xml.contains("firstSliceAng") && !xml.contains("<c:pieChart>"));
+    assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+    let flat = xml.replace("c:pie3DChart>", "c:pieChart>");
+    assert!(read_ooxml(&flat, &sheets).is_err());
     Ok(())
 }
 
@@ -761,6 +789,23 @@ fn places_of_points_with_a_text_are_stored_as_text_and_a_missing_error_stays() -
         let pair = ((&chart, Some(&data[..])), (&titled, &data[..]));
         let patched = patch(&stored, pair.0, pair.1, &target)?;
         assert_eq!(patched.replace("<a:t>2</a:t>", "<a:t>1</a:t>"), stored);
+    }
+    Ok(())
+}
+
+#[test]
+fn scattered_points_without_places_roundtrip() -> Result<()> {
+    let (mut model, source) = fixture()?;
+    let sheets = [(source, "1")];
+    let mut item = series(source, Scatter);
+    item.categories = None;
+    let chart = Chart::new("1".into(), vec![item]);
+    let id = model.insert(Object::Chart(chart.clone()))?;
+    let snapshot = Document::new(model)?.snapshot()?;
+    for class in [Strict, Transitional] {
+        let xml = write_ooxml(&snapshot, id, &sheets, class, None)?;
+        assert!(!xml.contains("<c:xVal>") && xml.contains("<c:yVal>"));
+        assert_eq!(read_ooxml(&xml, &sheets)?, chart);
     }
     Ok(())
 }

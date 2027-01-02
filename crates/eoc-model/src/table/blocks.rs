@@ -276,6 +276,31 @@ impl Table {
         Ok(())
     }
 
+    pub(crate) fn can_delete_cell(&self, row: u32, column: u32) -> bool {
+        self.clone().delete_block_cell(row, column).is_ok()
+    }
+
+    /// Deletes one cell, and the rest of its row moves up.
+    pub(crate) fn delete_block_cell(&mut self, row: u32, column: u32) -> Result<(), TableError> {
+        let mut pieces = Pieces::new(self)?;
+        let left = pieces.edges[column as usize];
+        let found = |cell: &Piece| cell.rows == (row..row + 1) && cell.left == left;
+        let gone = pieces.cells.iter().position(found);
+        let gone = pieces
+            .cells
+            .remove(gone.ok_or(TableError::InvalidCell { row, column })?);
+        let width = (gone.right - gone.left) as i64;
+        pieces.shift(|at, cell| {
+            if at == row && cell.left >= gone.right {
+                -width
+            } else {
+                0
+            }
+        })?;
+        *self = pieces.build()?;
+        Ok(())
+    }
+
     /// Gives new rows the cells of an old row.
     pub(super) fn fill_rows(
         &mut self,

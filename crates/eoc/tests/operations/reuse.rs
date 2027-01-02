@@ -118,6 +118,7 @@ impl Slide {
                 offset_emu: [6 * PX as i64; 2],
                 blur_emu: 4 * PX,
                 rgba: [0, 0, 0, 200],
+                ..Shadow::default()
             }),
             ..DrawingStyle::default()
         };

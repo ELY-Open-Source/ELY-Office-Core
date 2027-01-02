@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use eoc_model::{
     CellAddress, CellRange, DiagnosticKind, KeptPivot, Location, Model, Object, ObjectId,
-    PivotCache, PivotFormula, PivotGroup, PivotItem, PivotTable, PivotTexts,
+    PivotCache, PivotFormula, PivotGroup, PivotItem, PivotLost, PivotTable, PivotTexts,
 };
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
@@ -26,11 +26,13 @@ use roxmltree::Node;
 use super::{area, child, children, constraints::flag, decode_name, number, region, root};
 use crate::opc::{Opc, pivot::PartsRef};
 use crate::{Error, Result, xml};
-pub(super) use write::{convert, write};
+pub(super) use write::{convert, detached, write};
 
 struct Bound {
     source: CellRange,
     source_name: Option<String>,
+    /// Set when this workbook has no worksheet for the source.
+    lost: Option<PivotLost>,
     cache: Arc<PivotCache>,
     fields: Vec<Field>,
 }
@@ -59,6 +61,26 @@ impl Field {
             &self.raw
         }
     }
+}
+
+/// The cache part of the report with this anchor on a worksheet of the file.
+pub(super) fn definition_at(
+    book: &Opc<'_>,
+    path: &str,
+    anchor: CellAddress,
+) -> Result<Option<String>> {
+    for parts in crate::opc::pivot::list(book, path)? {
+        let doc = xml::parse(book.xml(&parts.table)?)?;
+        if origin(output(anchor.table, doc.root_element())?) == anchor {
+            return Ok(Some(parts.definition));
+        }
+    }
+    Ok(None)
+}
+
+/// The code of a number format in the styles of the workbook.
+pub(super) fn format_code(book: &Opc<'_>, system: DateSystem, id: u32) -> Result<Option<String>> {
+    show::Formats::read(book, system)?.code(id)
 }
 
 fn attr<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str> {
@@ -141,6 +163,13 @@ fn excel(node: Node<'_, '_>) -> bool {
     node.has_attribute("createdVersion")
 }
 
+/// The columns of the table without its filters.
+fn table_width(node: Node<'_, '_>) -> Result<u32> {
+    let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
+    let (_, columns) = area(attr(location, "ref")?)?;
+    Ok(columns.end - columns.start)
+}
+
 fn output(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
     let mut output = range(table, location)?;
@@ -154,6 +183,11 @@ fn output(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
     if filters <= output.first_row {
         output.first_row -= filters;
         output.row_count += filters;
+    }
+    if excel(node) {
+        let columns = location.attribute("colPageCount").map(number).transpose()?;
+        let width = columns.unwrap_or(0).saturating_mul(3).saturating_sub(1);
+        output.column_count = output.column_count.max(width);
     }
     Ok(output)
 }
@@ -231,6 +265,7 @@ impl Reader<'_, '_> {
         Ok(PivotTable {
             layout,
             output,
+            body_columns: table_width(node)?,
             cache: Arc::clone(&bound.cache),
         })
     }
@@ -238,18 +273,23 @@ impl Reader<'_, '_> {
     /// What is known of a report that is only kept. None when its source is not in this workbook.
     fn kept(&self, model: &Model, parts: &PartsRef, output: CellRange) -> Option<KeptPivot> {
         let part = parts.definition.as_str();
-        let (source, source_name, cache) = if let Some(bound) = self.caches.get(part) {
+        let (mut source, source_name, lost, cache) = if let Some(bound) = self.caches.get(part) {
             let cache = bound.cache.available().then(|| Arc::clone(&bound.cache));
-            (bound.source, bound.source_name.clone(), cache)
+            let lost = bound.lost.is_some();
+            (bound.source, bound.source_name.clone(), lost, cache)
         } else {
             let doc = xml::parse(self.book.xml(part).ok()?).ok()?;
-            let (source, name) = cache::place(self, model, doc.root_element()).ok()?;
-            (source, name, None)
+            let place = cache::place(self, model, doc.root_element()).ok()?;
+            (place.source, place.name, place.lost.is_some(), None)
         };
+        if lost {
+            source.table = output.table;
+        }
         Some(KeptPivot {
             output,
             source,
             source_name,
+            lost,
             part: part.into(),
             cache,
         })
@@ -273,6 +313,7 @@ pub(super) fn read(
         loaded: BTreeMap::new(),
     };
     let mut formatted = false;
+    let mut held = super::slicers::Held::new();
     for &(id, path) in sheets {
         let entries = crate::opc::pivot::list(book, path)?;
         if entries.is_empty() {
@@ -282,6 +323,7 @@ pub(super) fn read(
             formatted = true;
             reader.formats = show::Formats::read(book, reader.system)?;
             reader.loaded = loaded(book, model, paths)?;
+            held = super::slicers::held(book)?;
         }
         let mut reports = Vec::new();
         let mut looks = Vec::new();
@@ -291,7 +333,13 @@ pub(super) fn read(
             let area = output(id, node)?;
             looks.extend(look::read(node, reader.remaining)?);
             match reader.open(model, &parts, node, area) {
-                Ok(pivot) => reports.push(pivot),
+                Ok(mut pivot) => {
+                    filters::rest(&mut pivot, |name, field, timed| {
+                        let [name, field] = [name, field].map(str::to_lowercase);
+                        held.contains(&(path.clone(), name, field, timed))
+                    });
+                    reports.push(pivot);
+                }
                 Err(Error::Unsupported) => {
                     model.report(DiagnosticKind::UnsupportedObject, Location::Cells(area))?;
                     if let Some(pivot) = reader.kept(model, &parts, area) {

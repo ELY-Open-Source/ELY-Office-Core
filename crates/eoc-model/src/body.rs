@@ -14,7 +14,7 @@ fn length(model: &Model, id: ObjectId) -> Result<usize> {
     Ok(EditTarget::Object(id).text(model)?.len())
 }
 
-fn pictures(model: &Model, paragraph: ObjectId) -> Result<Vec<(ObjectId, usize)>> {
+pub(crate) fn pictures(model: &Model, paragraph: ObjectId) -> Result<Vec<(ObjectId, usize)>> {
     let mut found = Vec::new();
     for id in model.dependents(paragraph)? {
         if let Some((owner, at)) = model.picture_anchor(id)?
@@ -28,7 +28,7 @@ fn pictures(model: &Model, paragraph: ObjectId) -> Result<Vec<(ObjectId, usize)>
 }
 
 /// What belongs to the text of a paragraph, with places counted from its start.
-struct Piece {
+pub(crate) struct Piece {
     text: String,
     formats: Vec<TextFormat>,
     characters: Vec<CharacterStyle>,
@@ -39,7 +39,7 @@ struct Piece {
 
 impl Piece {
     /// Text with its marks from a byte on. Links go on behind it, other ranges must not cross it.
-    fn behind(model: &Model, id: ObjectId, at: usize) -> Result<Self> {
+    pub(crate) fn behind(model: &Model, id: ObjectId, at: usize) -> Result<Self> {
         let text = EditTarget::Object(id).text(model)?;
         let props = model.paragraph_properties(id)?;
         let part = |bytes: &Range<usize>| {
@@ -105,8 +105,12 @@ impl Piece {
         })
     }
 
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
     /// Adds the marks to those of a paragraph that now ends with this text.
-    fn marks(self, props: &mut ParagraphProperties, at: usize) -> Vec<TextFormat> {
+    pub(crate) fn marks(self, props: &mut ParagraphProperties, at: usize) -> Vec<TextFormat> {
         let moved = |bytes: Range<usize>| bytes.start + at..bytes.end + at;
         (props.characters).extend(self.characters.into_iter().map(|s| CharacterStyle {
             bytes: moved(s.bytes),
@@ -153,6 +157,31 @@ impl Model {
     }
 }
 
+/// Makes one link and one span of a style again of the halves on both sides of a byte.
+fn mend(props: &mut ParagraphProperties, at: usize) {
+    let links = &mut props.references;
+    let is_link = |r: &TextReference| matches!(r.kind, ReferenceKind::Hyperlink(_));
+    let left = links.iter().position(|r| is_link(r) && r.bytes.end == at);
+    let right = links.iter().position(|r| is_link(r) && r.bytes.start == at);
+    if let (Some(left), Some(right)) = (left, right)
+        && left != right
+        && links[left].kind == links[right].kind
+    {
+        links[left].bytes.end = links[right].bytes.end;
+        links.remove(right);
+    }
+    let spans = &mut props.characters;
+    let left = spans.iter().position(|span| span.bytes.end == at);
+    let right = spans.iter().position(|span| span.bytes.start == at);
+    if let (Some(left), Some(right)) = (left, right)
+        && left != right
+        && spans[left].style == spans[right].style
+    {
+        spans[left].bytes.end = spans[right].bytes.end;
+        spans.remove(right);
+    }
+}
+
 impl Transaction<'_> {
     /// Moves the text of the second paragraph to the end of the first one, with all that belongs to it.
     pub(crate) fn join(&mut self, first: ObjectId, second: ObjectId) -> Result<()> {
@@ -161,8 +190,17 @@ impl Transaction<'_> {
         let piece = Piece::behind(self.model(), second, 0)?;
         let mut props = self.model().paragraph_properties(first)?.clone();
         let mut formats = self.model().text_formats(first)?.to_vec();
+        let (front, rear) = (self.model().entry(first)?, self.model().entry(second)?);
+        let runs = crate::divided::rejoined((front, first, at), rear, piece.text.len());
         self.replace_utf8(EditTarget::Object(first), &[(at..at, &piece.text)])?;
+        let back = runs.is_some();
+        if let Some(runs) = runs {
+            self.0.rebind(first, runs)?;
+        }
         formats.extend(piece.marks(&mut props, at));
+        if back {
+            mend(&mut props, at);
+        }
         self.0.install_formats(first, formats)?;
         self.set_paragraph_properties(first, props)?;
         self.0.move_comments(second, |bytes| {
@@ -244,6 +282,7 @@ impl Transaction<'_> {
             list.restart = None;
         }
         let piece = Piece::behind(model, id, at)?;
+        let divided = crate::divided::behind(model.entry(id)?, id, at, size);
         let anchored = pictures(model, id)?;
         let kept = anchored.iter().filter(|&&(_, byte)| byte <= at).count();
         let text = Object::Paragraph(piece.text.clone());
@@ -283,6 +322,17 @@ impl Transaction<'_> {
             bytes.end = bytes.end.min(at);
         }
         self.set_paragraph_properties(id, from)?;
+        if let Some(start) = divided.as_ref().and_then(|d| d.start()) {
+            let entry = self.0.objects.get_mut(&id);
+            let entry = entry.ok_or(ModelError::MissingObject(id))?;
+            let runs = match &mut entry.divided {
+                Some(divided) => std::sync::Arc::make_mut(divided).runs_mut(),
+                None => &mut entry.runs,
+            };
+            runs.end_at(Some(start));
+        }
+        let entry = self.0.objects.get_mut(&new);
+        entry.ok_or(ModelError::MissingObject(new))?.divided = divided;
         Ok(new)
     }
 

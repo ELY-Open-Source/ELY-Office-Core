@@ -121,7 +121,7 @@ fn append_reserves_existing_identifiers_missing_targets_and_unbound_references()
 #[test]
 fn first_docx_picture_creates_only_the_required_relationship_part() -> Result<()> {
     for class in [Conformance::Strict, Conformance::Transitional] {
-        let parts = blank(DocumentApp::Doc, class)?;
+        let parts = crate::opc::unstyled(class)?;
         let book = Opc::open(&parts)?;
         let mut out = parts.clone();
         let id = attach(&book, &mut out, book.main, &picture_data(GIF.into())?)?;

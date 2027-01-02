@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellKind, CellValue, FormulaKind, Model, Object, ObjectId, Table,
-    WorksheetGrid, halves,
+    CalculatedValue, CellAddress, CellKind, CellValue, FormulaKind, Model, NoteBox, Object,
+    ObjectId, Table, WorksheetGrid, halves,
 };
 use eoc_table::formula::{from_open_formula, to_excel_formula, to_open_formula};
 use roxmltree::Node;
@@ -53,7 +53,10 @@ fn values(table: &Table, worksheet: bool) -> impl Iterator<Item = (u32, u32)> + 
 
 pub(crate) fn same_formula(expected: &str, actual: &str, open: bool) -> bool {
     expected == actual
-        || !open && to_excel_formula(expected).is_ok_and(|stored| stored == actual)
+        || !open
+            && to_excel_formula(expected).is_ok_and(|stored| {
+                stored == actual || to_excel_formula(actual).is_ok_and(|actual| stored == actual)
+            })
         || open
             && to_open_formula(expected)
                 .and_then(|value| from_open_formula(&value))
@@ -178,7 +181,27 @@ fn same_groups(
     written.next().is_none() && same && results.next().is_none()
 }
 
-pub(super) fn verify_notes(expected: &Model, actual: &Model) -> Result<()> {
+/// Workbooks of the older form round the offsets to whole pixels.
+fn same_box(expected: Option<NoteBox>, actual: Option<NoteBox>) -> bool {
+    const PIXEL_EMU: u64 = 9525;
+    let Some(expected) = expected else {
+        return true;
+    };
+    let ends = |place: NoteBox| {
+        place.at((0, 0)).map(|corner| {
+            let cell = (corner.row, corner.column);
+            (cell, corner.offset)
+        })
+    };
+    actual.is_some_and(|actual| {
+        let mut pairs = ends(expected).into_iter().zip(ends(actual));
+        pairs.all(|((cell, a), (other, b))| {
+            cell == other && (0..2).all(|axis| a[axis].abs_diff(b[axis]) < PIXEL_EMU)
+        })
+    })
+}
+
+pub(super) fn verify_notes(expected: &Model, actual: &Model, boxes: bool) -> Result<()> {
     let count = expected.comments().count();
     if expected.order().len() != actual.order().len() || count != actual.comments().count() {
         return Err(Error::Unrepresentable);
@@ -202,6 +225,7 @@ pub(super) fn verify_notes(expected: &Model, actual: &Model) -> Result<()> {
                 || before.author != after.author
                 || before.created_unix_ms != after.created_unix_ms
                 || before.text != after.text
+                || boxes && !same_box(expected.cell_note_box(id)?, actual.cell_note_box(key)?)
             {
                 return Err(Error::Unrepresentable);
             }
@@ -289,8 +313,8 @@ fn same_sparklines(before: (&Model, &Table), after: (&Model, &Table)) -> bool {
 type Merges = BTreeSet<(u32, u32, u32, u32)>;
 
 pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Result<()> {
-    verify_notes(expected, actual)?;
     let open = matches!(output.input(), Input::Document(FileFormat::Ods(_)));
+    verify_notes(expected, actual, !open)?;
     names(expected, actual, open)?;
     super::pivots::verify(expected, actual, open)?;
     let mut tables = expected.order().iter().zip(actual.order());

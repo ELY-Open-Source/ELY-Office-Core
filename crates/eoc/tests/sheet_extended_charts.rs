@@ -7,7 +7,12 @@ use eoc::model::{
     Quartiles, Scalar, SheetGraphic, Snapshot, Table, Transaction,
 };
 use eoc::render::chart::{ChartLayout, LabelKind, extended_layout};
-use eoc::table::{edit, workbook};
+use eoc::table::{
+    calculation::{Calculator, Command},
+    edit,
+    eval::Context,
+    workbook,
+};
 use eoc::text::{ChartWord, Fonts, TextStyle};
 use eoc::{SaveTarget, Session};
 use eoc_io::{Conformance, ConversionSubject, DocumentApp, Package, Result};
@@ -1032,5 +1037,44 @@ fn an_empty_group_keeps_its_color_in_tiles_only() -> Result<()> {
     };
     assert_eq!(of(&tiles, 0), of(&rings, 0));
     assert_ne!(of(&tiles, 2), of(&rings, 2));
+    Ok(())
+}
+
+/// Measured with saved files in all seven kinds.
+#[test]
+fn logical_values_and_errors_are_plotted_as_in_excel() -> Result<()> {
+    let formula = |source: &str| CellValue::Formula(source.into());
+    let rows = [
+        (CellValue::Boolean(true), CellValue::Boolean(true), Some(1.)),
+        (formula("=NA()"), CellValue::Boolean(false), Some(0.)),
+        (word("c"), formula("=NA()"), None),
+        (word("d"), formula("=1/0"), Some(0.)),
+        (word("e"), formula("=\"\""), Some(0.)),
+        (word("f"), formula("=2+3"), Some(5.)),
+    ];
+    let mut cells = vec![(0, 1, word("S"))];
+    for (row, (name, value, _)) in (1..).zip(&rows) {
+        cells.push((row, 0, name.clone()));
+        cells.push((row, 1, value.clone()));
+    }
+    let bytes = over(WATERFALL, &cells, ["$A$2:$A$7", "$B$1", "$B$2:$B$7"])?;
+    let mut session = Session::default();
+    let file = session.open_bytes(&bytes)?;
+    let doc = session.document(file)?;
+    let context = Context {
+        now: 45_123.,
+        seed: 1,
+        cell_limit: 64,
+    };
+    let version = doc.snapshot()?.version();
+    let report = Calculator::default()
+        .calculate(doc, version, Command::Rebuild, context)
+        .unwrap();
+    let state = report.snapshot;
+    let data = state.extended_chart_data(&chart(&state)).unwrap();
+    assert_eq!(data[0].values, rows.map(|(_, _, value)| value));
+    let names = data[0].categories.as_ref().unwrap();
+    let names: Vec<_> = names.iter().map(|name| name.as_deref().unwrap()).collect();
+    assert_eq!(names, ["TRUE", "#N/A", "c", "d", "e", "f"]);
     Ok(())
 }

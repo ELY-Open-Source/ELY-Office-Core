@@ -378,6 +378,7 @@ impl Pager<'_> {
                 bytes: line.bytes,
                 runs: first..end,
                 note: content.note,
+                counted: None,
             });
         }
         Ok(())

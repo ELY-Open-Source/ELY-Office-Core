@@ -62,6 +62,7 @@ fn automatic_axes_end_and_step_as_in_excel() {
             spacing: SPACING,
             digit: DIGIT,
             across: direction == "across",
+            slanted: false,
         };
         let found = scale(low, high, padding, &stored, &mut |size, ends| {
             let places = (-size.log10().floor()).max(0.) as usize;

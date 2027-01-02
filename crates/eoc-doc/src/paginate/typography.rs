@@ -23,7 +23,12 @@ pub(super) fn normal_size(model: &Model) -> Result<Option<NonZeroU32>> {
 }
 
 pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
-    if !model.has_word_settings() || !matches!(model.word_settings().mode(), 11 | 12 | 14 | 15) {
+    if !model.has_word_settings() {
+        return;
+    }
+    // Word orders every run by the direction that it states, and by none but that.
+    style.rtl.get_or_insert(false);
+    if !matches!(model.word_settings().mode(), 11 | 12 | 14 | 15) {
         return;
     }
     let settings = model.word_settings();
@@ -39,14 +44,13 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
     if enabled {
         return;
     }
-    // MS-DOCX §2.3.3 gates optional typography. Required script shaping stays enabled.
+    // MS-DOCX §2.3.3 gates optional typography. Required script shaping stays enabled. Word 16.0.20625
+    // kerns without the switch as well, in every mode.
     for f in &mut style.features {
-        if extensions && f.tag == *b"kern"
-            || matches!(
-                &f.tag,
-                b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
-            )
-            || f.tag.starts_with(b"ss") && f.tag[2..].iter().all(u8::is_ascii_digit)
+        if matches!(
+            &f.tag,
+            b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
+        ) || f.tag.starts_with(b"ss") && f.tag[2..].iter().all(u8::is_ascii_digit)
         {
             f.value = 0;
         }

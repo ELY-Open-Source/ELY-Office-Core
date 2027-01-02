@@ -45,8 +45,9 @@ fn add(model: &mut Model, text: &str, flow: ParagraphFlow) -> Result<ObjectId> {
 #[test]
 fn parity_sheets_count_physically_but_print_no_running_text_and_restarts_use_the_new_section()
 -> Result<()> {
+    // Pages V and VI: the printed number decides about even headers in Word, not the sheet.
     for (kind, prefix, headers) in [
-        (SectionBreak::OddPage, "A", ["F", "E", "O"]),
+        (SectionBreak::OddPage, "A", ["F", "O", "E"]),
         (SectionBreak::EvenPage, "A\nB", ["F", "O", "E"]),
     ] {
         let mut model = Model::default();

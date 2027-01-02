@@ -495,20 +495,6 @@ fn every_edit_that_the_model_allows_on_a_file_of_office_is_saved() {
         }
     });
     let mut report = report.into_inner().unwrap();
-    // The columns of these tables stand in a query or an XML map too, which EOC does not change.
-    const BOUND: [&str; 3] = [
-        "table_query.xlsx",
-        "table_query_column.xlsx",
-        "table_xml.xlsx",
-    ];
-    report.lost.retain(|line| {
-        let mut words = line.split(' ');
-        let bound = words.next().is_some_and(|name| BOUND.contains(&name));
-        !(bound
-            && words
-                .next()
-                .is_some_and(|edit| edit.starts_with("columns-")))
-    });
     report.lines.sort();
     report.lost.sort();
     if let Some(folder) = &folder {

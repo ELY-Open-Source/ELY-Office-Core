@@ -13,7 +13,6 @@ use zip::{ZipArchive, ZipWriter};
 
 type Result<T> = std::result::Result<T, FileError>;
 const MAIN: &str = "word/document.xml";
-const TYPES: &str = "[Content_Types].xml";
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const FRACTION: &str = "<q:oMath><q:f><q:num><q:r><q:t>&#49;</q:t></q:r></q:num><q:den><q:r><q:t>2</q:t></q:r></q:den></q:f></q:oMath>";
 const DISPLAY: &str = r#"<q:oMathPara><q:oMathParaPr><q:jc q:val="right"/></q:oMathParaPr><q:oMath><q:r><q:t>7</q:t></q:r></q:oMath></q:oMathPara>"#;
@@ -63,7 +62,7 @@ fn fixture(class: Conformance, body: &str, protected: bool) -> Result<Vec<u8>> {
         .ok_or(FileError::InvalidXml)?;
     let document = main
         .replace("<w:body>", &format!(r#"<w:body xmlns:q="{math}">"#))
-        .replace("<w:p/>", &format!("{body}<w:sectPr/>"));
+        .replace("<w:p/>", body);
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let mut add = |name: &str, data: &[u8]| -> Result<()> {
         zip.start_file(name, SimpleFileOptions::default())?;
@@ -73,13 +72,7 @@ fn fixture(class: Conformance, body: &str, protected: bool) -> Result<Vec<u8>> {
     for part in blank.parts(id)? {
         match part.name {
             MAIN => add(MAIN, document.as_bytes())?,
-            TYPES if protected => {
-                let declaration = r#"<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>"#;
-                add(
-                    TYPES,
-                    text(TYPES)?.replace("</Types>", declaration).as_bytes(),
-                )?;
-            }
+            "word/_rels/document.xml.rels" | "word/settings.xml" if protected => {}
             name => add(name, blank.part(id, name)?)?,
         }
     }
@@ -88,7 +81,7 @@ fn fixture(class: Conformance, body: &str, protected: bool) -> Result<Vec<u8>> {
             r#"<w:settings xmlns:w="{word}"><w:documentProtection w:edit="readOnly" w:enforcement="1"/></w:settings>"#
         );
         let links = format!(
-            r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{rel}/settings" Target="settings.xml"/></Relationships>"#
+            r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{rel}/settings" Target="settings.xml"/><Relationship Id="rId2" Type="{rel}/styles" Target="styles.xml"/></Relationships>"#
         );
         add("word/settings.xml", settings.as_bytes())?;
         add("word/_rels/document.xml.rels", links.as_bytes())?;
@@ -503,6 +496,40 @@ fn the_font_settings_of_word_are_reported_and_stay_when_the_equation_changes() -
     let (old, new) = (main_xml(&bytes)?, main_xml(&saved)?);
     assert_eq!(new, old.replace("<q:t>2</q:t>", "<q:t>3</q:t>"));
     reopen(&saved, Transitional, &after)?;
+    Ok(())
+}
+
+#[test]
+fn runs_and_signs_of_an_equation_keep_the_font_sizes_that_they_state() -> Result<()> {
+    let look = |size: &str| format!(r#"<w:rPr><w:sz w:val="{size}"/><w:szCs w:val="90"/></w:rPr>"#);
+    let body = format!(
+        r#"<w:p><q:oMath><q:r>{}<q:t>x</q:t></q:r><q:f><q:fPr><q:ctrlPr>{}</q:ctrlPr></q:fPr><q:num><q:r><q:t>1</q:t></q:r></q:num><q:den><q:r>{}<q:t>2</q:t></q:r></q:den></q:f></q:oMath></w:p>"#,
+        look("40"),
+        look("25"),
+        look("none")
+    );
+    let bytes = fixture(Transitional, &body, false)?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let document = session.document(id)?;
+    let before = document.snapshot()?;
+    let model = before.model();
+    let equation = model
+        .walk()
+        .find(|&id| matches!(model.object(id), Ok(Object::Equation(_))))
+        .expect("the equation was not read");
+    let size = std::num::NonZeroU32::new;
+    let expected = [None, size(2000), size(1250), None, None];
+    assert_eq!(model.equation_sizes(equation)?, expected);
+    // Another text keeps them, another structure only where all agree.
+    let after = document.edit(before.version(), |tx| {
+        tx.replace_equation_part(equation, &[0], atom("y"))
+    })?;
+    assert_eq!(after.model().equation_sizes(equation)?, expected);
+    let after = document.edit(after.version(), |tx| {
+        tx.replace(equation, Object::Equation(atom("y")))
+    })?;
+    assert!(after.model().equation_sizes(equation)?.is_empty());
     Ok(())
 }
 

@@ -585,9 +585,9 @@ pub(super) fn safe_but(
                 "buChar" => &["char"],
                 "buAutoNum" => &["type", "startAt"],
                 "tab" => &["pos", "algn"],
-                "p" | "r" | "t" | "lstStyle" | "buNone" | "buClr" | "tabLst" | "spcBef"
-                | "spcAft" | "lnSpc" | "solidFill" | "highlight" | "noFill" | "noAutofit"
-                | "spAutoFit" => &[],
+                "txBody" | "p" | "r" | "t" | "lstStyle" | "buNone" | "buClr" | "tabLst"
+                | "spcBef" | "spcAft" | "lnSpc" | "solidFill" | "highlight" | "noFill"
+                | "noAutofit" | "spAutoFit" => &[],
                 _ => return false,
             }
         } else {

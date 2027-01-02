@@ -261,7 +261,7 @@ fn a_selection_takes_a_copied_range_as_often_as_in_excel() {
         };
         let limits = PasteLimits {
             cells: 100,
-            links: false,
+            excel: false,
         };
         let pasted = paste_cells(&doc, source.version(), copied, range(9, selected), limits);
         assert_eq!(
@@ -324,7 +324,7 @@ fn merged_targets_and_larger_selections_take_cells_as_in_excel() {
         };
         let limits = PasteLimits {
             cells: 100,
-            links: false,
+            excel: false,
         };
         let case = format!("{copied} on {selected} over {merged}");
         let pasted = paste_cells(
@@ -432,7 +432,7 @@ fn foreign_formulas_keep_their_cells_and_link_to_other_sheets_as_in_excel() {
         };
         let limits = PasteLimits {
             cells: 1,
-            links: true,
+            excel: true,
         };
         let pasted = paste_cells(&to, before.version(), copied, area(sheet, place), limits);
         let next = pasted.ok().unwrap().snapshot;
@@ -515,7 +515,7 @@ fn a_link_keeps_the_cells_that_pasted_formulas_read() {
         };
         let limits = PasteLimits {
             cells: 9,
-            links: true,
+            excel: true,
         };
         let version = to.snapshot().unwrap().version();
         paste_cells(&to, version, copied, area(sheet, place), limits)

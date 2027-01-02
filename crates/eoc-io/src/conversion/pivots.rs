@@ -104,7 +104,7 @@ fn matched<'a>(
             if layout != saved.layout || output != saved.output || !same_cache {
                 return Err(Error::Unrepresentable);
             }
-            if checked.insert(source) {
+            if prior.layout.lost.is_none() && checked.insert(source) {
                 same_cells(
                     table(expected, source.table)?,
                     table(actual, layout.source.table)?,

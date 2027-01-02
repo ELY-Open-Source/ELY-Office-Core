@@ -65,6 +65,7 @@ fn fixture(class: Conformance, definitions: &str, body: &str) -> Result<Vec<u8>>
         match part.name {
             MAIN => add(MAIN, document.as_bytes())?,
             TYPES => add(TYPES, types.as_bytes())?,
+            LINKS | "word/styles.xml" => {}
             name => add(name, session.part(id, name)?)?,
         }
     }

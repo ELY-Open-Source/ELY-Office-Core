@@ -67,10 +67,44 @@ fn notes<'a, 'i>(doc: &'a Document<'i>) -> Result<BTreeMap<Cell, Note<'a, 'i>>> 
     Ok(notes)
 }
 
-pub(super) fn visibility(doc: &Document<'_>) -> Result<BTreeMap<Cell, bool>> {
+pub(super) struct Shown {
+    pub visible: bool,
+    pub corners: Option<[CellPoint; 2]>,
+}
+
+const PIXEL_EMU: u64 = 9525;
+
+/// The corners of an anchor in cells and pixels. One that cannot be read leaves the place open.
+fn places(data: Node<'_, '_>) -> Result<Option<[CellPoint; 2]>> {
+    let Some(anchor) = child(data, "Anchor")? else {
+        return Ok(None);
+    };
+    let fields = text(anchor)?;
+    let fields: Option<Vec<u32>> = fields.split(',').map(|n| n.trim().parse().ok()).collect();
+    let Some(&[left, x, top, y, right, last_x, bottom, last_y]) = fields.as_deref() else {
+        return Ok(None);
+    };
+    let corner = |row, column, offset: [u32; 2]| CellPoint {
+        row,
+        column,
+        offset: offset.map(|pixels| u64::from(pixels) * PIXEL_EMU),
+    };
+    Ok(Some([
+        corner(top, left, [x, y]),
+        corner(bottom, right, [last_x, last_y]),
+    ]))
+}
+
+pub(super) fn shown(doc: &Document<'_>) -> Result<BTreeMap<Cell, Shown>> {
     notes(doc)?
         .into_iter()
-        .map(|(at, n)| Ok((at, visible(n.shape, n.data)?)))
+        .map(|(at, n)| {
+            let shown = Shown {
+                visible: visible(n.shape, n.data)?,
+                corners: places(n.data)?,
+            };
+            Ok((at, shown))
+        })
         .collect()
 }
 
@@ -199,15 +233,16 @@ fn relocate(note: Note<'_, '_>, from: Cell, to: Cell, edits: &mut Edits) -> Resu
     Ok(())
 }
 
-fn shape(id: &str, (row, column): Cell, shown: bool) -> String {
-    let first = (column + 1).min(COLUMNS - 3);
-    let top = row.saturating_sub(1).min(ROWS - 5);
-    let last = first + 2;
-    let bottom = top + 4;
+fn shape(id: &str, (row, column): Cell, place: Option<NoteBox>, shown: bool) -> String {
+    let corners = corners((row, column), place).map(|corner| {
+        let [x, y] = corner.offset.map(|n| (n + PIXEL_EMU / 2) / PIXEL_EMU);
+        format!("{}, {x}, {}, {y}", corner.column, corner.row)
+    });
+    let anchor = corners.join(", ");
     let flag = if shown { "<x:Visible/>" } else { "" };
     let style = if shown { "visible" } else { "hidden" };
     format!(
-        r##"<v:shape xmlns:v="{V}" xmlns:x="{X}" id="{id}" type="#{NOTE_TYPE}" style="position:absolute;width:96pt;height:55.5pt;visibility:{style}" fillcolor="#ffffe1"><v:textbox/><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>{first}, 0, {top}, 0, {last}, 0, {bottom}, 0</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{row}</x:Row><x:Column>{column}</x:Column>{flag}</x:ClientData></v:shape>"##
+        r##"<v:shape xmlns:v="{V}" xmlns:x="{X}" id="{id}" type="#{NOTE_TYPE}" style="position:absolute;width:96pt;height:55.5pt;visibility:{style}" fillcolor="#ffffe1"><v:textbox/><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>{anchor}</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{row}</x:Row><x:Column>{column}</x:Column>{flag}</x:ClientData></v:shape>"##
     )
 }
 
@@ -219,7 +254,7 @@ fn note_type() -> String {
 
 fn append(
     root: Node<'_, '_>,
-    new: BTreeMap<Cell, bool>,
+    new: BTreeMap<Cell, (bool, Option<NoteBox>)>,
     plan: &Plan<'_>,
     edits: &mut Edits,
 ) -> Result<()> {
@@ -247,7 +282,7 @@ fn append(
     let mut available = (1025..=u32::MAX)
         .map(|n| format!("_x0000_s{n}"))
         .filter(|n| !ids.contains(n.as_str()));
-    for (at, shown) in new {
+    for (at, (shown, place)) in new {
         let id = available.next().ok_or(Error::Limit)?;
         let source = plan
             .carried
@@ -258,7 +293,7 @@ fn append(
                 let note = plan.added.get(&at).ok_or(Error::Unrepresentable)?;
                 carried(raw, previous, *note, &id)?
             }
-            None => shape(&id, at, shown),
+            None => shape(&id, at, place, shown),
         };
         push(&mut extra, &markup)?;
     }
@@ -316,13 +351,13 @@ pub(super) fn apply(
             && let Some(next) = change.next
             && let Some(shown) = next.visible
         {
-            new.insert(next.cell, shown);
+            new.insert(next.cell, (shown, next.place));
         }
     }
     if class == Conformance::Transitional {
         for (&at, note) in &plan.added {
             // The note of a thread has a box as well, always hidden.
-            new.insert(at, note.visible.unwrap_or(false));
+            new.insert(at, (note.visible.unwrap_or(false), note.place));
         }
     }
     let occupied = |at: &Cell| notes.contains_key(at) && !plan.changes.contains_key(at);

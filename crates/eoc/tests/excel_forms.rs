@@ -138,7 +138,7 @@ fn moved_copied_filled_and_sorted_formulas_keep_their_form() {
     };
     let limits = PasteLimits {
         cells: 99,
-        links: false,
+        excel: false,
     };
     paste_cells(doc, before.version(), copied, area(0, 6, 1, 1), limits).unwrap();
     // One row below the numbers and one between them, which the references follow.
@@ -849,6 +849,317 @@ fn rules_hold_newer_functions_as_cells_do() {
     assert!(text.contains(">_xlfn.XMATCH(A1,$A$1:$A$3)&gt;2<"), "{text}");
     assert!(text.contains(">_xlfn.IFS(B1&gt;0,TRUE)<"), "{text}");
     print("rules", &saved, std::iter::empty());
+}
+
+/// Plain formulas of older files pick single values, which Excel shows with an @. Excel gave these values in row 2.
+const OLDER: [(&str, &str, f64); 9] = [
+    ("SUM(A1:A3*B1:B3)", "=SUM(@A1:A3*@B1:B3)", 40.0),
+    ("A:A*2", "=@A:A*2", 4.0),
+    ("SUM(A1:A3)", "=SUM(A1:A3)", 6.0),
+    ("SUMPRODUCT(A1:A3*B1:B3)", "=SUMPRODUCT(A1:A3*B1:B3)", 140.0),
+    ("IF(A1:A3>1,B1:B3,0)", "=@IF(@A1:A3>1,B1:B3,0)", 20.0),
+    ("ROW(A1:A3)", "=@ROW(A1:A3)", 1.0),
+    (
+        "SUM(Sales[Amount]*Sales[Units])",
+        "=SUM(Sales[@Amount]*Sales[@Units])",
+        40.0,
+    ),
+    ("SUM(Sales[Amount])", "=SUM(Sales[Amount])", 5.0),
+    ("_xlfn.IFS(A2&gt;1,7,TRUE,8)", "=@IFS(A2>1,7,TRUE,8)", 7.0),
+];
+
+#[test]
+fn plain_formulas_of_older_files_keep_their_meaning() {
+    let mut session = Session::default();
+    let id = session
+        .create(DocumentApp::Table.ooxml(Conformance::Transitional))
+        .unwrap();
+    let doc = session.document(id).unwrap();
+    let start = doc.snapshot().unwrap();
+    let sheet = start.model().order()[0];
+    let edited = doc
+        .edit(start.version(), |tx| {
+            let at = |row: u32, column: u32| CellAddress {
+                table: sheet,
+                row,
+                column,
+            };
+            for row in 0..3 {
+                let number = f64::from(row + 1);
+                set_value(tx, at(row, 0), CellValue::Number(number))?;
+                set_value(tx, at(row, 1), CellValue::Number(number * 10.0))?;
+                set_value(tx, at(row, 20), CellValue::Number(number))?;
+                set_value(tx, at(row, 21), CellValue::Number(number * 10.0))?;
+            }
+            set_value(tx, at(0, 20), CellValue::Text("Amount".into()))?;
+            set_value(tx, at(0, 21), CellValue::Text("Units".into()))?;
+            let rows = CellRange {
+                table: sheet,
+                first_row: 0,
+                first_column: 20,
+                row_count: 3,
+                column_count: 2,
+            };
+            structured::create(tx, rows, "Sales")?;
+            for (column, _) in (3..).zip(OLDER) {
+                set_value(tx, at(1, column), CellValue::Formula("=A1".into()))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let saved = session.encode(&edited, SaveTarget::NewFile).unwrap();
+    let names = ["D2", "E2", "F2", "G2", "H2", "I2", "J2", "K2", "L2"];
+    let older = replaced(&saved, "xl/worksheets/sheet1.xml", &|text: &str| {
+        let mut text = text.to_owned();
+        for (name, (source, _, _)) in names.into_iter().zip(OLDER) {
+            let place = cell(&text, name);
+            text.replace_range(place, &format!(r#"<c r="{name}"><f>{source}</f></c>"#));
+        }
+        text
+    });
+
+    let mut next = Session::default();
+    let id = next.open_bytes(&older).unwrap();
+    let doc = next.document(id).unwrap();
+    let opened = doc.snapshot().unwrap();
+    let sheet = opened.model().order()[0];
+    let check = |state: &Snapshot, sheet: ObjectId, row: u32| {
+        let table = eoc::table::workbook::table(state.model(), sheet).unwrap();
+        for (column, (_, shown, value)) in (3..).zip(OLDER) {
+            let source = table.formula(row, column).unwrap();
+            if row == 1 {
+                assert_eq!(formula::from_excel_formula(source).unwrap(), shown);
+            }
+            let at = CellAddress {
+                table: sheet,
+                row,
+                column,
+            };
+            // ROW counts the rows that have come in above.
+            let value = value + f64::from(row - 1) * f64::from(u8::from(shown == "=@ROW(A1:A3)"));
+            let result = state.confirmed_result(at);
+            assert_eq!(result, Some(&CalculatedValue::Number(value)), "{source}");
+        }
+    };
+    let calculate = |doc: &Document, version| {
+        Calculator::default()
+            .calculate(doc, version, Command::Rebuild, CONTEXT)
+            .unwrap()
+            .snapshot
+    };
+    let state = calculate(doc, opened.version());
+    check(&state, sheet, 1);
+    let list = |row: u32| {
+        move |(column, (_, shown, _)): (u32, (&str, &str, f64))| {
+            let at = CellAddress {
+                table: sheet,
+                row,
+                column,
+            };
+            (at, shown.to_owned())
+        }
+    };
+    let text = sheet_text(&next.encode(&state, SaveTarget::NewFile).unwrap(), 1);
+    for (source, _, _) in OLDER {
+        assert!(
+            text.contains(&format!("<f>{source}</f>")),
+            "{source}\n{text}"
+        );
+    }
+    print(
+        "older-same",
+        &next.encode(&state, SaveTarget::NewFile).unwrap(),
+        (3..).zip(OLDER).map(list(1)),
+    );
+
+    // Rows come in above, so every formula is written anew. None needs a newer Excel, and where a sign stands none
+    // becomes an array. Without a sign both forms mean the same.
+    let moved = doc
+        .edit(state.version(), |tx| {
+            resize(tx, sheet, Axis::Rows, 0, 1, Resize::Insert)
+        })
+        .unwrap();
+    let state = calculate(doc, moved.version());
+    check(&state, sheet, 2);
+    let saved = next.encode(&state, SaveTarget::NewFile).unwrap();
+    let text = sheet_text(&saved, 1);
+    let places = ["D3", "E3", "F3", "G3", "H3", "I3", "J3", "K3", "L3"];
+    for (name, (_, shown, _)) in places.into_iter().zip(OLDER) {
+        let cell = &text[cell(&text, name)];
+        assert!(!cell.contains("SINGLE"), "{cell}");
+        assert!(!shown.contains('@') || !cell.contains("array"), "{cell}");
+    }
+    print("older-moved", &saved, std::iter::empty());
+
+    // The same in ODS, where a plain formula means the same.
+    let mut last = Session::default();
+    let id = last.open_bytes(&older).unwrap();
+    let doc = last.document(id).unwrap();
+    let opened = doc.snapshot().unwrap();
+    let sheet = opened.model().order()[0];
+    let plain = doc
+        .edit(opened.version(), |tx| {
+            for column in [9, 10] {
+                let at = CellAddress {
+                    table: sheet,
+                    row: 1,
+                    column,
+                };
+                set_value(tx, at, CellValue::Blank)?;
+            }
+            let id = first_table(tx.model(), sheet);
+            structured::remove(tx, sheet, id)
+        })
+        .unwrap();
+    let state = calculate(doc, plain.version());
+    let target = DocumentApp::Table.odf(OdfVersion::V1_4);
+    let plan = last.plan_conversion(&state, target).unwrap();
+    let saved = plan.encode_confirmed().unwrap();
+    let text = part(&saved, "content.xml");
+    assert!(
+        !text.contains("SINGLE") && !text.contains("matrix"),
+        "{text}"
+    );
+    print("older.ods", &saved, std::iter::empty());
+    let mut ods = Session::default();
+    let id = ods.open_bytes(&saved).unwrap();
+    let doc = ods.document(id).unwrap();
+    let opened = doc.snapshot().unwrap();
+    let sheet = opened.model().order()[0];
+    let state = calculate(doc, opened.version());
+    let table = eoc::table::workbook::table(state.model(), sheet).unwrap();
+    for (column, (_, shown, value)) in (3..).zip(OLDER) {
+        if [9, 10].contains(&column) {
+            continue;
+        }
+        let at = CellAddress {
+            table: sheet,
+            row: 1,
+            column,
+        };
+        assert_eq!(table.formula(1, column), Some(shown));
+        let result = state.confirmed_result(at);
+        assert_eq!(result, Some(&CalculatedValue::Number(value)), "{shown}");
+    }
+}
+
+/// Typed in Excel, this formula is #SPILL! in every row. As a plain formula of a file it takes the own row.
+#[test]
+fn a_plain_formula_of_whole_columns_takes_the_own_row_of_an_older_file() {
+    let mut session = Session::default();
+    let id = session
+        .create(DocumentApp::Table.ooxml(Conformance::Transitional))
+        .unwrap();
+    let doc = session.document(id).unwrap();
+    let start = doc.snapshot().unwrap();
+    let sheet = start.model().order()[0];
+    let edited = doc
+        .edit(start.version(), |tx| {
+            let at = |row: u32, column: u32| CellAddress {
+                table: sheet,
+                row,
+                column,
+            };
+            for (column, title) in (0..).zip(["Qty", "Price", "Amount"]) {
+                set_value(tx, at(0, column), CellValue::Text(title.into()))?;
+            }
+            for (row, qty, price) in [(1, 2.0, 5.0), (2, 3.0, 7.0)] {
+                set_value(tx, at(row, 0), CellValue::Number(qty))?;
+                set_value(tx, at(row, 1), CellValue::Number(price))?;
+            }
+            let range = CellRange {
+                table: sheet,
+                first_row: 0,
+                first_column: 0,
+                row_count: 3,
+                column_count: 3,
+            };
+            let id = structured::create(tx, range, "Sales")?;
+            let source = "=[@Qty]*Sales[@Price]";
+            structured::set_calculated(tx, sheet, id, 3, Some(source.into()))?;
+            let total = "=SUM([Amount])";
+            structured::set_total(tx, sheet, id, 3, TableTotal::Formula(total.into()))
+        })
+        .unwrap();
+    let saved = session.encode(&edited, SaveTarget::NewFile).unwrap();
+    let plain = |text: &str| {
+        let long = "[[#This Row],[Qty]]*Sales[[#This Row],[Price]]";
+        assert!(text.contains(long), "{text}");
+        text.replace(long, "[Qty]*Sales[Price]")
+    };
+    let older = replaced(&saved, "xl/worksheets/sheet1.xml", &plain);
+    let older = replaced(&older, "xl/tables/table1.xml", &plain);
+
+    let mut next = Session::default();
+    let id = next.open_bytes(&older).unwrap();
+    let doc = next.document(id).unwrap();
+    let opened = doc.snapshot().unwrap();
+    let sheet = opened.model().order()[0];
+    let state = Calculator::default()
+        .calculate(doc, opened.version(), Command::Rebuild, CONTEXT)
+        .unwrap()
+        .snapshot;
+    let table = eoc::table::workbook::table(state.model(), sheet).unwrap();
+    let mut cells = Vec::new();
+    for (row, value) in [(1, 10.0), (2, 21.0), (3, 31.0)] {
+        let at = CellAddress {
+            table: sheet,
+            row,
+            column: 2,
+        };
+        let result = state.confirmed_result(at);
+        assert_eq!(result, Some(&CalculatedValue::Number(value)), "{row}");
+        let source = table.formula(row, 2).unwrap();
+        cells.push((at, formula::from_excel_formula(source).unwrap()));
+    }
+    assert_eq!(cells[0].1, "=[@Qty]*Sales[@Price]");
+    let saved = next.encode(&state, SaveTarget::NewFile).unwrap();
+    assert!(sheet_text(&saved, 1).contains(">[Qty]*Sales[Price]</f>"));
+    print("older-column", &older, cells.into_iter());
+}
+
+/// A sign that a reader would not set itself is written, and arrays keep theirs.
+#[test]
+fn signs_that_matter_reach_the_file() {
+    let mut session = Session::default();
+    let id = session
+        .create(DocumentApp::Table.ooxml(Conformance::Transitional))
+        .unwrap();
+    let doc = session.document(id).unwrap();
+    let start = doc.snapshot().unwrap();
+    let sheet = start.model().order()[0];
+    let typed = [
+        ("=SUM(@A1:A3)", ">SUM(_xlfn.SINGLE(A1:A3))</f>"),
+        ("=@A1:A3*2", ">A1:A3*2</f>"),
+        ("=SUM(@A1:A3*B1:B3)", ">SUM(_xlfn.SINGLE(A1:A3)*B1:B3)</f>"),
+    ];
+    let edited = doc
+        .edit(start.version(), |tx| {
+            for (row, (source, _)) in (0..).zip(typed) {
+                let at = CellAddress {
+                    table: sheet,
+                    row,
+                    column: 3,
+                };
+                set_value(tx, at, CellValue::Formula(source.into()))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let saved = session.encode(&edited, SaveTarget::NewFile).unwrap();
+    let text = sheet_text(&saved, 1);
+    for (source, stored) in typed {
+        assert!(text.contains(stored), "{source}\n{text}");
+    }
+    let mut next = Session::default();
+    let id = next.open_bytes(&saved).unwrap();
+    let opened = next.document(id).unwrap().snapshot().unwrap();
+    let sheet = opened.model().order()[0];
+    let table = eoc::table::workbook::table(opened.model(), sheet).unwrap();
+    for (row, (source, _)) in (0..).zip(typed) {
+        let stored = table.formula(row, 3).unwrap();
+        assert_eq!(formula::from_excel_formula(stored).unwrap(), source);
+    }
 }
 
 fn replaced(source: &[u8], path: &str, change: &dyn Fn(&str) -> String) -> Vec<u8> {

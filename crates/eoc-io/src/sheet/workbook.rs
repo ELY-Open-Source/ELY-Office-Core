@@ -247,6 +247,7 @@ fn unused_caches(
     book: &Opc<'_>,
     main: Node<'_, '_>,
     removed: &BTreeSet<&str>,
+    spared: &BTreeSet<String>,
     edits: &mut Edits,
 ) -> Result<BTreeMap<String, String>> {
     const KIND: &str = "pivotCacheDefinition";
@@ -267,9 +268,9 @@ fn unused_caches(
         }
     }
     owned.retain(|_, part| {
-        users
-            .get(part)
-            .is_some_and(|users| users.iter().all(|&user| gone.contains(user)))
+        let users = users.get(part);
+        !spared.contains(part)
+            && users.is_some_and(|users| users.iter().all(|&user| gone.contains(user)))
     });
     let Some(list) = child(main, "pivotCaches")?.filter(|_| !owned.is_empty()) else {
         return Ok(owned);
@@ -438,7 +439,11 @@ pub(super) fn rewrite(
         *counts_changed |= has_strings;
     }
     if !removed.is_empty() {
-        let caches = unused_caches(book, main, &removed, &mut edits)?;
+        // Slicers and timelines without a report still read their items there.
+        let spared = super::slicers::spared(book, before, after)?
+            .into_values()
+            .collect();
+        let caches = unused_caches(book, main, &removed, &spared, &mut edits)?;
         for id in caches.keys() {
             let rel = relations.get(id.as_str()).ok_or(Error::InvalidPackage)?;
             rel_edits.replace(rel.range(), String::new());

@@ -2,23 +2,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use eoc::model::tasks::{self, Canceller, Queue, TaskSpec};
-use eoc::model::{ModelError, Version};
+use eoc::model::ModelError;
+use eoc::model::memory::{Category, Priority};
+use eoc::model::tasks::{self, Queue, Reservation, TaskContext, TaskSpec};
 use eoc::{StreamPhase, StreamProgress};
 
 use crate::abi::*;
 use crate::buffer::Buffer;
-use crate::document::{DocumentCell, revision};
+use crate::document::DocumentCell;
 use crate::engine::{Engine, Producer, event, nanoseconds};
 use crate::failure::{Failure, contain, guard, no_error};
+use crate::find::Matches;
 use crate::raw::{Output, Place};
 use crate::registry;
+use crate::worker::Opened;
 
 pub(crate) enum Outcome {
     Document(Arc<DocumentCell>),
+    /// A document that lives in a worker.
+    Opened(Opened),
     Bytes(Vec<u8>),
+    Matches(Arc<Matches>),
     Unchanged,
-    Revision(Version, u64),
+    Revision(eoc_revision, u64),
+    /// The revision after a replacement and how many matches it changed.
+    Replaced(eoc_revision, u64),
 }
 
 type Job = Box<dyn FnOnce(&Arc<Task>) -> Result<Outcome, Failure> + Send>;
@@ -28,7 +36,7 @@ enum Entry {
     Offered,
     /// The scheduler dropped the job before the task was accepted.
     Refused,
-    Accepted(Canceller),
+    Accepted(tasks::Task<(), ()>),
 }
 
 /// A job in the scheduler's queue. Dropping it there still finishes the task.
@@ -39,9 +47,9 @@ struct Queued {
 }
 
 impl Queued {
-    fn run(mut self) {
+    fn run(mut self, context: &TaskContext) {
         if let Some(job) = self.job.take() {
-            self.task.run(job);
+            self.task.run(job, context);
         }
     }
 }
@@ -65,12 +73,17 @@ struct Progress {
     result: u32,
     revision: eoc_revision,
     failed_cells: u64,
+    replaced: u64,
+    /// Nobody can take the result any more.
+    released: bool,
     held: Option<Held>,
 }
 
 enum Held {
     Document(Arc<DocumentCell>),
-    Bytes(Vec<u8>),
+    Opened(Opened),
+    Bytes(Vec<u8>, Option<Reservation>),
+    Matches(Arc<Matches>),
 }
 
 pub(crate) struct Task {
@@ -121,6 +134,8 @@ impl Task {
                 result: EOC_RESULT_NONE,
                 revision: event(0, 0).current,
                 failed_cells: 0,
+                replaced: 0,
+                released: false,
                 held: None,
             }),
             done: Condvar::new(),
@@ -149,8 +164,8 @@ impl Task {
         let accepted: tasks::Task<(), ()> = self
             .engine
             .scheduler
-            .submit(spec, &[], move |_| {
-                queued.run();
+            .submit(spec, &[], move |context| {
+                queued.run(context);
                 Ok(())
             })
             .map_err(|error| match error {
@@ -162,7 +177,7 @@ impl Task {
         if matches!(progress.entry, Entry::Refused) {
             return Err(no_thread());
         }
-        progress.entry = Entry::Accepted(canceller.clone());
+        progress.entry = Entry::Accepted(accepted);
         // A cancellation that came before the entry was set has not reached the scheduler.
         let late = self.cancelled.load(Ordering::Acquire);
         drop(progress);
@@ -183,7 +198,7 @@ impl Task {
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         let canceller = self.progress().ok().and_then(|p| match &p.entry {
-            Entry::Accepted(canceller) => Some(canceller.clone()),
+            Entry::Accepted(accepted) => Some(accepted.canceller()),
             _ => None,
         });
         if let Some(canceller) = canceller {
@@ -223,7 +238,7 @@ impl Task {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    fn run(self: &Arc<Self>, job: Job) {
+    fn run(self: &Arc<Self>, job: Job, context: &TaskContext) {
         if let Ok(mut progress) = self.progress() {
             progress.started = Some(Instant::now());
         }
@@ -232,7 +247,15 @@ impl Task {
             job(self)
         })
         .unwrap_or_else(|| Err(Failure::internal("abi.panic")));
-        self.conclude(outcome);
+        let memory = match &outcome {
+            Ok(Outcome::Bytes(bytes)) => {
+                // The bytes exist, and a full quota must not strand unsaved work, so they are only counted.
+                let scope = context.scope_on(None, Priority::Essential);
+                Some(context.hold(scope.record(Category::Scratch, bytes.len() as u64)))
+            }
+            _ => None,
+        };
+        self.conclude(outcome, memory);
     }
 
     /// The scheduler gave up a job that never ran.
@@ -243,16 +266,20 @@ impl Task {
             progress.entry = Entry::Refused;
             return;
         }
-        self.conclude(self.check().and_then(|()| Err(no_thread())));
+        self.conclude(self.check().and_then(|()| Err(no_thread())), None);
     }
 
-    fn conclude(&self, outcome: Result<Outcome, Failure>) {
-        if let Err(error) = self.finish(outcome) {
+    fn conclude(&self, outcome: Result<Outcome, Failure>, memory: Option<Reservation>) {
+        if let Err(error) = self.finish(outcome, memory) {
             eprintln!("stage=ffi_task task={} error={error:?}", self.handle());
         }
     }
 
-    fn finish(&self, outcome: Result<Outcome, Failure>) -> Result<(), Failure> {
+    fn finish(
+        &self,
+        outcome: Result<Outcome, Failure>,
+        memory: Option<Reservation>,
+    ) -> Result<(), Failure> {
         let mut progress = self.progress()?;
         progress.finished = Some(Instant::now());
         let mut finished = self.event(EOC_EVENT_TASK_FINISHED, progress.stream);
@@ -261,14 +288,28 @@ impl Task {
                 progress.result = EOC_RESULT_DOCUMENT;
                 progress.held = Some(Held::Document(document));
             }
+            Ok(Outcome::Opened(opened)) => {
+                progress.result = EOC_RESULT_WORKER_DOCUMENT;
+                progress.held = Some(Held::Opened(opened));
+            }
             Ok(Outcome::Bytes(bytes)) => {
                 progress.result = EOC_RESULT_BUFFER;
-                progress.held = Some(Held::Bytes(bytes));
+                progress.held = Some(Held::Bytes(bytes, memory));
+            }
+            Ok(Outcome::Matches(matches)) => {
+                progress.result = EOC_RESULT_MATCHES;
+                progress.held = Some(Held::Matches(matches));
+            }
+            Ok(Outcome::Replaced(version, count)) => {
+                progress.result = EOC_RESULT_REVISION;
+                progress.revision = version;
+                progress.replaced = count;
+                finished.current = version;
             }
             Ok(Outcome::Unchanged) => progress.result = EOC_RESULT_UNCHANGED,
             Ok(Outcome::Revision(version, failed)) => {
                 progress.result = EOC_RESULT_REVISION;
-                progress.revision = revision(version);
+                progress.revision = version;
                 progress.failed_cells = failed;
                 finished.current = progress.revision;
             }
@@ -278,7 +319,13 @@ impl Task {
                 progress.failure = Some(failure);
             }
         }
+        let unwanted = if progress.released {
+            progress.held.take()
+        } else {
+            None
+        };
         drop(progress);
+        drop(unwanted);
         self.done.notify_all();
         self.engine.publish(finished);
         Ok(())
@@ -306,6 +353,17 @@ impl Task {
         Ok(())
     }
 
+    /// Gives up the result at once, also while the thread that made it still holds the task.
+    fn release(&self) -> Result<(), Failure> {
+        let held = {
+            let mut progress = self.progress()?;
+            progress.released = true;
+            progress.held.take()
+        };
+        drop(held);
+        Ok(())
+    }
+
     fn take(&self) -> Result<u64, Failure> {
         let mut progress = self.progress()?;
         if progress.finished.is_none() {
@@ -313,12 +371,32 @@ impl Task {
         }
         match progress.held.take() {
             Some(Held::Document(document)) => document.register(),
-            Some(Held::Bytes(bytes)) => registry::insert_buffer(Buffer::Bytes(bytes)),
+            Some(Held::Opened(opened)) => opened.take(),
+            Some(Held::Matches(matches)) => registry::insert(self.engine.handle(), 0, matches),
+            Some(Held::Bytes(bytes, memory)) => registry::insert_buffer(match memory {
+                Some(memory) => Buffer::Charged(bytes, memory),
+                None => Buffer::Bytes(bytes),
+            }),
             None => Err(progress
                 .failure
                 .clone()
                 .unwrap_or_else(|| Failure::new(EOC_CONFLICT, "task.no_result"))),
         }
+    }
+
+    fn usage(&self) -> Result<eoc_task_usage, Failure> {
+        let usage = match &self.progress()?.entry {
+            Entry::Accepted(accepted) => accepted.status().usage,
+            _ => tasks::TaskUsage::default(),
+        };
+        Ok(eoc_task_usage {
+            size: 0,
+            version: 0,
+            held_bytes: usage.held_bytes,
+            peak_bytes: usage.peak_bytes,
+            cancel_requested: self.cancelled.load(Ordering::Acquire).into(),
+            reserved: 0,
+        })
     }
 
     fn info(&self) -> Result<eoc_task_info, Failure> {
@@ -346,6 +424,7 @@ impl Task {
             written_bytes: progress.stream.written_bytes as u64,
             revision: progress.revision,
             failed_cells: progress.failed_cells,
+            replaced: progress.replaced,
         })
     }
 }
@@ -356,6 +435,19 @@ pub unsafe extern "C" fn eoc_task_info_get(task: eoc_task, info: *mut eoc_task_i
         // SAFETY: eoc.h requires a writable sized struct.
         let output = unsafe { Output::new(info)? };
         output.write(registry::get::<Task>(task)?.info()?);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_task_usage_get(
+    task: eoc_task,
+    usage: *mut eoc_task_usage,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires a writable sized struct.
+        let output = unsafe { Output::new(usage)? };
+        output.write(registry::get::<Task>(task)?.usage()?);
         Ok(())
     })
 }
@@ -408,7 +500,7 @@ pub extern "C" fn eoc_task_release(task: eoc_task) -> eoc_status {
     guard(|| {
         let (task, _entry) = registry::remove::<Task>(task)?;
         task.cancel();
-        Ok(())
+        task.release()
     })
 }
 
@@ -481,5 +573,39 @@ mod tests {
         assert_eq!(eoc_engine_close(handle), EOC_OK);
         assert_eq!(engine.scheduler.stats().threads, 0);
         assert_eq!(FINISHED.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_released_task_gives_up_its_result_before_and_after_it_finishes() {
+        let mut handle = 0;
+        // SAFETY: Null selects the default options and the output is a live local.
+        let created = unsafe { eoc_engine_create(EOC_ABI_VERSION, std::ptr::null(), &mut handle) };
+        assert_eq!(created, EOC_OK);
+        let engine = registry::get::<Engine>(handle).unwrap();
+        for early in [false, true] {
+            let (open, gate) = mpsc::channel();
+            let (begun, running) = mpsc::channel();
+            let job: Job = Box::new(move |_| {
+                begun.send(()).unwrap();
+                gate.recv().unwrap();
+                Ok(Outcome::Bytes(vec![1; 100]))
+            });
+            let (number, task) = Task::start(&engine, None, EOC_TASK_SAVE, job).unwrap();
+            // A release before the start cancels the task, and then there is no result.
+            running.recv().unwrap();
+            if early {
+                assert_eq!(eoc_task_release(number), EOC_OK);
+            }
+            open.send(()).unwrap();
+            task.wait(EOC_WAIT_FOREVER).unwrap();
+            if !early {
+                assert!(task.progress().unwrap().held.is_some());
+                assert_eq!(eoc_task_release(number), EOC_OK);
+            }
+            // This share of the task stands for the thread that is still finishing it.
+            assert!(task.progress().unwrap().held.is_none());
+            assert_eq!(eoc_task_release(number), EOC_INVALID_HANDLE);
+        }
+        assert_eq!(eoc_engine_close(handle), EOC_OK);
     }
 }

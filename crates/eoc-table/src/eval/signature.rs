@@ -3,7 +3,7 @@ use super::lookup::places;
 use super::{
     Engine, Operand, Result, date, engineering,
     execute::{helpers, tables},
-    financial, information, mathematics, patterns, shapes, statistics, text,
+    financial, information, mathematics, patterns, shapes, statistics, text, web,
 };
 use crate::formula::Parameter;
 
@@ -103,7 +103,7 @@ impl Signature {
 type Evaluate = fn(&mut Engine<'_>, &str, Vec<Operand>, u64) -> Result<Operand>;
 
 /// Each table is sorted by name.
-const CATEGORIES: [(&[Signature], Evaluate); 12] = [
+const CATEGORIES: [(&[Signature], Evaluate); 13] = [
     (date::SIGNATURES, date::evaluate),
     (engineering::SIGNATURES, engineering::evaluate),
     (financial::SIGNATURES, financial::evaluate),
@@ -116,6 +116,7 @@ const CATEGORIES: [(&[Signature], Evaluate); 12] = [
     (statistics::SIGNATURES, statistics::evaluate),
     (tables::SIGNATURES, helpers::evaluate),
     (text::SIGNATURES, text::evaluate),
+    (web::SIGNATURES, web::evaluate),
 ];
 
 fn entry(name: &str) -> Option<(&'static Signature, Evaluate)> {

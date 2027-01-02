@@ -1,4 +1,4 @@
-use super::{Axis, PrintArea, PrintPage, Range, RenderError, SheetPrintSettings};
+use super::{Axis, Heads, PrintArea, PrintPage, Range, RenderError, SheetPrintSettings};
 use eoc_model::{PrintOrder, PrintScale};
 
 type Result<T> = std::result::Result<T, RenderError>;
@@ -15,7 +15,7 @@ struct Tracks<'a> {
     axis: Axis,
     title: Option<Range<u32>>,
     breaks: &'a [u32],
-    /// Unscaled extent of the headings on every page.
+    /// Extent of the headings on every page, before the scale.
     head: u64,
     available: u64,
 }
@@ -103,6 +103,7 @@ impl Tracks<'_> {
 
 #[derive(Clone)]
 struct Layout<'a> {
+    heads: &'a dyn Fn(u16) -> Heads,
     rows: Tracks<'a>,
     columns: Tracks<'a>,
     areas: &'a [PrintArea],
@@ -113,6 +114,8 @@ struct Layout<'a> {
 impl Layout<'_> {
     fn at(&self, percent: u16) -> Self {
         let mut next = self.clone();
+        let [width, height] = (self.heads)(percent).size;
+        (next.columns.head, next.rows.head) = (width, height);
         if self.exact {
             for tracks in [&mut next.rows, &mut next.columns] {
                 tracks.axis = tracks.axis.printed(percent);
@@ -192,7 +195,7 @@ pub(super) fn pages(
     [rows, columns]: [&Axis; 2],
     settings: &SheetPrintSettings,
     areas: &[PrintArea],
-    heads: [u64; 2],
+    heads: &dyn Fn(u16) -> Heads,
     limit: usize,
     exact: bool,
 ) -> Result<(Vec<PrintPage>, [Axis; 2])> {
@@ -200,11 +203,12 @@ pub(super) fn pages(
     let [top, right, bottom, left] = settings.margins;
     let manual = matches!(settings.scale, PrintScale::Percent(_));
     let layout = Layout {
+        heads,
         rows: Tracks {
             axis: rows.clone(),
             title: settings.repeat_rows.as_ref().and_then(|r| visible(rows, r)),
             breaks: if manual { &settings.row_breaks } else { &[] },
-            head: heads[1],
+            head: 0,
             available: height - top - bottom,
         },
         columns: Tracks {
@@ -214,7 +218,7 @@ pub(super) fn pages(
                 .as_ref()
                 .and_then(|r| visible(columns, r)),
             breaks: if manual { &settings.column_breaks } else { &[] },
-            head: heads[0],
+            head: 0,
             available: width - left - right,
         },
         areas,

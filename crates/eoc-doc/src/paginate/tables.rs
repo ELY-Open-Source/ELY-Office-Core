@@ -186,7 +186,9 @@ impl<'m> Pager<'m> {
             i128::from(self.table_left(table, width, horizontal, false)?)
         } else {
             let start = plus(horizontal.start, emu(style.x))?;
-            i128::from(self.table_left(table, width, start..start, false)?)
+            // The offset leads to the left edge, also of a table that runs from right to left.
+            let place = start..plus(start, width)?;
+            i128::from(self.table_left(table, width, place, false)?)
         };
         let y = if continued {
             i128::from(body.start)

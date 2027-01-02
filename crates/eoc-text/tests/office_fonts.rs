@@ -51,15 +51,20 @@ fn rule(row: &Row) -> OfficeFonts {
     OfficeFonts::new(app, entry.then(|| (row["font"].to_owned(), font)))
 }
 
-/// A copy of a test font of its own content, with the code pages of another font.
-fn copy(font: &[u8], name: &str, pages: u32) -> Arc<[u8]> {
-    let mut data = font.to_vec();
+/// Where a table of a font starts.
+fn table(data: &[u8], tag: &[u8; 4]) -> usize {
     let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
     let record = (0..count)
         .map(|index| 12 + 16 * index)
-        .find(|&at| &data[at..at + 4] == b"OS/2")
+        .find(|&at| &data[at..at + 4] == tag)
         .unwrap();
-    let start = u32::from_be_bytes(data[record + 8..record + 12].try_into().unwrap()) as usize;
+    u32::from_be_bytes(data[record + 8..record + 12].try_into().unwrap()) as usize
+}
+
+/// A copy of a test font of its own content, with the code pages of another font.
+fn copy(font: &[u8], name: &str, pages: u32) -> Arc<[u8]> {
+    let mut data = font.to_vec();
+    let start = table(&data, b"OS/2");
     data[start + 78..start + 82].copy_from_slice(&pages.to_be_bytes());
     data.extend_from_slice(name.as_bytes());
     data.into()
@@ -209,5 +214,45 @@ fn drawings_of_a_workbook_take_the_fonts_of_powerpoint() {
         let layout = fonts.layout("fonts", &style, &[], &paragraph).unwrap();
         let used = fonts.info(layout.issues[0].used).unwrap();
         assert_eq!(used.names.last().unwrap(), office);
+    }
+}
+
+/// Office 16.0.20625.20254 with Consolas and KaiTi, which both have letters of one width. Eight more
+/// such fonts give the same answers by their code pages.
+#[test]
+fn hebrew_in_a_font_of_one_width_takes_the_helper_of_each_program() {
+    const CONSOLAS: u32 = 0x6000_019f;
+    const KAITI: u32 = 0x4_0000;
+    for (app, pages, helper) in [
+        (OfficeApp::Word, CONSOLAS, "Times New Roman"),
+        (OfficeApp::Word, KAITI, "Courier New"),
+        (OfficeApp::Excel, CONSOLAS, "Courier New"),
+        (OfficeApp::Excel, KAITI, "Courier New"),
+        (OfficeApp::PowerPoint, CONSOLAS, "Courier New"),
+        (OfficeApp::PowerPoint, KAITI, "Courier New"),
+    ] {
+        let mut fonts = Fonts::default();
+        let mut font = copy(LATIN, "One width", pages).to_vec();
+        let at = table(&font, b"OS/2") + 32;
+        font[at..at + 10].copy_from_slice(&[2, 11, 6, 9, 2, 2, 4, 3, 2, 4]);
+        fonts.add_embedded_as("One width", font.into()).unwrap();
+        for name in ["Arial", "Courier New", "Times New Roman"] {
+            let data = copy(HEBREW, name, 0x20);
+            fonts.add_embedded_as(name, data).unwrap();
+        }
+        // The file names a character set, because Excel passes over KaiTi without one.
+        let font = DeclaredFont {
+            charset: Some(134),
+            kind: None,
+        };
+        fonts.follow_office(OfficeFonts::new(app, [("One width".to_owned(), font)]));
+        let style = TextStyle {
+            families: vec!["One width".into()],
+            ..TextStyle::default()
+        };
+        let paragraph = Paragraph::new(i64::from(i32::MAX), 200_000);
+        let layout = fonts.layout("\u{5d0}", &style, &[], &paragraph).unwrap();
+        let used = fonts.info(layout.issues[0].used).unwrap();
+        assert_eq!(used.names.last().unwrap(), helper, "{app:?} {pages:x}");
     }
 }

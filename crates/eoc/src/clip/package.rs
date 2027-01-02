@@ -209,7 +209,7 @@ fn pack_cells(
     };
     let limits = PasteLimits {
         cells: MAX_CELLS,
-        links: true,
+        excel: true,
     };
     let place = CellRange { table, ..range };
     let pasted = organize::paste_cells(document, start.version(), copied, place, limits)?;

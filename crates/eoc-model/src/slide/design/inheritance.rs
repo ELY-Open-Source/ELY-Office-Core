@@ -757,6 +757,19 @@ impl Model {
         source: &std::sync::Arc<Object>,
         design: Option<&BoxDesign>,
     ) -> Result<ResolvedBox> {
+        let formats = id.map(|id| self.text_formats(id)).transpose()?;
+        self.resolve_slide_text(page, id, source, design, formats.unwrap_or_default())
+    }
+
+    /// `formats` are the runs that the text states itself.
+    pub(super) fn resolve_slide_text(
+        &self,
+        page: SlideId,
+        id: Option<ObjectId>,
+        source: &std::sync::Arc<Object>,
+        design: Option<&BoxDesign>,
+        formats: &[crate::TextFormat],
+    ) -> Result<ResolvedBox> {
         let Object::Drawing(drawing) = source.as_ref() else {
             return Err(ModelError::InvalidLocation);
         };
@@ -847,9 +860,7 @@ impl Model {
         let scripts = chain.scripts().unwrap_or(&blank);
         properties.paragraphs = super::paragraphs::resolve(
             text,
-            id.map(|id| self.text_formats(id))
-                .transpose()?
-                .unwrap_or_default(),
+            formats,
             &layers,
             design,
             (theme.as_deref(), scripts, role),

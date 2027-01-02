@@ -149,7 +149,13 @@ pub(super) fn build(model: &Model, target: FileFormat) -> Result<Parts> {
     let before = blank.base.model();
     let mut parts = blank.parts.clone();
     match target {
-        FileFormat::Docx(_) => opc::Opc::open(&blank.parts)?.write(before, model, &mut parts)?,
+        FileFormat::Docx(_) => {
+            opc::Opc::open(&blank.parts)?.write(before, model, &mut parts)?;
+            if model.has_word_settings() {
+                crate::word::write_defaults(&mut parts, &super::fonts::stated(model))?;
+                crate::word::write_mode(&mut parts, model.word_settings().mode())?;
+            }
+        }
         FileFormat::Odt(_) => odf::write(
             Input::Document(target),
             &blank.parts,

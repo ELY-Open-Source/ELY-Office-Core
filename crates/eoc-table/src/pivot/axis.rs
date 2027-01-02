@@ -28,6 +28,8 @@ struct Rank<'a> {
     order: HashMap<&'a PivotItem, usize>,
     /// Places of group labels, whose texts do not sort.
     places: HashMap<PivotItem, usize>,
+    /// Items sort by the label that they show.
+    captions: HashMap<&'a PivotItem, PivotItem>,
 }
 
 impl<'a> Rank<'a> {
@@ -37,13 +39,21 @@ impl<'a> Rank<'a> {
             weighed: field.by.is_some() && field.sort != PivotSort::Manual,
             order: field.order.iter().zip(0..).collect(),
             places: labels.iter().cloned().zip(0..).collect(),
+            captions: field
+                .captions
+                .iter()
+                .filter_map(|(item, caption)| Some((item, text(caption.clone()).ok()?)))
+                .collect(),
         }
     }
 
     fn natural(&self, a: &PivotItem, b: &PivotItem) -> Ordering {
         match (self.places.get(a), self.places.get(b)) {
             (Some(a), Some(b)) => a.cmp(b),
-            _ => a.cmp(b),
+            _ => {
+                let shown = |item| self.captions.get(item).unwrap_or(item);
+                shown(a).cmp(shown(b))
+            }
         }
     }
 

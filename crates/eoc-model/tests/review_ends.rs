@@ -292,8 +292,11 @@ fn shown(model: &Model) -> Result<(String, BTreeSet<String>)> {
         };
         for part in review_parts(text, model.text_formats(id)?, revisions) {
             let next = at + part.text.len();
-            for (mark, kind) in [(&part.inserted, 1), (&part.removed, 2)] {
+            let moved = part.arrived();
+            let inserted = part.inserted.as_ref().filter(|mark| !mark.moved);
+            for (mark, kind) in [(moved, 15), (inserted, 1), (part.removed.as_ref(), 2)] {
                 if let Some(mark) = mark {
+                    let kind = if mark.moved && kind == 2 { 14 } else { kind };
                     cover(mark.id, kind, &mark.author, at, next);
                 }
             }
@@ -629,6 +632,83 @@ fn enter_without_tracking_divides_open_changes_as_word_does() -> Result<()> {
         let edited = doc.snapshot()?;
         let undone = doc.undo(edited.version())?;
         assert_eq!(shown(undone.model())?, before, "{name} {at}");
+    }
+    Ok(())
+}
+
+/// Bytes of the final text of the second paragraph, where the moved text stands at 5..12.
+enum Typed {
+    Plain(std::ops::Range<usize>, &'static str),
+    Tracked(std::ops::Range<usize>, &'static str),
+}
+use Typed::{Plain, Tracked};
+
+type State = (&'static str, &'static str);
+
+/// What Word 16.0.20625 shows after an edit at the destination of moved text: all text with its list
+/// of changes, then both after everything was accepted and rejected, and after only the move was.
+#[rustfmt::skip]
+const IN_MOVED: &[(Typed, &str, &str, State, State, State, State)] = &[
+    (Plain(8..8, "x"), "One twotwo three | Four twoxtwo five", "14 4-11 First | 15 22-30 First", ("One three | Four twoxtwo five", ""), ("One twoxtwo three | Four five", ""), ("One three | Four twoxtwo five", ""), ("One twoxtwo three | Four five", "")),
+    (Plain(6..8, ""), "One twotwo three | Four ttwo five", "14 4-11 First | 15 22-27 First", ("One three | Four ttwo five", ""), ("One ttwo three | Four five", ""), ("One three | Four ttwo five", ""), ("One ttwo three | Four five", "")),
+    (Plain(5..12, ""), "One twotwo three | Four five", "2 4-11 First", ("One three | Four five", ""), ("One twotwo three | Four five", ""), ("", ""), ("", "")),
+    (Plain(5..5, "x"), "One twotwo three | Four xtwotwo five", "14 4-11 First | 15 23-30 First", ("One three | Four xtwotwo five", ""), ("One twotwo three | Four xfive", ""), ("One three | Four xtwotwo five", ""), ("One twotwo three | Four xfive", "")),
+    (Plain(12..12, "x"), "One twotwo three | Four twotwo xfive", "14 4-11 First | 15 22-29 First", ("One three | Four twotwo xfive", ""), ("One twotwo three | Four xfive", ""), ("One three | Four twotwo xfive", ""), ("One twotwo three | Four xfive", "")),
+    (Tracked(8..8, "x"), "One twotwo three | Four twoxtwo five", "1 25-26 me | 14 4-11 First | 15 22-30 First", ("One three | Four twoxtwo five", ""), ("One twotwo three | Four five", ""), ("One three | Four twoxtwo five", "1 18-19 me"), ("One twoxtwo three | Four five", "1 7-8 me")),
+    (Tracked(6..8, ""), "One twotwo three | Four twotwo five", "14 4-11 First | 15 22-29 First | 2 23-25 me", ("One three | Four ttwo five", ""), ("One twotwo three | Four five", ""), ("One three | Four twotwo five", "2 16-18 me"), ("One twotwo three | Four five", "2 5-7 me")),
+    (Tracked(2..14, ""), "One twotwo three | Four twotwo five", "14 4-11 First | 15 22-29 First | 2 19-31 me", ("One three | Fove", ""), ("One twotwo three | Four five", ""), ("One three | Four twotwo five", "2 12-24 me"), ("One twotwo three | Four five", "2 19-24 me | 2 4-11 me")),
+];
+
+#[test]
+fn moved_text_is_edited_and_goes_back_as_it_is_now() -> Result<()> {
+    let plain = |state: &Snapshot| -> Result<(String, String)> {
+        let (text, list) = shown(state.model())?;
+        let text: Vec<_> = text
+            .split(" | ")
+            .map(|line| line.trim_end_matches(" 0"))
+            .collect();
+        let list: Vec<_> = list.into_iter().collect();
+        Ok((text.join(" | "), list.join(" | ")))
+    };
+    let owned = |(text, list): State| (text.to_owned(), list.to_owned());
+    for (edit, text, list, accepted, rejected, arrived, returned) in IN_MOVED {
+        let mut model = Model::default();
+        let first = model.insert(Object::Paragraph("One twotwo three".into()))?;
+        let second = model.insert(Object::Paragraph("Four five".into()))?;
+        model.insert(Object::Paragraph("EE".into()))?;
+        let doc = Document::new(model)?;
+        let start = doc.snapshot()?;
+        let moved = doc.track_move(start.version(), first, 4..11, (second, 5), "First", None)?;
+        let before = plain(&moved)?;
+        let key = moved.model().revisions(second)?[0].id;
+        let target = EditTarget::Object(second);
+        let edited = doc.edit(moved.version(), |tx| match edit {
+            Plain(bytes, text) => tx.replace_utf8(target, &[(bytes.clone(), text)]),
+            Tracked(bytes, text) => tx
+                .track_text(second, bytes.clone(), text, "me", None)
+                .map(drop),
+        });
+        let edited = edited.unwrap_or_else(|error| panic!("{text}: {error:?}"));
+        edited.model().validate_revisions()?;
+        assert_eq!(plain(&edited)?, owned((text, list)));
+        for (chosen, decision, expected) in [
+            (None, ReviewDecision::Accept, accepted),
+            (None, ReviewDecision::Reject, rejected),
+            (Some(key), ReviewDecision::Accept, arrived),
+            (Some(key), ReviewDecision::Reject, returned),
+        ] {
+            if expected.0.is_empty() {
+                // Nothing is left at the destination, so the move is not in the list any more.
+                continue;
+            }
+            let now = doc.snapshot()?;
+            let decided = doc.review(now.version(), chosen, decision);
+            let decided = decided.unwrap_or_else(|error| panic!("{text} {decision:?}: {error:?}"));
+            assert_eq!(plain(&decided)?, owned(*expected), "{text} {decision:?}");
+            doc.undo(decided.version())?;
+        }
+        let now = doc.snapshot()?;
+        assert_eq!(plain(&doc.undo(now.version())?)?, before);
     }
     Ok(())
 }

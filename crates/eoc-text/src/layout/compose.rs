@@ -7,7 +7,7 @@ use super::{Caps, caps};
 use crate::Synthesis;
 use crate::breaks::{self, Hints, Unit};
 use crate::shape::{Request, Shaped};
-use crate::{Baseline, face::half_points};
+use crate::{Baseline, Feature, face::half_points};
 use std::sync::Arc;
 
 fn add(left: i64, right: i64) -> Result<i64, LayoutError> {
@@ -52,6 +52,67 @@ fn report(issues: &mut Vec<FontIssue>, run: &Run<'_>, range: Range<usize>, kind:
     }
 }
 
+/// Whether PowerPoint 16.0.20625 kerns over the border of these runs: the font and the full size are the
+/// same and neither turns kerning off. Language, spacing and raising make no difference, nor does the
+/// script that a space beside the border was given. Text from right to left and capitals were not
+/// measured.
+fn joins(text: &str, a: &Run<'_>, b: &Run<'_>) -> bool {
+    let blank = text[a.bytes.clone()].ends_with(char::is_whitespace)
+        || text[b.bytes.clone()].starts_with(char::is_whitespace);
+    let plain = |run: &Run<'_>| {
+        let off = |feature: &Feature| feature.tag == *b"kern" && feature.value == 0;
+        !run.control
+            && run.inline_box.is_none()
+            && run.level.is_multiple_of(2)
+            && run.style.caps == Caps::Plain
+            && !run.style.features.iter().any(off)
+    };
+    plain(a)
+        && plain(b)
+        && a.bytes.end == b.bytes.start
+        && (a.font, a.sideways) == (b.font, b.sideways)
+        && (blank || a.script == b.script)
+        && a.style.size_emu == b.style.size_emu
+        && a.style.width_percent == b.style.width_percent
+        && a.style.style == b.style.style
+        && a.style.axes == b.style.axes
+}
+
+/// What kerning adds between the last letter of one run and the first of the next, or `None` if the two
+/// take another shape together.
+fn kerning(
+    fonts: &mut Fonts,
+    text: &str,
+    run: &Run<'_>,
+    [first, second]: [Range<usize>; 2],
+) -> Result<Option<i64>, LayoutError> {
+    let style = TextStyle {
+        baseline: Baseline::Normal,
+        rise_emu: 0,
+        ..run.style.clone()
+    };
+    let mut shape = |bytes: Range<usize>| -> Result<(Vec<u16>, i64), LayoutError> {
+        let shaped = fonts.shape(Request {
+            text: &text[bytes],
+            before: "",
+            after: "",
+            font: run.font,
+            style: &style,
+            script: run.script,
+            rtl: false,
+            upright: false,
+        })?;
+        let glyphs = shaped.iter().flat_map(|part| &part.glyphs);
+        let advance = shaped.iter().map(|part| part.advance).sum();
+        Ok((glyphs.map(|glyph| glyph.id).collect(), advance))
+    };
+    let (mut apart, left) = shape(first.clone())?;
+    let (more, right) = shape(second.clone())?;
+    let (together, whole) = shape(first.start..second.end)?;
+    apart.extend(more);
+    Ok((together == apart).then_some(whole - left - right))
+}
+
 fn measure(
     fonts: &mut Fonts,
     text: &str,
@@ -77,8 +138,13 @@ fn measure(
         .map_err(|_| LayoutError::ResourceLimit)?;
     let mut control_metrics: Option<(&Run<'_>, crate::shape::Metrics)> = None;
     let word = p.word_metrics && !p.vertical;
-    for run in runs {
+    for (index, run) in runs.iter().enumerate() {
         let rtl = run.level % 2 == 1;
+        let before = index.checked_sub(1).map(|at| &runs[at]);
+        let join = before
+            .filter(|before| p.slide && !p.upright && joins(text, before, run))
+            .filter(|_| !p.vertical || run.sideways)
+            .map(|_| result.clusters.len());
         if let Some(object) = run.inline_box {
             result.clusters.push(Cluster {
                 bytes: run.bytes.clone(),
@@ -244,6 +310,15 @@ fn measure(
         }
         if start != run.items.end {
             return Err(LayoutError::InvalidRange);
+        }
+        if let Some(at) = join
+            && let [.., last, next] = &mut result.clusters[..=at]
+            && let Some(by) = kerning(fonts, text, run, [last.bytes.clone(), next.bytes.clone()])?
+            && let Some(glyph) = last.glyphs.last_mut()
+            && last.advance + by >= 0
+        {
+            glyph.x_advance += by;
+            last.advance += by;
         }
     }
     adjust::close_pairs(text, &mut result.clusters, &mut result.hints, p);
@@ -486,12 +561,14 @@ pub(super) fn compose(
             let block = &mut line_blocks[logical];
             let width = line.advances[logical];
             for index in block.range.clone() {
-                let (mut value, mut level) = (metrics[index], levels[index]);
+                let mut value = metrics[index];
                 if clusters[index].bytes.end <= p.label_bytes {
-                    (value.descent, level.descent) = (0, 0);
+                    // A label raises its line, but it is no text that a multiple spacing applies to.
+                    value.descent = 0;
+                } else {
+                    plain.include(levels[index]);
                 }
                 natural.include(value);
-                plain.include(level);
             }
             let base = &mut clusters[block.range.clone()];
             let start = pen;

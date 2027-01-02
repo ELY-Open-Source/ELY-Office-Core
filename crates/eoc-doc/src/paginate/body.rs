@@ -147,6 +147,7 @@ impl Pager<'_> {
                     .as_ref()
                     .map(|n| &n.levels[usize::from(n.level)]),
             )?;
+            self.show_fields(&mut content)?;
             if let Some(pictures) = context.inline.get(&id) {
                 self.prepare_inline(&mut content, pictures)?;
             }
@@ -165,7 +166,7 @@ impl Pager<'_> {
         )
     }
 
-    fn object(&mut self, id: ObjectId, context: &Body) -> Result<()> {
+    pub(super) fn object(&mut self, id: ObjectId, context: &Body) -> Result<()> {
         let model = self.model;
         match model.object(id)? {
             Object::Paragraph(_) if self.framed_text(id, context)? => {}
@@ -391,10 +392,23 @@ impl Body {
     }
 
     pub(super) fn new(model: &eoc_model::Model, owner: Option<ObjectId>) -> Result<Self> {
+        Self::collect(model, owner, model.walk())
+    }
+
+    /// The same for the blocks of one header or footer.
+    pub(super) fn of_story(model: &eoc_model::Model, blocks: &[ObjectId]) -> Result<Self> {
+        Self::collect(model, None, model.walk_blocks(blocks))
+    }
+
+    fn collect(
+        model: &eoc_model::Model,
+        owner: Option<ObjectId>,
+        blocks: eoc_model::Walk<'_>,
+    ) -> Result<Self> {
         let mut anchors = BTreeMap::<_, Vec<_>>::new();
         let mut inline = BTreeMap::<_, Vec<_>>::new();
         let mut ids = Vec::new();
-        for id in model.walk() {
+        for id in blocks {
             if let Some((paragraph, at)) = model.picture_anchor(id)? {
                 let mode = match model.object(id)? {
                     Object::Equation(_) => eoc_model::WrapMode::Inline,

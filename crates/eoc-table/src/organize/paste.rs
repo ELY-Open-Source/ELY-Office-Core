@@ -2,6 +2,7 @@ use super::*;
 use crate::rules::carry::{Carry, Way, follow};
 use crate::workbook::is_protected;
 use eoc_model::WorksheetGrid;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Paste {
@@ -35,29 +36,41 @@ pub(crate) fn copy_style(
         to.set_typed(row, column, cell, to.value(row, column))
             .map_err(error)?;
     }
-    if from.grid().is_some() || to.grid().is_some() {
-        let defaults = WorksheetGrid::default();
-        let source = from.grid().unwrap_or(&defaults);
-        let grid = to.grid_mut();
-        if takes_lock {
-            grid.set_locked(row..row + 1, column..column + 1, source.is_locked(r, c))
-                .map_err(error)?;
-        }
-        let concealed = source.is_concealed(r, c);
-        grid.set_concealed(row..row + 1, column..column + 1, concealed)
-            .map_err(error)?;
-        let direction = source.stated_direction(r, c);
-        grid.set_direction(row..row + 1, column..column + 1, direction)
-            .map_err(error)?;
-        grid.set_bold(row..row + 1, column..column + 1, source.is_bold(r, c))
-            .map_err(error)?;
-        grid.set_wrap(row..row + 1, column..column + 1, source.is_wrapped(r, c))
-            .map_err(error)?;
-        let look = source.look(r, c).cloned().map(std::sync::Arc::new);
-        grid.set_look(row..row + 1, column..column + 1, look)
-            .map_err(error)?;
+    copy_look(
+        from,
+        to,
+        input,
+        (row..row + 1, column..column + 1),
+        takes_lock,
+    )
+}
+
+/// What the grid knows of one cell, for every cell of an area.
+pub(crate) fn copy_look(
+    from: &Table,
+    to: &mut Table,
+    input: CellAddress,
+    (rows, columns): (Range<u32>, Range<u32>),
+    takes_lock: bool,
+) -> Result<()> {
+    if from.grid().is_none() && to.grid().is_none() {
+        return Ok(());
     }
-    Ok(())
+    let (r, c) = (input.row, input.column);
+    let defaults = WorksheetGrid::default();
+    let source = from.grid().unwrap_or(&defaults);
+    let grid = to.grid_mut();
+    let area = || (rows.clone(), columns.clone());
+    let set = |result: std::result::Result<(), TableError>| result.map_err(error);
+    if takes_lock {
+        set(grid.set_locked(area().0, area().1, source.is_locked(r, c)))?;
+    }
+    set(grid.set_concealed(area().0, area().1, source.is_concealed(r, c)))?;
+    set(grid.set_direction(area().0, area().1, source.stated_direction(r, c)))?;
+    set(grid.set_bold(area().0, area().1, source.is_bold(r, c)))?;
+    set(grid.set_wrap(area().0, area().1, source.is_wrapped(r, c)))?;
+    let look = source.look(r, c).cloned().map(std::sync::Arc::new);
+    set(grid.set_look(rows, columns, look))
 }
 
 /// Fonts of single characters, where the text arrived unchanged.

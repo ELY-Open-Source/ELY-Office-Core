@@ -198,7 +198,7 @@ fn sideways(
 pub(super) fn resolve<'a>(
     fonts: &mut Fonts,
     text: &str,
-    analysis: &Analysis<'_>,
+    analysis: &mut Analysis<'_>,
     base: &'a TextStyle,
     ranges: &'a [StyledRange],
     paragraph: &'a Paragraph,
@@ -240,6 +240,11 @@ pub(super) fn resolve<'a>(
     if position < text.len() {
         push_style(position, base);
     }
+    if paragraph.word_metrics {
+        let starts: Vec<_> = styles.iter().map(|style| style.0).collect();
+        analysis.join_latin(text, &starts);
+    }
+    let items = &analysis.items;
     let mut styles = styles.into_iter().peekable();
     let mut words = text
         .split_word_bound_indices()
@@ -291,10 +296,17 @@ pub(super) fn resolve<'a>(
             end += 1;
         }
         let group = &text[start..items[end - 1].bytes.end];
+        let pictograph = sign(group) == Some(*b"Zsym");
         let previous = runs
             .last()
+            .filter(|run| !run.control && run.style == style)
             .filter(|run| {
-                paragraph.slide && !run.control && run.style == style && run.script == script
+                if pictograph {
+                    // Word and Excel go on with emoji for a sign right behind one, PowerPoint does not.
+                    !paragraph.slide && sign(&text[run.bytes.clone()]) == Some(*b"Zsye")
+                } else {
+                    paragraph.slide && run.script == script
+                }
             })
             .map(|run| run.font);
         let shared = if inline_box.is_some() {
