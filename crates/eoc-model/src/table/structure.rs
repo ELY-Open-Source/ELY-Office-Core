@@ -388,6 +388,19 @@ impl Table {
             }
             self.cells.project(key, target, cell, &mut next.cells)?;
         }
+        if edit.insert && edit.at > 0 {
+            for ((row, column), code) in self.number_formats() {
+                let inserted = edit.at..edit.at + edit.count;
+                let (track, rows, columns) = match edit.axis {
+                    Axis::Row => (row, inserted, column..column + 1),
+                    Axis::Column => (column, row..row + 1, inserted),
+                };
+                if track + 1 == edit.at {
+                    next.grid_mut()
+                        .set_number_format(rows, columns, Some(code))?;
+                }
+            }
+        }
         edit.formulas(self, &mut next)?;
         if blocks && edit.insert {
             next.fill_rows(self, edit.at, edit.count, edit.like)?;

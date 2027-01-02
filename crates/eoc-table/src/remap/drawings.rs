@@ -1,7 +1,7 @@
 //! Anchors and chart ranges of worksheet drawings after rows, columns or cells move.
 use eoc_model::{
-    Capability, CellRange, Chart, DiagnosticKind, DrawingAnchor, DrawingFollow, ExtendedChart,
-    Model, ModelError, SheetGraphic,
+    Capability, CellRange, Chart, Control, ControlKind, DiagnosticKind, DrawingAnchor,
+    DrawingFollow, ExtendedChart, Model, ModelError, ObjectId, SheetDrawing, SheetGraphic,
 };
 
 use super::{Axis, Change, Resize, Result, Tables, error, first, pending, single, table};
@@ -109,20 +109,24 @@ impl Change<'_> {
             {
                 *range = self.shown_range(*range)?;
             }
+            for bars in &mut series.look.errors {
+                for range in bars.ranges_mut() {
+                    *range = self.shown_range(*range)?;
+                }
+            }
         }
         chart.validate()
     }
 
     fn shown_extended(self, chart: &mut ExtendedChart) -> Result<()> {
         for series in &mut chart.series {
-            for range in [&mut series.values, &mut series.categories]
-                .into_iter()
-                .flatten()
-            {
+            let ranges = [
+                &mut series.values,
+                &mut series.categories,
+                &mut series.name_cells,
+            ];
+            for range in ranges.into_iter().flatten() {
                 *range = self.shown_range(*range)?;
-            }
-            if let Some(at) = &mut series.name_cell {
-                *at = first(self.shown_range(single(*at))?);
             }
         }
         let axes = chart.axes.iter_mut().filter_map(|axis| axis.title.as_mut());
@@ -130,6 +134,82 @@ impl Change<'_> {
             *at = first(self.shown_range(single(*at))?);
         }
         chart.validate()
+    }
+
+    fn shown_cells(self, drawing: &mut SheetDrawing, owner: Option<ObjectId>) -> Result<()> {
+        match &mut drawing.graphic {
+            SheetGraphic::Chart(chart) => self.shown_chart(chart)?,
+            SheetGraphic::Extended(chart) => self.shown_extended(chart)?,
+            SheetGraphic::Control(control) => {
+                if let Some(id) = owner {
+                    self.check_control(control, id)?;
+                }
+                self.shown_control(control)?;
+            }
+            _ => {}
+        }
+        if drawing.untracked {
+            return Err(ModelError::Restricted {
+                object: owner,
+                level: Capability::Preserve,
+                reason: DiagnosticKind::UnsupportedObject,
+            });
+        }
+        for range in &mut drawing.references {
+            *range = self.shown_range(*range)?;
+        }
+        Ok(())
+    }
+
+    // An object that cannot follow would end up beside other cells, so the edit is refused.
+    fn check_control(self, control: &Control, id: ObjectId) -> Result<()> {
+        let moves = matches!(self, Self::Structure { sheet, .. } if sheet == id);
+        match control.kind {
+            ControlKind::Unknown { bound } if bound || moves => Err(ModelError::Restricted {
+                object: Some(id),
+                level: Capability::Preserve,
+                reason: DiagnosticKind::UnsupportedObject,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    // A control whose cell is deleted loses the link, as Excel shows #REF! there.
+    fn shown_control(self, control: &mut Control) -> Result<()> {
+        let follow = |range| match self.reference(range) {
+            Err(ModelError::InvalidRange(_)) if matches!(self, Self::Transfer { .. }) => {
+                Ok(Some(range))
+            }
+            other => other,
+        };
+        if let Some(link) = control.link {
+            control.link = follow(single(link))?.map(first);
+            control.broken_link = control.link.is_none();
+        }
+        if let Some(items) = control.items_mut()
+            && let Some(range) = *items
+        {
+            *items = follow(range)?;
+        }
+        Ok(())
+    }
+
+    /// Charts on tabs of their own, each with the part of its tab.
+    pub(super) fn tabs(self, model: &Model) -> Result<Vec<(String, Vec<SheetDrawing>)>> {
+        let mut changed = Vec::new();
+        if !self.changes_targets() {
+            return Ok(changed);
+        }
+        for tab in model.other_tabs() {
+            let mut drawings = tab.drawings.clone();
+            for drawing in &mut drawings {
+                self.shown_cells(drawing, None)?;
+            }
+            if drawings != tab.drawings {
+                changed.push((tab.part.clone(), drawings));
+            }
+        }
+        Ok(changed)
     }
 
     pub(super) fn drawings(self, model: &Model, plans: &mut Tables) -> Result<()> {
@@ -146,21 +226,7 @@ impl Change<'_> {
             }
             let mut drawings = source.drawings().to_vec();
             for drawing in &mut drawings {
-                match &mut drawing.graphic {
-                    SheetGraphic::Chart(chart) => self.shown_chart(chart)?,
-                    SheetGraphic::Extended(chart) => self.shown_extended(chart)?,
-                    SheetGraphic::Shapes { .. } | SheetGraphic::Unsupported => {}
-                }
-                if drawing.untracked {
-                    return Err(ModelError::Restricted {
-                        object: Some(id),
-                        level: Capability::Preserve,
-                        reason: DiagnosticKind::UnsupportedObject,
-                    });
-                }
-                for range in &mut drawing.references {
-                    *range = self.shown_range(*range)?;
-                }
+                self.shown_cells(drawing, Some(id))?;
             }
             if let Self::Structure {
                 sheet,

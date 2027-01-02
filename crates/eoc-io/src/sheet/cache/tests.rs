@@ -192,6 +192,14 @@ fn missing_unknown_empty_and_invalid_values_are_distinct() -> Result<()> {
             Some(CalculatedValue::Error("#DIV/0!".into())),
         ),
         ("<c t='str'><f>1</f><v/></c>", Some(Text(String::new()))),
+        (
+            "<c t='str'><f>1</f><v>_xD800_</v></c>",
+            Some(Text(eoc_model::halves::from_units([0xd800]))),
+        ),
+        (
+            "<c t='str'><f>1</f><v>_xD83D__xDE00_</v></c>",
+            Some(Text("😀".into())),
+        ),
         ("<c t='b'><f>1</f><v>0</v></c>", Some(Boolean(false))),
         ("<c><f>1</f><v>-2.5E-1</v></c>", Some(Number(-0.25))),
     ] {
@@ -204,7 +212,7 @@ fn missing_unknown_empty_and_invalid_values_are_distinct() -> Result<()> {
         "<c t='d'><f>1</f><v>1900-02-29</v></c>",
         "<c><f>1</f><v>1</v><v>2</v></c>",
         "<c><f>1</f><v><t/></v></c>",
-        "<c t='str'><f>1</f><v>_xD800_</v></c>",
+        "<c t='str'><f>1</f><v>a<t/></v></c>",
     ] {
         assert_eq!(stored(xml), Err(Error::InvalidXml));
     }

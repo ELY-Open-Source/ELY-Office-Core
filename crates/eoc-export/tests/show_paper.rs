@@ -1,3 +1,5 @@
+#[path = "support/plain.rs"]
+mod plain;
 use std::{collections::BTreeMap, fmt::Write, num::NonZeroU32, sync::Arc};
 
 use PlaceholderKind::{Body, Date, Footer, Header, SlideImage, SlideNumber};
@@ -114,7 +116,7 @@ fn notes() -> Options {
 }
 
 fn pdf(output: &Output<'_>) -> String {
-    String::from_utf8_lossy(&output.pdf(&mut || false).unwrap()).into_owned()
+    String::from_utf8_lossy(&plain::plain(&output.pdf(&mut || false).unwrap())).into_owned()
 }
 
 fn actual(value: &str) -> String {

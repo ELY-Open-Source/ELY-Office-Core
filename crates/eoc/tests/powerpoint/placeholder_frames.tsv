@@ -1,0 +1,38 @@
+# Microsoft PowerPoint 16.0.20625: where a shape without a frame of its own lies, and whether it is drawn.
+# case, layout, placeholder, change of the master, own bodyPr, own frame and look, left, top, width and height in points, drawn
+title-in-layout	6	<p:ph type="title"/>	-	-	-	66	28.75	828	104.375	drawn
+title-not-in-layout	7	<p:ph type="title"/>	-	-	-	0	0	0	0	not drawn
+centered-title-not-in-layout	7	<p:ph type="ctrTitle"/>	-	-	-	0	0	0	0	not drawn
+body-not-in-layout	6	<p:ph type="body" idx="99"/>	-	-	-	0	0	0	0	not drawn
+body-first-index-not-in-layout	6	<p:ph type="body" idx="1"/>	-	-	-	0	0	0	0	not drawn
+subtitle-not-in-layout	6	<p:ph type="subTitle" idx="1"/>	-	-	-	0	0	0	0	not drawn
+object-not-in-layout	6	<p:ph idx="99"/>	-	-	-	0	0	0	0	not drawn
+picture-not-in-layout	6	<p:ph type="pic" idx="99"/>	-	-	-	0	0	0	0	not drawn
+chart-not-in-layout	6	<p:ph type="chart" idx="99"/>	-	-	-	0	0	0	0	not drawn
+table-not-in-layout	6	<p:ph type="tbl" idx="99"/>	-	-	-	0	0	0	0	not drawn
+date-other-index	6	<p:ph type="dt" idx="99"/>	-	-	-	0	0	0	0	not drawn
+footer-other-index	6	<p:ph type="ftr" idx="99"/>	-	-	-	0	0	0	0	not drawn
+number-other-index	6	<p:ph type="sldNum" idx="99"/>	-	-	-	0	0	0	0	not drawn
+body-other-index-in-layout	9	<p:ph type="body" idx="99"/>	-	-	-	0	0	0	0	not drawn
+picture-other-index-in-layout	9	<p:ph type="pic" idx="99"/>	-	-	-	0	0	0	0	not drawn
+title-index-of-body	9	<p:ph type="title" idx="2"/>	-	-	-	66.125	162	309.625	300.125	drawn
+body-index-of-picture	9	<p:ph type="body" idx="1"/>	-	-	-	408.125	77.75	486	383.75	drawn
+object-index-of-body	9	<p:ph idx="2"/>	-	-	-	66.125	162	309.625	300.125	drawn
+title-without-master-frame	6	<p:ph type="title"/>	unframe:title	-	-	0	0	0	0	not drawn
+title-without-master-shape	6	<p:ph type="title"/>	remove:title	-	-	0	0	0	0	not drawn
+body-without-master-frame	2	<p:ph idx="1"/>	unframe:body	-	-	0	0	0	0	not drawn
+body-without-master-shape	2	<p:ph idx="1"/>	remove:body	-	-	0	0	0	0	not drawn
+title-in-no-place	7	<p:ph type="title"/>	remove:title	-	-	0	0	0	0	not drawn
+body-in-no-place	7	<p:ph type="body" idx="99"/>	remove:body	-	-	0	0	0	0	not drawn
+footer-in-no-place	7	<p:ph type="ftr" idx="99"/>	remove:ftr	-	-	0	0	0	0	not drawn
+text-box	6	-	-	-	-	0	0	0	0	not drawn
+text-box-unwrapped	6	-	-	<a:bodyPr wrap="none"/>	-	0	0	0	0	not drawn
+text-box-fitting	6	-	-	<a:bodyPr><a:spAutoFit/></a:bodyPr>	-	0	0	0	0	not drawn
+body-unwrapped	6	<p:ph type="body" idx="99"/>	-	<a:bodyPr wrap="none"/>	-	0	0	0	0	not drawn
+body-fitting	6	<p:ph type="body" idx="99"/>	-	<a:bodyPr><a:spAutoFit/></a:bodyPr>	-	0	0	0	0	not drawn
+body-filled	6	<p:ph type="body" idx="99"/>	-	-	<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill><a:ln w="25400"><a:solidFill><a:srgbClr val="AA0000"/></a:solidFill></a:ln>	0	0	0	0	not drawn
+box-zero	6	-	-	-	<a:xfrm><a:off x="1000000" y="2000000"/><a:ext cx="0" cy="0"/></a:xfrm>	78.74	157.48	0	0	drawn
+box-zero-unwrapped	6	-	-	<a:bodyPr wrap="none"/>	<a:xfrm><a:off x="1000000" y="2000000"/><a:ext cx="0" cy="0"/></a:xfrm>	78.74	157.48	0	0	drawn
+box-zero-filled	6	-	-	-	<a:xfrm><a:off x="1000000" y="2000000"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill><a:ln w="25400"><a:solidFill><a:srgbClr val="AA0000"/></a:solidFill></a:ln>	78.74	157.48	0	0	drawn
+box-zero-width	6	-	-	-	<a:xfrm><a:off x="1000000" y="2000000"/><a:ext cx="0" cy="1000000"/></a:xfrm>	78.74	157.48	0	78.74	drawn
+box-zero-height	6	-	-	-	<a:xfrm><a:off x="1000000" y="2000000"/><a:ext cx="3000000" cy="0"/></a:xfrm>	78.74	157.48	236.22	0	drawn

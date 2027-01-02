@@ -9,7 +9,8 @@ use eoc_model::{
 };
 
 use super::charts::{self, Change};
-use super::{Also, Error, Frame, Report, Result, cancelled, summarize_until};
+use super::{Also, Error, Frame, Report, Result, cancelled, summarize_until, unstacked};
+use crate::slicers::{self, Recheck};
 use crate::workbook::table;
 
 fn origin(range: CellRange) -> CellAddress {
@@ -154,7 +155,8 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    // A name must be unique in the workbook. A new report joins an equal cache of its source, as in Excel.
+    // A name must be unique in the workbook. A new report joins an equal cache of its source, as in
+    // Excel, unless it groups the fields in another way.
     fn bind(&mut self, model: &Model, replaced: &[CellRange]) -> Result<()> {
         let name = self.layout.name.to_lowercase();
         let mut shared = None;
@@ -171,6 +173,7 @@ impl Draft {
                     && pivot.layout.source == self.layout.source
                     && pivot.layout.source_name == self.layout.source_name
                     && pivot.cache == self.cache
+                    && super::joint::join(&mut self.layout, &pivot.layout)
                 {
                     shared = Some(Arc::clone(&pivot.cache));
                 }
@@ -194,6 +197,17 @@ pub(super) fn publish(
     let model = snapshot.model();
     model.check_complete()?;
     let replaced: Vec<_> = drafts.iter().filter_map(|draft| draft.old).collect();
+    let anchors: Vec<_> = drafts.iter().map(|draft| draft.layout.anchor).collect();
+    let renamed = drafts.iter().filter_map(|draft| {
+        let id = draft.layout.anchor.table;
+        let reports = table(model, id).ok()?.pivots();
+        let old = reports
+            .iter()
+            .find(|report| Some(report.output) == draft.old)?;
+        let (old, new) = (&old.layout.name, &draft.layout.name);
+        (old != new).then(|| (id, old.clone(), new.clone()))
+    });
+    let renamed: Vec<_> = renamed.collect();
     let mut names = HashSet::new();
     let mut reports = BTreeMap::<ObjectId, Vec<(Draft, Report)>>::new();
     for mut draft in drafts {
@@ -232,7 +246,9 @@ pub(super) fn publish(
         }
     }
     cancelled(stop)?;
-    if changed.is_empty() && also.is_none() {
+    // A refresh can change what the slicers dim although the reports stay as they are.
+    let same = || slicers::gaps(model, &anchors, Recheck::All).is_empty();
+    if changed.is_empty() && also.is_none() && same() {
         return Ok(doc.checked_snapshot(snapshot.version())?);
     }
     Ok(doc.edit(snapshot.version(), |tx| {
@@ -240,8 +256,10 @@ pub(super) fn publish(
             tx.replace(id, Object::Table(next))?;
         }
         charts::follow(tx, &plotted)?;
-        if let Some(also) = also {
-            also(tx)?;
+        slicers::rename_reports(tx, &renamed)?;
+        match also {
+            Some(also) => also(tx)?,
+            None => slicers::check_gaps(tx, &anchors, Recheck::All),
         }
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(ModelError::Cancelled);
@@ -274,7 +292,9 @@ fn place(
     let mut pivots = sheet.pivots().to_vec();
     let mut written = Vec::with_capacity(reports.len());
     let mut looks = Vec::new();
+    let mut styled = Vec::with_capacity(reports.len());
     for (draft, report) in reports {
+        styled.push((draft.old, draft.layout.clone()));
         let before = sheet.pivots().iter().find(|p| Some(p.output) == draft.old);
         if let Some(before) = before.filter(|p| p.cache.available())
             && !draft.layout.painted.is_empty()
@@ -300,6 +320,13 @@ fn place(
     }
     let mut next = sheet.clone();
     next.set_pivots(pivots)?;
+    super::look::restyle(
+        &mut next,
+        styled
+            .iter()
+            .zip(&written)
+            .map(|((old, layout), report)| (*old, layout, report)),
+    )?;
     for &previous in &old {
         check(snapshot, sheet, previous, &old)?;
         // Formats that the old report gave its cells go with it. Others were set by hand.
@@ -361,7 +388,9 @@ fn label_cells(sheet: &Table, old: &[CellRange]) -> Vec<(u32, u32)> {
             continue;
         };
         let frame = Frame::new(&pivot.layout, texts);
-        let fields = pivot.layout.rows.iter().zip(&frame.label_columns);
+        let opened = unstacked(&pivot.layout);
+        let layout = opened.as_ref().unwrap_or(&pivot.layout);
+        let fields = layout.rows.iter().zip(&frame.label_columns);
         let columns: BTreeSet<_> = fields
             .filter(|(field, _)| field.form == PivotForm::Compact)
             .map(|(_, column)| column)
@@ -461,6 +490,9 @@ pub(super) fn delete(doc: &Document, snapshot: &Snapshot, old: CellRange) -> Res
     let mut pivots = sheet.pivots().to_vec();
     pivots.retain(|p| p.output != old);
     next.set_pivots(pivots)?;
+    let mut looks = next.pivot_looks().to_vec();
+    looks.retain(|look| !super::look::covers(look, old));
+    next.set_pivot_looks(looks)?;
     clear_old(sheet, &mut next, old, &[], &AtomicBool::new(false))?;
     Ok(doc.edit(snapshot.version(), |tx| {
         tx.replace(old.table, Object::Table(next))

@@ -3,13 +3,15 @@ use std::collections::BTreeMap;
 use eoc_model::{CellAddress, CellRange, Model, ModelError, ObjectId, SheetRule, Sparkline};
 
 use super::{
-    Axis, Change, Resize, Result, SheetAnnotations, Tables, error, first, intersection, pending,
-    references::shifted, single, table,
+    Change, Result, SheetAnnotations, Tables, error, first, intersection, pending,
+    references::{localised, shifted},
+    single, table,
 };
+use crate::rules::carry::{Arriving, Carry, Way, arrive, carry};
 
 type Output = BTreeMap<ObjectId, SheetAnnotations>;
 
-fn outside(area: CellRange, cut: CellRange, out: &mut Vec<CellRange>) {
+pub(crate) fn outside(area: CellRange, cut: CellRange, out: &mut Vec<CellRange>) {
     let Some(overlap) = intersection(area, cut) else {
         out.push(area);
         return;
@@ -43,8 +45,8 @@ fn outside(area: CellRange, cut: CellRange, out: &mut Vec<CellRange>) {
     }
 }
 
-fn follow(spark: Sparkline, after: CellAddress) -> Result<CellRange> {
-    let Sparkline {
+fn follow(spark: &Sparkline, after: CellAddress) -> Result<CellRange> {
+    let &Sparkline {
         source,
         anchor: before,
         absolute: [r0, c0, r1, c1],
@@ -91,7 +93,7 @@ impl Change<'_> {
     fn rule_part(
         self,
         model: &Model,
-        output: &mut Output,
+        output: &mut Vec<SheetRule>,
         rule: &SheetRule,
         before: CellAddress,
         range: CellRange,
@@ -108,64 +110,27 @@ impl Change<'_> {
             }
             formulas.push(text);
         }
-        output
-            .entry(range.table)
-            .or_default()
-            .rules
-            .push(SheetRule {
-                origin: rule.origin,
-                kind: rule.kind,
-                settings: rule.settings.clone(),
-                range,
-                formulas,
-            });
+        output.push(SheetRule {
+            origin: rule.origin,
+            kind: rule.kind,
+            settings: rule.settings.clone(),
+            range,
+            formulas,
+        });
         Ok(())
     }
 
-    fn rule(self, model: &Model, output: &mut Output, rule: &SheetRule) -> Result<()> {
-        if let Self::Structure {
-            sheet,
-            axis,
-            at,
-            count,
-            op,
-            ..
-        } = self
+    /// Sorted rows take their rules along. A rule over all of them stays one.
+    fn sorted(self, model: &Model, rule: &SheetRule, output: &mut Vec<SheetRule>) -> Result<()> {
+        let (area, _, _) = self.areas()?;
+        if rule.range.first_row <= area.first_row
+            && rule.range.first_row + rule.range.row_count >= area.first_row + area.row_count
         {
-            let Some(range) = self.reference(rule.range)? else {
-                return Ok(());
-            };
-            let mut before = first(rule.range);
-            if sheet == rule.range.table && op == Resize::Delete {
-                let (start, size) = match axis {
-                    Axis::Rows => (&mut before.row, rule.range.row_count),
-                    Axis::Columns => (&mut before.column, rule.range.column_count),
-                };
-                if (at..at + count).contains(start) && *start + size > at + count {
-                    *start = at + count;
-                }
-            }
-            return self.rule_part(model, output, rule, before, range);
-        }
-        let (from, to, copy) = self.areas()?;
-        if let Self::Rows { .. } = self
-            && rule.range.first_row <= from.first_row
-            && rule.range.first_row + rule.range.row_count >= from.first_row + from.row_count
-        {
-            output
-                .entry(rule.range.table)
-                .or_default()
-                .rules
-                .push(rule.clone());
+            output.push(rule.clone());
             return Ok(());
         }
         let mut keep = Vec::new();
-        outside(rule.range, to, &mut keep);
-        if !copy && from != to {
-            for part in std::mem::take(&mut keep) {
-                outside(part, from, &mut keep);
-            }
-        }
+        outside(rule.range, area, &mut keep);
         for part in keep {
             self.rule_part(model, output, rule, first(part), part)?;
         }
@@ -174,7 +139,7 @@ impl Change<'_> {
         })
     }
 
-    fn spark(self, output: &mut Output, spark: Sparkline) -> Result<()> {
+    fn spark(self, output: &mut Output, spark: &Sparkline) -> Result<()> {
         let at = single(spark.anchor);
         let mut add = |anchor: CellAddress, source: CellRange| {
             output
@@ -184,7 +149,7 @@ impl Change<'_> {
                 .push(Sparkline {
                     anchor,
                     source,
-                    ..spark
+                    ..spark.clone()
                 });
         };
         if let Self::Structure { .. } = self {
@@ -200,7 +165,7 @@ impl Change<'_> {
         self.pieces(at, |_, new| {
             let anchor = first(new);
             let source = match self {
-                Self::Transfer { copy: false, .. } => self.require(spark.source)?,
+                Self::Transfer { copy: false, .. } | Self::Swap(_) => self.require(spark.source)?,
                 Self::Rows { .. }
                     if spark.source.table == from.table
                         && spark.source.first_row <= from.first_row
@@ -218,6 +183,7 @@ impl Change<'_> {
 
     pub(super) fn annotations(self, model: &Model, plans: &mut Tables) -> Result<()> {
         let mut output = Output::new();
+        let mut arriving = Arriving::new();
         for &id in model.order() {
             if model.sheet(id).is_none() {
                 continue;
@@ -226,12 +192,36 @@ impl Change<'_> {
             if input.is_empty() {
                 continue;
             }
-            output.entry(id).or_default();
-            for rule in &input.rules {
-                self.rule(model, &mut output, rule)?;
+            let rules = &mut output.entry(id).or_default().rules;
+            match self {
+                Self::Transfer { copy: true, .. } => rules.clone_from(&input.rules),
+                Self::Rows { .. } => {
+                    for rule in &input.rules {
+                        self.sorted(model, rule, rules)?;
+                    }
+                }
+                _ => *rules = self.rules(model, &input.rules, &mut arriving)?,
             }
-            for &spark in &input.sparklines {
+            for spark in &input.sparklines {
                 self.spark(&mut output, spark)?;
+            }
+        }
+        if let Self::Transfer { from, to, copy } = self {
+            let rules = &mut output.entry(to.table).or_default().rules;
+            if copy {
+                let source = &table(model, from.table)?.annotations().rules;
+                let how = Carry {
+                    from,
+                    to,
+                    way: Way::Paste,
+                    validations: true,
+                    skip: false,
+                    local: true,
+                };
+                let read = |text: &str| localised(model, text, [from.table, to.table]).map(Some);
+                (*rules, _) = carry(source, rules, how, read)?;
+            } else {
+                arrive(rules, arriving)?;
             }
         }
         for (id, annotations) in output {

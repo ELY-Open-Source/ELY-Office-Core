@@ -631,8 +631,8 @@ fn reformatted() -> Result<(Document, ObjectId, ObjectId)> {
         alignment: None,
         tab: None,
         format: Format::default(),
-        indent: 300,
-        first_line: 0,
+        indent: Some(300),
+        first_line: Some(0),
     };
     let list = ParagraphFlow {
         numbering: Some(Numbering {

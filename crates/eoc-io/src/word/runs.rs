@@ -66,6 +66,27 @@ pub(super) fn fields(body: Node<'_, '_>, w: &str) -> Vec<Range<usize>> {
     fields
 }
 
+/// The places where complex fields open and close, each with the number of fields open behind it.
+pub(super) fn depths(body: Node<'_, '_>, w: &str) -> Vec<(usize, usize)> {
+    let mut depths = Vec::new();
+    if !body.document().input_text().contains("fldChar") {
+        return depths;
+    }
+    let mut depth = 0usize;
+    for node in body
+        .descendants()
+        .filter(|n| n.has_tag_name((w, "fldChar")) && xml::selected(*n))
+    {
+        match node.attribute((w, "fldCharType")) {
+            Some("begin") => depth += 1,
+            Some("end") => depth = depth.saturating_sub(1),
+            _ => continue,
+        }
+        depths.push((node.range().start, depth));
+    }
+    depths
+}
+
 /// The codes of complex fields, from the start of each field to its result or its end.
 pub(super) fn codes(body: Node<'_, '_>, w: &str) -> Vec<Range<usize>> {
     let mut codes = Vec::new();

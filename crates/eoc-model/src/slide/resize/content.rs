@@ -46,8 +46,8 @@ impl Scale {
         if let Some(list) = &mut flow.numbering {
             for level in Arc::make_mut(&mut list.levels) {
                 self.opt(&mut level.tab)?;
-                level.indent = self.distance(level.indent)?;
-                level.first_line = self.distance(level.first_line)?;
+                self.opt(&mut level.indent)?;
+                self.opt(&mut level.first_line)?;
                 self.format(&mut level.format)?;
             }
         }

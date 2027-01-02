@@ -113,7 +113,7 @@ impl Painter<'_, '_> {
                 };
                 let parts = super::text::Parts {
                     series: &cells.name,
-                    category: &names[index],
+                    category: &super::text::name_or_number(&names[index], index),
                     value: formatted(value, code, self.builder.locale, self.builder.system)
                         .unwrap_or_else(|| value.to_string()),
                     percent: None,

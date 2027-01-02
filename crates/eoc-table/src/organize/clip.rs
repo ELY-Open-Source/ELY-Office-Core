@@ -2,9 +2,12 @@ use std::collections::HashMap;
 
 use eoc_model::{Cell, Style, StyleId, Transaction};
 
-use super::paste::copy_style;
+use super::paste::{copy_runs, copy_style};
 use super::*;
 use crate::formula;
+use crate::rules::carry::{Carry, Way, follow};
+use crate::structured::Written;
+use crate::workbook::{is_protected, takes_formats};
 
 mod foreign;
 mod pictures;
@@ -74,11 +77,16 @@ fn place(from: &Table, range: CellRange, to: &Table, selected: CellRange) -> Res
             value: true,
         });
     }
-    let fills =
-        whole.0.is_multiple_of(range.row_count) && whole.1.is_multiple_of(range.column_count);
+    // A selection of one row or column only leaves that size open.
+    let fits = |whole: u32, size: u32| match whole {
+        1 => Some(size),
+        _ => whole.is_multiple_of(size).then_some(whole),
+    };
+    let size = fits(whole.0, range.row_count).zip(fits(whole.1, range.column_count));
+    let (row_count, column_count) = size.unwrap_or((range.row_count, range.column_count));
     let area = CellRange {
-        row_count: if fills { whole.0 } else { range.row_count },
-        column_count: if fills { whole.1 } else { range.column_count },
+        row_count,
+        column_count,
         ..selected
     };
     let ends = |area: CellRange| {
@@ -112,15 +120,23 @@ fn place(from: &Table, range: CellRange, to: &Table, selected: CellRange) -> Res
     })
 }
 
-/// Pastes cells of any workbook over the selected ones and returns the cells it filled. Relative
-/// references follow the cells.
+/// A workbook after a paste.
+pub struct PastedCells {
+    pub snapshot: Snapshot,
+    /// The cells that were filled.
+    pub area: CellRange,
+    /// Conditional formats and validations that only make sense in the other workbook.
+    pub left_out: usize,
+}
+
+/// Pastes cells of any workbook over the selected ones. Relative references follow the cells.
 pub fn paste_cells(
     doc: &Document,
     expected: Version,
     copied: CopiedCells<'_>,
     selected: CellRange,
     limits: PasteLimits,
-) -> Result<(Snapshot, CellRange)> {
+) -> Result<PastedCells> {
     let CopiedCells { source, range, .. } = copied;
     let base = doc.checked_snapshot(expected)?;
     // Text from elsewhere arrives as a plain table.
@@ -145,6 +161,8 @@ pub fn paste_cells(
         limits.links,
     );
     let mut next = to.clone();
+    let guarded = is_protected(base.model(), area.table);
+    let contents_only = keeps_merge || !takes_formats(base.model(), area.table);
     for (row, column) in merges {
         check_cell(&base, cell(area, row, column))?;
         next.split(row, column).map_err(error)?;
@@ -171,9 +189,9 @@ pub fn paste_cells(
                 continue;
             }
             let stored = from.cell(input.row, input.column);
-            if !keeps_merge {
-                copy_style(from, &mut next, input, at)?;
-                if let Some(cell) = stored.filter(|cell| cell.is_merged()) {
+            if !contents_only {
+                copy_style(from, &mut next, input, at, !guarded)?;
+                if let Some(cell) = stored.filter(|cell| cell.is_merged() && !guarded) {
                     // A merge that the copied range cuts keeps the part inside it.
                     let rows = cell.row_span.min(range.row_count - i);
                     let columns = cell.column_span.min(range.column_count - j);
@@ -214,8 +232,32 @@ pub fn paste_cells(
                 None => shown(source, from, input)?,
             };
             next.set_value(at.row, at.column, value).map_err(error)?;
+            if !keeps_merge {
+                copy_runs(from, &mut next, input, at)?;
+            }
             crate::structured::on_set(base.model(), at, &mut next)?;
         }
+    }
+    crate::structured::settle(base.model(), area, Written::Pasted, &mut next)?;
+    let mut left_out = 0;
+    if !keeps_merge {
+        let how = Carry {
+            from: range,
+            to: area,
+            way: Way::Paste,
+            validations: true,
+            skip: false,
+            local,
+        };
+        let rules = &from.annotations().rules;
+        let sheets = [range.table, area.table];
+        left_out = follow(&mut next, rules, how, |text| {
+            if local {
+                return crate::remap::localised(base.model(), text, sheets).map(Some);
+            }
+            let text = crate::remap::localised(source.model(), text, [range.table; 2])?;
+            foreign.rule(&text)
+        })?;
     }
     if !copied.above.pictures.is_empty() {
         pictures::lay(
@@ -268,5 +310,9 @@ pub fn paste_cells(
         }
         Ok(())
     })?;
-    Ok((next, area))
+    Ok(PastedCells {
+        snapshot: next,
+        area,
+        left_out,
+    })
 }

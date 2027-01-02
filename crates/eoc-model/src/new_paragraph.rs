@@ -2,8 +2,8 @@
 use std::ops::Range;
 
 use crate::{
-    CellAddress, CharacterStyle, Model, ModelError, Object, ObjectId, ParagraphFormat,
-    ParagraphProperties, Place, ReferenceKind, StyleId, TextFormat, Transaction,
+    CharacterStyle, Model, ModelError, Object, ObjectId, ParagraphFormat, ParagraphProperties,
+    Place, ReferenceKind, StoryId, StyleId, TextFormat, Transaction,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,9 +44,9 @@ impl Model {
         place: ParagraphPlace,
     ) -> Result<ObjectId, ModelError> {
         if let ParagraphPlace::Before(id) | ParagraphPlace::After(id) = place
-            && let Place::Cell { cell, index } = self.place(id)?
+            && let Place::Story { story, index } = self.place(id)?
         {
-            return self.insert_beside(text, place, id, (cell, index));
+            return self.insert_beside(text, place, id, (story, index));
         }
         let (index, neighbour) = match place {
             ParagraphPlace::End => match self.block_before(self.order.len()) {
@@ -95,21 +95,21 @@ impl Model {
         text: String,
         place: ParagraphPlace,
         id: ObjectId,
-        (cell, index): (CellAddress, usize),
+        (story, index): (StoryId, usize),
     ) -> Result<ObjectId, ModelError> {
         let after = matches!(place, ParagraphPlace::After(_));
         let hangs = |key: &&ObjectId| {
             let anchor = self.objects[*key].picture_anchor;
             anchor.is_some_and(|(owner, _)| owner == id)
         };
-        let pictures = self.story(cell)?[index + 1..].iter().take_while(hangs);
+        let pictures = self.story(story)?[index + 1..].iter().take_while(hangs);
         let at = if after {
             index + 1 + pictures.count()
         } else {
             index
         };
         let all = 0..text.len();
-        let new = self.insert_in_cell(cell, at, Object::Paragraph(text))?;
+        let new = self.insert_in_story(story, at, Object::Paragraph(text))?;
         if matches!(self.object(id)?, Object::Paragraph(_)) {
             self.go_on(new, all, id, place)?;
         }

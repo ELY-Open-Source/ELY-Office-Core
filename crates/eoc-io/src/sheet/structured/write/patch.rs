@@ -71,13 +71,26 @@ fn known(node: Node<'_, '_>, ns: &str) -> bool {
         "filterColumn" => &["colId"],
         "filters" => &["blank"],
         "filter" => &["val"],
+        "dateGroupItem" => &[
+            "year",
+            "month",
+            "day",
+            "hour",
+            "minute",
+            "second",
+            "dateTimeGrouping",
+        ],
+        // EOC keeps these rules until a new one takes their place.
+        "top10" => &["top", "percent", "val", "filterVal"],
+        "dynamicFilter" => &["type", "val", "valIso", "maxVal", "maxValIso"],
+        "colorFilter" => &["dxfId", "cellColor"],
+        "iconFilter" => &["iconSet", "iconId"],
         "customFilters" => &["and"],
         "customFilter" => &["operator", "val"],
         _ => return false,
     };
     node.attributes().all(|a| {
-        let own = a.namespace().is_none() && attrs.contains(&a.name());
-        own || xml::is_space(&a) || revision(a)
+        revision(a) || xml::is_space(&a) || a.namespace().is_none() && attrs.contains(&a.name())
     })
 }
 
@@ -196,7 +209,8 @@ fn columns(
     for entry in children(list, "tableColumn") {
         let key = id(entry)?;
         if !current.contains_key(&key) {
-            if !removable(entry) {
+            // A column from a query or an XML map is one end of a link that stays.
+            if entry.has_attribute("queryTableFieldId") || child(entry, "xmlColumnPr")?.is_some() {
                 return Err(Error::Unrepresentable);
             }
             edits.replace(entry.range(), String::new());
@@ -239,7 +253,7 @@ pub(super) fn update(
     node: Node<'_, '_>,
     old: &StructuredTable,
     next: &StructuredTable,
-    sheet: &Table,
+    [before, sheet]: [&Table; 2],
     changed_filter: bool,
     ns: &str,
 ) -> Result<String> {
@@ -253,8 +267,8 @@ pub(super) fn update(
     }
     let moved = old.rows != next.rows || old.column_range() != next.column_range();
     if moved {
-        if child(node, "sortState")?.is_some() {
-            return Err(Error::Unrepresentable);
+        if let Some(sort) = child(node, "sortState")? {
+            filters::move_sort(sort, &bounds(old, true), &bounds(next, true), &mut edits)?;
         }
         attribute(node, "ref", Some(bounds(next, false)), &mut edits);
     }
@@ -271,22 +285,25 @@ pub(super) fn update(
         attribute(node, "totalsRowCount", Some(n.clone()), &mut edits);
         attribute(node, "totalsRowShown", Some(n), &mut edits);
     }
-    if old.filter != next.filter || changed_filter {
-        let xml = filter(sheet, next, ns)?;
-        if let Some(existing) = child(node, "autoFilter")? {
-            if !removable(existing) {
-                return Err(Error::Unrepresentable);
+    let bounds_changed = bounds(old, true) != bounds(next, true);
+    if old.filter != next.filter || changed_filter || old.filter && bounds_changed {
+        match child(node, "autoFilter")? {
+            Some(existing) if next.filter => {
+                let columns = |id, table| {
+                    let filter: Option<&AutoFilter> = criteria(table, id);
+                    filter.map(|f| f.criteria.as_slice()).unwrap_or_default()
+                };
+                let (was, now) = (columns(old.id, before), columns(next.id, sheet));
+                filters::revise(existing, was, now, &bounds(next, true), &mut edits)?;
             }
-            edits.replace(existing.range(), xml);
-        } else if !xml.is_empty() {
-            insert_before(node, &["sortState", "tableColumns"], xml, &mut edits)?;
+            Some(existing) => edits.replace(existing.range(), filter(sheet, next, ns)?),
+            None => {
+                let xml = filter(sheet, next, ns)?;
+                if !xml.is_empty() {
+                    insert_before(node, &["sortState", "tableColumns"], xml, &mut edits)?;
+                }
+            }
         }
-    } else if old.filter && bounds(old, true) != bounds(next, true) {
-        let existing = child(node, "autoFilter")?.ok_or(Error::InvalidXml)?;
-        if existing.children().any(|n| n.is_element()) && !removable(existing) {
-            return Err(Error::Unrepresentable);
-        }
-        attribute(existing, "ref", Some(bounds(next, true)), &mut edits);
     }
     if old.columns != next.columns {
         columns(node, old, next, ns, &mut edits)?;

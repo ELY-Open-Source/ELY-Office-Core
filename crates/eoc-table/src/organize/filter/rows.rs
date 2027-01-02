@@ -2,13 +2,14 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use eoc_model::format::DateSystem;
 use eoc_model::{
     AutoFilter, BLOCK_ROWS, CalculatedValue, CellAddress, CellKind, CellValue, FilterColumn,
-    FilterCondition, FilterCriterion, FilterOperator, ObjectId, Snapshot, Table, block_window,
+    ObjectId, Snapshot, Table, block_window,
 };
 
 use super::super::Result;
-use super::{accepts, matches_number, push};
+use super::{Matcher, push};
 
 const KINDS: [CellKind; 5] = [
     CellKind::Text,
@@ -18,63 +19,36 @@ const KINDS: [CellKind; 5] = [
     CellKind::Formula,
 ];
 
-type Bound = (FilterOperator, Option<f64>);
-
-enum Numbers {
-    Listed(Vec<f64>),
-    Bounds(Bound, Option<Bound>, bool),
-}
-
 struct Rule<'a> {
     column: u32,
-    condition: &'a FilterCondition,
-    numbers: Numbers,
+    matcher: Matcher<'a>,
     blank: bool,
     texts: HashMap<&'a str, bool>,
     tested: usize,
 }
 
 impl<'a> Rule<'a> {
-    fn new(first_column: u32, rule: &'a FilterColumn) -> Self {
-        let bound = |c: &FilterCriterion| (c.operator, c.value.parse().ok());
-        let numbers = match &rule.condition {
-            FilterCondition::Preserved => Numbers::Listed(Vec::new()),
-            FilterCondition::Values { items, .. } => {
-                Numbers::Listed(items.iter().filter_map(|s| s.parse().ok()).collect())
-            }
-            FilterCondition::Custom { first, second, and } => {
-                Numbers::Bounds(bound(first), second.as_ref().map(bound), *and)
-            }
-        };
+    fn new(first_column: u32, rule: &'a FilterColumn, system: DateSystem) -> Self {
+        let matcher = Matcher::new(&rule.condition, system);
         Self {
             column: first_column + rule.column,
-            condition: &rule.condition,
-            numbers,
-            blank: accepts(&CellValue::Blank, &rule.condition),
+            blank: matcher.blank(),
+            matcher,
             texts: HashMap::new(),
             tested: 0,
         }
     }
 
-    fn number(&mut self, value: f64) -> bool {
+    fn number(&mut self, value: f64, sheet: &Table, row: u32) -> bool {
         self.tested += 1;
-        match &self.numbers {
-            Numbers::Listed(items) => items.contains(&value),
-            Numbers::Bounds(first, second, and) => {
-                let holds =
-                    |&(operator, expected): &Bound| matches_number(value, operator, expected);
-                match second {
-                    None => holds(first),
-                    Some(next) if *and => holds(first) && holds(next),
-                    Some(next) => holds(first) || holds(next),
-                }
-            }
-        }
+        let column = self.column;
+        self.matcher
+            .number(value, || sheet.number_format(row, column))
     }
 
     fn other(&mut self, value: CellValue) -> bool {
         self.tested += 1;
-        accepts(&value, self.condition)
+        self.matcher.other(&value)
     }
 
     fn text(&mut self, value: &'a str) -> bool {
@@ -86,10 +60,10 @@ impl<'a> Rule<'a> {
         accepted
     }
 
-    fn result(&mut self, value: &'a CalculatedValue) -> bool {
+    fn result(&mut self, value: &'a CalculatedValue, sheet: &Table, row: u32) -> bool {
         match value {
             CalculatedValue::Blank => self.blank,
-            CalculatedValue::Number(n) => self.number(*n),
+            CalculatedValue::Number(n) => self.number(*n, sheet, row),
             CalculatedValue::Text(text) => self.text(text),
             CalculatedValue::Boolean(b) => self.other(CellValue::Boolean(*b)),
             CalculatedValue::Error(code) => self.other(CellValue::Error(code.clone())),
@@ -114,7 +88,7 @@ impl<'a> Rule<'a> {
         }
         for (row, value) in sheet.inputs_at(first, column, numbers | booleans | errors) {
             let pass = match value {
-                CalculatedValue::Number(n) => self.number(n),
+                CalculatedValue::Number(n) => self.number(n, sheet, row),
                 CalculatedValue::Boolean(b) => self.other(CellValue::Boolean(b)),
                 CalculatedValue::Error(code) => self.other(CellValue::Error(code)),
                 CalculatedValue::Blank | CalculatedValue::Text(_) => false,
@@ -132,7 +106,7 @@ impl<'a> Rule<'a> {
                 column,
             };
             let pass = match source.checked_result(at).map_err(|error| (row, error))? {
-                Some(value) => self.result(value),
+                Some(value) => self.result(value, sheet, row),
                 None if formulas >> bit & 1 == 1 => self.other(sheet.value(row, column)),
                 None => self.blank,
             };
@@ -150,6 +124,7 @@ pub(super) fn excluded(
     sheet: &Table,
     filter: &AutoFilter,
 ) -> Result<(Vec<Range<u32>>, usize)> {
+    let system = source.model().calculation_settings().date_system;
     let rows = filter.rows.start + 1..filter.rows.end;
     let mut excluded = Vec::new();
     if rows.is_empty() {
@@ -158,7 +133,7 @@ pub(super) fn excluded(
     let mut rules: Vec<_> = filter
         .criteria
         .iter()
-        .map(|rule| Rule::new(filter.columns.start, rule))
+        .map(|rule| Rule::new(filter.columns.start, rule, system))
         .collect();
     let blank = rules.iter().all(|rule| rule.blank);
     let spills: Vec<_> = source

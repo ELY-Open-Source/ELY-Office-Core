@@ -216,7 +216,7 @@ fn fills_and_text_follow_the_print_scale_and_pages_are_numbered_through_the_work
 }
 
 #[test]
-fn a_sparkline_without_a_printed_form_is_refused_by_cell_unless_the_loss_is_accepted() {
+fn a_sparkline_over_too_many_cells_is_refused_by_cell_unless_the_loss_is_accepted() {
     let doc = new_workbook().unwrap();
     let base = doc.snapshot().unwrap();
     let id = base.model().order()[0];
@@ -233,10 +233,11 @@ fn a_sparkline_without_a_printed_form_is_refused_by_cell_unless_the_loss_is_acce
                     table: id,
                     first_row: 0,
                     first_column: 0,
-                    row_count: 5,
+                    row_count: 70_000,
                     column_count: 1,
                 },
                 absolute: [false; 4],
+                look: None,
             });
             set_annotations(tx, id, notes)?;
             set_settings(tx, id, settings(6, 2, 100))

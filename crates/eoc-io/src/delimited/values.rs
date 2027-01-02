@@ -76,6 +76,13 @@ fn date(source: &str, kind: ColumnType) -> Option<i64> {
         .ok()
 }
 
+/// Excel takes these words in any case, but not with a space beside them.
+fn logical(source: &str) -> Option<bool> {
+    [true, false]
+        .into_iter()
+        .find(|&value| source.eq_ignore_ascii_case(eoc_model::logical_text(value)))
+}
+
 pub(super) fn parse(
     source: String,
     kind: ColumnType,
@@ -88,6 +95,11 @@ pub(super) fn parse(
             Some((CellValue::Number(serial as f64), Some("yyyy-mm-dd")))
         }
         ColumnType::Standard | ColumnType::Number => {
+            if kind == ColumnType::Standard
+                && let Some(value) = logical(&source)
+            {
+                return Some((CellValue::Boolean(value), None));
+            }
             if kind == ColumnType::Standard
                 && (source.trim() != source
                     || identifier(&source, locale)

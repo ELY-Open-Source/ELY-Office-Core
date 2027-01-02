@@ -216,7 +216,7 @@ pub(super) fn local(
     let props = required(shape, class.presentation(), "spPr")?;
     let a = class.drawing();
     let xfrm = child(props, a, "xfrm")?;
-    if desired.inherit_frame {
+    if desired.inherit_frame || desired.frameless {
         if let Some(xfrm) = xfrm {
             detach_frame(xfrm, a, edits)?;
         }

@@ -7,7 +7,7 @@ pub use office::{DeclaredFont, FontKind, OfficeApp, OfficeFonts};
 
 use crate::face::name_key;
 use crate::memory::{FontData, Store, held, hold};
-use crate::{FaceInfo, FontStyle, LayoutError};
+use crate::{Cluster, FaceInfo, FontStyle, LayoutError};
 use eoc_model::memory::{Category, Charge, Scope};
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
@@ -511,6 +511,26 @@ impl Fonts {
         })
     }
 
+    /// How much wider each letter of a bold becomes that its face lacks: one font unit in Word and
+    /// PowerPoint. Excel is measured on paper only, see `Paragraph::print_percent`.
+    pub(crate) fn stroke_advance(&self, c: &Cluster, drawing: bool) -> Result<i64, LayoutError> {
+        if !c.synthesis.bold {
+            return Ok(0);
+        }
+        match self.office(drawing) {
+            Some(office) if office.measures_on_printer() => Ok(0),
+            _ => self.info(c.font)?.unit(c.x_size_emu),
+        }
+    }
+
+    /// Smaller is better. Office prefers a bold face that it has to slant to an italic one that it
+    /// has to stroke.
+    fn order(&self, info: &FaceInfo, style: FontStyle) -> ([u32; 2], bool, [u32; 6]) {
+        let rank = info.rank(style);
+        let light = self.office.is_some() && info.lacks(style).bold;
+        ([rank[0], rank[1]], light, rank)
+    }
+
     /// What stands in for a family, and whether it does so although the family is installed.
     fn stand_in(&self, key: &str, drawing: bool) -> Option<(String, bool)> {
         let office = self.office(drawing)?;
@@ -526,6 +546,29 @@ impl Fonts {
             None if present => None,
             None => Some((name_key(office.stand_in(key)), installed(key))),
         }
+    }
+
+    /// Whether Word takes a family for an East Asian one. An installed font says so by its code pages.
+    /// For a missing one the font counts that stands in for it, and names that Word knows.
+    pub fn east_asian_family(&self, family: &str) -> bool {
+        let mut key = name_key(family);
+        while let Some(other) = self.aliases.get(&key) {
+            key = other.to_owned();
+        }
+        let installed = |key: &str| {
+            let mut named = self.records.values().filter(|r| r.names.contains(key));
+            named.next().map(|r| r.info.is_east_asian())
+        };
+        if let Some(known) = installed(&key) {
+            return known;
+        }
+        if office::east_asian_name(&key) {
+            return true;
+        }
+        let Some((other, _)) = self.stand_in(&key, false) else {
+            return false;
+        };
+        installed(&other).unwrap_or_else(|| office::east_asian_name(&other))
     }
 
     /// The faces that Office takes when the face of a text lacks characters of a script.
@@ -547,7 +590,7 @@ impl Fonts {
                 .min_by_key(|(id, r)| {
                     (
                         !id.embedded,
-                        r.info.rank(style),
+                        self.order(&r.info, style),
                         Reverse(r.info.revision),
                         **id,
                     )
@@ -555,6 +598,12 @@ impl Fonts {
                 .map(|(&id, _)| id)
         };
         families.iter().filter_map(best).collect()
+    }
+
+    /// Whether emoji have the colours of their font. Excel prints their outlines in black.
+    pub fn draws_colors(&self) -> bool {
+        let printer = |office: &OfficeFonts| office.measures_on_printer();
+        !self.office.as_deref().is_some_and(printer)
     }
 
     /// Whether missing fonts and characters are replaced as an Office program does.
@@ -612,7 +661,7 @@ impl Fonts {
                     .filter(|_| !id.embedded)
                     .map(|_| Reverse(record.info.revision));
                 (!record.symbol || family.is_some())
-                    .then(|| (id, family, (record.info.rank(style), age)))
+                    .then(|| (id, family, (self.order(&record.info, style), age)))
             })
             .collect();
         matches.sort_by_key(|(id, family, rank)| {

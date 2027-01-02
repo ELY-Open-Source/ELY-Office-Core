@@ -26,6 +26,8 @@ fn sequence(parent: &str) -> Option<&'static str> {
         "legend" => "legendPos legendEntry layout overlay spPr txPr extLst",
         "legendEntry" => "idx delete txPr extLst",
         "barChart" => "barDir grouping varyColors ser dLbls gapWidth overlap serLines axId extLst",
+        "bar3DChart" => "barDir grouping varyColors ser dLbls gapWidth gapDepth shape axId extLst",
+        "view3D" => "rotX hPercent rotY depthPercent rAngAx perspective extLst",
         "lineChart" => {
             "grouping varyColors ser dLbls dropLines hiLowLines upDownBars marker smooth axId extLst"
         }
@@ -47,7 +49,9 @@ fn sequence(parent: &str) -> Option<&'static str> {
             "name spPr trendlineType order period forward backward intercept dispRSqr dispEq \
              trendlineLbl extLst"
         }
-        "catAx" | "valAx" | "dateAx" => {
+        "dTable" => "showHorzBorder showVertBorder showOutline showKeys spPr txPr extLst",
+        "errBars" => "errDir errBarType errValType noEndCap plus minus val spPr extLst",
+        "catAx" | "valAx" | "dateAx" | "serAx" => {
             "axId scaling delete axPos majorGridlines minorGridlines title numFmt majorTickMark \
              minorTickMark tickLblPos spPr txPr crossAx crosses crossesAt crossBetween auto \
              lblAlgn lblOffset tickLblSkip tickMarkSkip noMultiLvlLbl baseTimeUnit majorUnit \
@@ -71,10 +75,12 @@ fn sequence(parent: &str) -> Option<&'static str> {
         }
         "numRef" | "strRef" => "f numCache strCache extLst",
         "multiLvlStrRef" => "f multiLvlStrCache extLst",
-        "numCache" | "strCache" => "formatCode ptCount pt extLst",
+        "numCache" | "strCache" | "numLit" => "formatCode ptCount pt extLst",
         "multiLvlStrCache" => "ptCount lvl extLst",
         "lvl" => "pt",
-        "cat" | "val" | "xVal" | "yVal" => "multiLvlStrRef strLit strRef numRef numLit",
+        "cat" | "val" | "xVal" | "yVal" | "plus" | "minus" => {
+            "multiLvlStrRef strLit strRef numRef numLit"
+        }
         "r" | "fld" => "rPr pPr t",
         "gradFill" => "gsLst lin path tileRect",
         _ => return None,
@@ -121,7 +127,7 @@ pub(super) fn exclusive(parent: &str, one: &str, other: &str) -> bool {
             "legendEntry" => choice(&["delete", "txPr"]),
             "dispUnits" => choice(&["custUnit", "builtInUnit"]),
             "ln" => choice(&["prstDash", "custDash"]) || choice(&FILLS),
-            "catAx" | "valAx" | "dateAx" => choice(&["crosses", "crossesAt"]),
+            "catAx" | "valAx" | "dateAx" | "serAx" => choice(&["crosses", "crossesAt"]),
             _ => choice(&FILLS),
         }
 }

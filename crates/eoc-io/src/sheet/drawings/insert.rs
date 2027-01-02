@@ -75,6 +75,45 @@ fn picture(drawing: &SheetDrawing) -> Result<(CellPoint, [u64; 2], &Picture)> {
     Ok((*from, *size, picture))
 }
 
+/// A picture with the name of the next new slicer above it, which is in the part already.
+pub(in crate::sheet) struct Added {
+    drawing: SheetDrawing,
+    below: Option<String>,
+}
+
+/// Separates the pictures that were added from all other drawings, which other functions save. Later
+/// drawings lie on top, so new ones follow those of the source.
+pub(in crate::sheet) fn split(
+    old: &[SheetDrawing],
+    new: &[SheetDrawing],
+) -> Result<(Vec<SheetDrawing>, Vec<Added>)> {
+    let plain = |drawing: &&SheetDrawing| {
+        !matches!(drawing.graphic, SheetGraphic::Control(_)) && drawing.graphic.cached().is_none()
+    };
+    let name = |drawing: &SheetDrawing| drawing.graphic.cached().map(|(name, _)| name.to_owned());
+    let mut left = old.iter().filter(plain).count();
+    let (mut own, mut added) = (Vec::new(), Vec::new());
+    for (index, drawing) in new.iter().enumerate() {
+        if plain(&drawing) && left == 0 {
+            added.push((index, drawing.clone()));
+        } else {
+            left -= usize::from(plain(&drawing));
+            own.push(drawing.clone());
+        }
+    }
+    let [_, fresh] = exchanged(old, &own)?;
+    let fresh: Vec<_> = fresh.into_iter().filter_map(name).collect();
+    let added = added.into_iter().map(|(index, drawing)| Added {
+        drawing,
+        below: new[index..]
+            .iter()
+            .filter_map(name)
+            .find(|name| fresh.contains(name)),
+    });
+    let added = added.collect();
+    Ok((own, added))
+}
+
 /// Gives a worksheet its drawing part and returns the name of the part.
 pub(super) fn start(
     book: &Opc<'_>,
@@ -118,8 +157,11 @@ pub(super) fn start(
 }
 
 /// Adds pictures on top of the drawings that the worksheet at `path` already has.
-pub(in crate::sheet) fn insert(path: &str, added: &[SheetDrawing], out: &mut Parts) -> Result<()> {
-    let pictures: Vec<_> = added.iter().map(picture).collect::<Result<_>>()?;
+pub(in crate::sheet) fn insert(path: &str, added: &[Added], out: &mut Parts) -> Result<()> {
+    let pictures: Vec<_> = added
+        .iter()
+        .map(|added| picture(&added.drawing))
+        .collect::<Result<_>>()?;
     let find = |out: &Parts| -> Result<Option<String>> {
         let book = Opc::open(out)?;
         let frame = Blocks::split(book.xml(path)?, List::Rows)?.frame();
@@ -148,8 +190,8 @@ pub(in crate::sheet) fn insert(path: &str, added: &[SheetDrawing], out: &mut Par
         .filter(|node| node.has_tag_name((x, "cNvPr")))
         .filter_map(|node| node.attribute("id")?.trim().parse::<u32>().ok());
     let mut id = used.max().unwrap_or(1);
-    let mut text = String::new();
-    for (drawing, (from, size, picture)) in added.iter().zip(pictures) {
+    let (mut edits, mut above_all) = (Edits::default(), String::new());
+    for (Added { drawing, below }, (from, size, picture)) in added.iter().zip(pictures) {
         crate::stream::checkpoint()?;
         id = id.checked_add(1).ok_or(Error::Limit)?;
         let link = crate::opc::picture::attach(&book, out, &target, &picture.data)?;
@@ -158,7 +200,7 @@ pub(in crate::sheet) fn insert(path: &str, added: &[SheetDrawing], out: &mut Par
         let [width, height] = size;
         let [left, top] = from.offset;
         let (row, column) = (from.row, from.column);
-        text.push_str(&format!(
+        let text = format!(
             concat!(
                 r#"<xdr:oneCellAnchor xmlns:xdr="{x}" xmlns:a="{a}" xmlns:r="{rel}"><xdr:from>"#,
                 "<xdr:col>{column}</xdr:col><xdr:colOff>{left}</xdr:colOff>",
@@ -186,10 +228,20 @@ pub(in crate::sheet) fn insert(path: &str, added: &[SheetDrawing], out: &mut Par
             alt = alt,
             link = link,
             crop = crop,
-        ));
+        );
+        let above = canvas.children().find(|node| {
+            let name =
+                slicers::shown(*node).map(|(Shown::Slicer(name) | Shown::Timeline(name))| name);
+            name.is_some() && name == below.as_deref()
+        });
+        match above {
+            Some(node) => edits.replace(node.range().start..node.range().start, text),
+            None => above_all.push_str(&text),
+        }
     }
-    let mut edits = Edits::default();
-    edits.append(canvas, text)?;
+    if !above_all.is_empty() {
+        edits.append(canvas, above_all)?;
+    }
     let updated = edits.apply(source)?;
     if updated.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);

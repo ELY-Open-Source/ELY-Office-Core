@@ -329,8 +329,8 @@ fn automatic_spacing_is_14_points_and_none_between_list_entries() -> Result<()> 
                 start: 1,
                 restart_after: None,
                 suffix: ListSuffix::Tab,
-                indent: 360,
-                first_line: -360,
+                indent: Some(360),
+                first_line: Some(-360),
             }]
             .into(),
             level: 0,

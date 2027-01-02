@@ -22,7 +22,7 @@ pub(super) fn bare_name(name: &str) -> Option<&str> {
 fn future(name: &str) -> Option<&'static str> {
     match name {
         "FILTER" | "SORT" => Some("_xlfn._xlws."),
-        "LAMBDA" => Some("_xlfn."),
+        "ENCODEURL" | "FILTERXML" | "LAMBDA" | "WEBSERVICE" => Some("_xlfn."),
         _ if microsoft_extension(name) || names::future(name) => Some("_xlfn."),
         _ => None,
     }
@@ -50,8 +50,10 @@ struct Storage {
     /// Optional parameters stand in brackets on entry.
     bracketed: BTreeMap<usize, String>,
     optional: BTreeSet<usize>,
-    /// Functions named where a LAMBDA is expected.
+    /// Functions named where a LAMBDA is expected, and marked ones everywhere.
     functions: BTreeSet<usize>,
+    /// Other names that could stand for a function.
+    named: BTreeSet<usize>,
 }
 
 impl Storage {
@@ -167,16 +169,23 @@ impl Storage {
             let node = &formula.nodes()[id];
             match &node.kind {
                 Expr::Reference(index) => {
+                    let start = node.bytes.start;
                     if let Some(name) = unqualified(formula, *index)
-                        && !self.local(name, node.bytes.start)
-                        && !valid_name(name)
+                        && !self.local(name, start)
                     {
-                        return Err(error(ErrorKind::InvalidName, node.bytes.clone()));
+                        if !valid_name(name) {
+                            return Err(error(ErrorKind::InvalidName, node.bytes.clone()));
+                        }
+                        if without(name, FUNCTION).is_some() {
+                            self.functions.insert(start);
+                        } else if crate::eval::callable(&crate::eval::function_name(name)) {
+                            self.named.insert(start);
+                        }
                     }
                 }
                 Expr::Call { name, arguments } => {
                     let upper = name.to_ascii_uppercase();
-                    let local = self.local(name, node.bytes.start);
+                    let local = !crate::eval::built_in(name) && self.local(name, node.bytes.start);
                     if !local && let Some(prefix) = future(&upper) {
                         self.insert.insert(node.bytes.start, prefix);
                     }
@@ -236,6 +245,37 @@ pub(super) fn check_names(formula: &Formula) -> Result<()> {
         return Ok(());
     }
     Storage::default().collect(formula)
+}
+
+/// Marks the functions that an entered formula names as values, as Excel does. Defined names come first.
+pub(crate) fn entered(formula: &Formula, defined: impl Fn(&str) -> bool) -> Result<String> {
+    let source = formula.source();
+    let function = |index| {
+        unqualified(formula, index)
+            .is_some_and(|name| crate::eval::callable(&crate::eval::function_name(name)))
+    };
+    if !(0..formula.references().len()).any(function) {
+        return Ok(source.to_owned());
+    }
+    let mut storage = Storage::default();
+    storage.collect(formula)?;
+    let mut result = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for reference in formula.references() {
+        let bytes = reference.bytes.clone();
+        // Where a LAMBDA is expected, the name alone says enough.
+        let marked = storage.named.contains(&bytes.start)
+            && !storage.functions.contains(&bytes.start)
+            && !defined(&source[bytes.clone()]);
+        if marked {
+            result.push_str(&source[cursor..bytes.start]);
+            result.push_str(FUNCTION);
+            cursor = bytes.start;
+        }
+    }
+    result.push_str(&source[cursor..]);
+    super::parse(&result)?;
+    Ok(result)
 }
 
 /// The prefix of each parameter and function name in OpenDocument. Excel writes them where a LAMBDA occurs,

@@ -21,7 +21,10 @@ pub fn list_labels(model: &Model) -> Result<Vec<ListLabel>, ModelError> {
         if !matches!(model.object(id)?, Object::Paragraph(_)) {
             continue;
         }
-        let (_, flow) = model.resolved_paragraph(id)?;
+        let (_, mut flow) = model.resolved_paragraph(id)?;
+        if flow.numbering.is_some() {
+            model.measure_indents(id, None, &mut flow)?;
+        }
         let Some(list) = &flow.numbering else {
             continue;
         };
@@ -34,8 +37,8 @@ pub fn list_labels(model: &Model) -> Result<Vec<ListLabel>, ModelError> {
             text: list.next_label(state, &mut budget)?,
             counters: *state,
             suffix: style.suffix,
-            indent: flow.start.unwrap_or(style.indent),
-            first_line: flow.first_line.unwrap_or(style.first_line),
+            indent: flow.start.or(style.indent).unwrap_or_default(),
+            first_line: flow.first_line.or(style.first_line).unwrap_or_default(),
         });
     }
     Ok(labels)

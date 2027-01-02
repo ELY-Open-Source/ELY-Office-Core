@@ -37,7 +37,7 @@ fn add(
         };
         let (from, to) = (old.has_stories(), new.has_stories());
         let same = match (from, to) {
-            (true, true) => bare(old)? == bare(new)?,
+            (true, true) => bare(old, expected)? == bare(new, expected)?,
             (false, false) => old == new,
             (true, false) => plain(expected, a)?.is_some_and(|old| old == *new),
             (false, true) => false,
@@ -63,14 +63,20 @@ fn add(
     Ok(())
 }
 
-/// The table without the identifiers of its blocks and without entries that say nothing.
-fn bare(table: &Table) -> Result<Table> {
+/// The table without the identifiers of its blocks and without entries that say nothing, with what
+/// the default table style of its document gives to it.
+fn bare(table: &Table, model: &Model) -> Result<Table> {
     let mut result = table.clone();
     let blank = table.cells().filter(|(_, cell)| **cell == Cell::default());
     for ((row, column), _) in blank {
         result.remove(row, column);
     }
     let mut layout = table.document_layout().cloned().unwrap_or_default();
+    let settings = model.word_settings();
+    layout.indent = layout.indent.or(settings.table_indent);
+    for (own, default) in layout.margins.iter_mut().zip(settings.table_margins) {
+        *own = own.or(default);
+    }
     for cell in layout.cells.values_mut() {
         cell.story = Vec::new();
     }

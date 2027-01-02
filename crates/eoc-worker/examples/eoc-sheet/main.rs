@@ -19,6 +19,7 @@ use eoc::table::eval::Context;
 use eoc::table::format::Locale;
 use eoc::table::grid::ColumnMetrics;
 use eoc::table::print::Ruler;
+use eoc::text::ChartWord;
 use eoc::{DocumentApp, SavePlan, SaveTarget, Session, Source};
 use serde_json::{Value, json};
 
@@ -107,6 +108,16 @@ fn pdf(
         .document_fonts(snapshot.version().document)
         .map_err(debug)?;
     fonts.discover_system();
+    // Excel takes these words from the language of its user, and its answers are English.
+    for (word, text) in [
+        (ChartWord::Title, "Chart Title"),
+        (ChartWord::AxisTitle, "Axis Title"),
+        (ChartWord::Increase, "Increase"),
+        (ChartWord::Decrease, "Decrease"),
+        (ChartWord::Total, "Total"),
+    ] {
+        fonts.set_chart_word(word, text);
+    }
     let options = SheetOptions {
         allow_omissions: true,
         // The answers in bench/out come from a screen of 144 pixels per inch.

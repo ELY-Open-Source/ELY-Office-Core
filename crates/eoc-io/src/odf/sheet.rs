@@ -136,6 +136,7 @@ fn append(out: &mut String, value: &str) -> Result<()> {
 }
 
 fn append_attribute(out: &mut String, value: &str) -> Result<()> {
+    let value = &*eoc_model::halves::without(value);
     let mut start = 0;
     for (at, ch) in value.match_indices(['\t', '\n']) {
         if at > start {
@@ -406,7 +407,9 @@ fn read_table<'a>(
             } else {
                 typed::read(node, &value, system)?
             };
-            if !merge
+            if let CellValue::Boolean(on) = data {
+                value = eoc_model::logical_text(on).into();
+            } else if !merge
                 && !matches!(&data, CellValue::Text(_))
                 && let Some(display) = typed::projection(node, &value)
             {
@@ -994,7 +997,13 @@ pub(super) fn write(
         return Ok(());
     }
     let unchanged = order::unchanged_positions(before, after)?;
-    let mut names = structure::verify(body, parts, &sheets, &unchanged)?;
+    // A sheet that was unlocked may change like any other.
+    let open = before.order().iter().enumerate().filter(|(_, id)| {
+        let sheet = after.sheet(**id);
+        sheet.is_some_and(|sheet| sheet.protection == eoc_model::SheetProtection::None)
+    });
+    let free = unchanged.iter().copied().chain(open.map(|(at, _)| at));
+    let mut names = structure::verify(body, parts, &sheets, &free.collect())?;
     let mut seen = std::collections::BTreeSet::new();
     let sources = before
         .order()

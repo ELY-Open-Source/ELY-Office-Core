@@ -2,6 +2,8 @@
 mod batch;
 #[path = "output/images.rs"]
 mod images;
+#[path = "support/plain.rs"]
+mod plain;
 #[path = "output/print.rs"]
 mod print;
 #[path = "output/sheet_looks.rs"]

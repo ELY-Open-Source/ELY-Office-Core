@@ -1,8 +1,8 @@
 use eoc_model::WORKSHEET_ROWS;
 
 use super::{
-    CellRange, Engine, EvalError, ObjectId, Operand, Result, Shape, Value, reference::Load, scalar,
-    signature,
+    CellRange, Engine, EvalError, ObjectId, Operand, Result, Shape, Value, array::sized,
+    reference::Load, scalar, signature,
 };
 
 pub(crate) fn function(name: &str) -> String {
@@ -82,6 +82,51 @@ pub(super) fn fraction(stream: u64, index: u64) -> f64 {
     (word >> 11) as f64 / (1_u64 << 53) as f64
 }
 
+/// Whether a function calculates each value of an array at this argument.
+fn takes_one(name: &str, index: usize) -> bool {
+    match name {
+        "SEQUENCE" => true,
+        "SUBTOTAL" | "MUNIT" => index == 0,
+        "AGGREGATE" | "INDIRECT" => index < 2,
+        "OFFSET" => index > 0,
+        "TAKE" | "UNIQUE" => index == 1 || index == 2,
+        "SORT" => index == 3,
+        "SORTBY" => index > 0 && index.is_multiple_of(2),
+        _ => signature::find(name).is_some_and(|row| row.lifts(index)),
+    }
+}
+
+/// Whether a function gives an array even where a single value is left.
+fn builds(name: &str) -> bool {
+    matches!(
+        name,
+        "CHOOSECOLS"
+            | "CHOOSEROWS"
+            | "DROP"
+            | "EXPAND"
+            | "FILTER"
+            | "HSTACK"
+            | "MINVERSE"
+            | "MMULT"
+            | "MODE.MULT"
+            | "MUNIT"
+            | "RANDARRAY"
+            | "SEQUENCE"
+            | "SORT"
+            | "SORTBY"
+            | "TAKE"
+            | "TEXTSPLIT"
+            | "TOCOL"
+            | "TOROW"
+            | "TRANSPOSE"
+            | "TRIMRANGE"
+            | "UNIQUE"
+            | "VSTACK"
+            | "WRAPCOLS"
+            | "WRAPROWS"
+    )
+}
+
 impl Engine<'_> {
     pub(super) fn call(
         &mut self,
@@ -93,6 +138,19 @@ impl Engine<'_> {
         if let Some(grid) = self.lifted(name, &args, owner, site)? {
             return Ok(Load::Done(grid));
         }
+        let one_by_one = |(index, arg): (usize, &Operand)| {
+            let searched =
+                matches!(name, "MATCH" | "NOT" | "VLOOKUP" | "XLOOKUP" | "XMATCH") && index == 0;
+            matches!(arg, Operand::Array(_)) && (searched || takes_one(name, index))
+        };
+        // A row of an array is an array, even in a single column.
+        let row = |arg: &Operand| matches!(arg, Operand::Array(grid) if grid.shape.rows > 1 && grid.shape.columns == 1);
+        let whole = match (name, args.as_slice()) {
+            ("INDEX", [from, _]) => row(from),
+            ("REGEXEXTRACT", [_, _, Operand::Scalar(Value::Number(mode)), ..]) => *mode == 1.0,
+            _ => false,
+        };
+        let array = whole || builds(name) || args.iter().enumerate().any(one_by_one);
         let value = match name {
             "TRUE" => Operand::Scalar(Value::Boolean(true)),
             "FALSE" => Operand::Scalar(Value::Boolean(false)),
@@ -140,7 +198,10 @@ impl Engine<'_> {
                 None => self.aggregate(name, args)?,
             },
         };
-        Ok(Load::Done(value))
+        Ok(Load::Done(match value {
+            failure @ Operand::Scalar(Value::Error(_)) if builds(name) => failure,
+            value => sized(value, array),
+        }))
     }
 
     /// The random stream of one call. It depends on the sheet, the cell and the place in the formula.
@@ -170,16 +231,7 @@ impl Engine<'_> {
         owner: ObjectId,
         site: u64,
     ) -> Result<Option<Operand>> {
-        let takes_one = |index: usize| match name {
-            "SEQUENCE" => true,
-            "SUBTOTAL" | "MUNIT" => index == 0,
-            "AGGREGATE" | "INDIRECT" => index < 2,
-            "OFFSET" => index > 0,
-            "TAKE" | "UNIQUE" => index == 1 || index == 2,
-            "SORT" => index == 3,
-            "SORTBY" => index > 0 && index.is_multiple_of(2),
-            _ => signature::find(name).is_some_and(|row| row.lifts(index)),
-        };
+        let takes_one = |index: usize| takes_one(name, index);
         let mut shape = Shape::ONE;
         for (index, arg) in args.iter().enumerate() {
             if takes_one(index) {

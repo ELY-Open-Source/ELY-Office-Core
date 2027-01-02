@@ -228,7 +228,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                     formulas,
                 };
                 if !entry.valid_settings() {
-                    settings = RuleSettings::Preserved(entry.condition_kind());
+                    settings = native::preserved(entry.condition_kind(), rule, kind);
                     entry.settings = settings.clone();
                 }
                 self.result.value.rules.push(entry);
@@ -289,6 +289,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             {
                 return Err(Error::Unsupported);
             }
+            let look = std::sync::Arc::new(spark::look(group)?);
+            consume(self.remaining, size_of::<eoc_model::SparkLook>())?;
             let lines = one(group, X14, "sparklines")?;
             for node in lines.children().filter(Node::is_element) {
                 if !node.has_tag_name((X14, "sparkline"))
@@ -317,8 +319,9 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                     source,
                     absolute,
                     origin: Some(origin(self.owner, &mut self.index)?),
+                    look: Some(look.clone()),
                 };
-                self.result.value.sparklines.push(value);
+                self.result.value.sparklines.push(value.clone());
                 self.result.lines.push(Line {
                     node,
                     value,

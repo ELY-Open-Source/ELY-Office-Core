@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{Cell, Table, TableError};
 use crate::{
     Alignment, AnchorAlign, Format, HorizontalOrigin, LineSpacing, ObjectId, ParagraphFlow,
-    VerticalOrigin,
+    VerticalOrigin, WordSettings,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,6 +169,9 @@ pub struct RowLayout {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TableLayout {
     pub fixed: bool,
+    /// The first column stands at the right. Start and indent count from there, and the left and
+    /// right lines of cells change sides, but their margins do not.
+    pub right_to_left: bool,
     pub preferred_width: Option<PreferredWidth>,
     /// Top, right, bottom and left default inner margins in twips.
     pub margins: [Option<u32>; 4],
@@ -225,8 +228,10 @@ impl TableLayout {
 
     /// Word 16 leaves half a point at both sides of a cell when neither the table nor its style has
     /// margins. ECMA-376-1 §§17.4.11 and 17.4.35 state 115 twips, which Word does not use.
-    pub fn word_cell_margins(&self, row: u32, column: u32) -> [u32; 4] {
-        self.margins_or(row, column, [0, 10, 0, 10])
+    pub fn word_cell_margins(&self, settings: &WordSettings, row: u32, column: u32) -> [u32; 4] {
+        let usual = [0, 10, 0, 10];
+        let defaults = std::array::from_fn(|i| settings.table_margins[i].unwrap_or(usual[i]));
+        self.margins_or(row, column, defaults)
     }
 
     // Layouts already attached to child tables are immutable and may be shared by many siblings.
@@ -251,6 +256,24 @@ impl TableLayout {
 type NestedTables = BTreeMap<(u32, u32), Vec<(u32, Table)>>;
 
 impl Table {
+    /// Changes cells in ways that keep the layout valid, also in tables inside them.
+    pub(crate) fn revise_cells(&mut self, change: &mut dyn FnMut(&mut CellLayout)) {
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        let mut next = TableLayout::clone(layout);
+        for cell in next.cells.values_mut() {
+            change(cell);
+            for (_, table) in &mut cell.nested {
+                table.revise_cells(change);
+            }
+        }
+        if next != **layout {
+            next.cells.retain(|_, cell| *cell != CellLayout::default());
+            self.layout = (next != TableLayout::default()).then(|| Arc::new(next));
+        }
+    }
+
     pub fn document_layout(&self) -> Option<&TableLayout> {
         self.layout.as_deref()
     }

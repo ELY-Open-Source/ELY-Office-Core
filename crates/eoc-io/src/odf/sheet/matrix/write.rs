@@ -9,7 +9,7 @@ use roxmltree::Node;
 use super::{HEIGHT, WIDTH, kind, present, safe};
 use crate::odf::sheet::{
     COLUMN_REPEAT, COLUMNS, OFFICE, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, TEXT, append, axis, cache,
-    cells, dates, extend_sheet, extent, more_cells, positive, protected, spans, split, text, typed,
+    cells, dates, extend_sheet, extent, more_cells, positive, spans, split, text, typed,
 };
 use crate::xml::Edits;
 use crate::{Error, Result};
@@ -547,9 +547,6 @@ pub(in crate::odf::sheet) fn write_sheet(
     remaining: &mut usize,
     system: DateSystem,
 ) -> Result<()> {
-    if protected(sheet)? {
-        return Err(Error::Unrepresentable);
-    }
     for change in changes.values().flat_map(|row| row.values()) {
         if let Value::Result(CalculatedValue::Text(s) | CalculatedValue::Error(s)) = change.value {
             *remaining = remaining.checked_sub(s.len()).ok_or(Error::Limit)?;

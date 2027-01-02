@@ -483,6 +483,21 @@ impl Instance<'_> {
         self.open_owned(path, Some(Arc::new(credential)), now_ms)
     }
 
+    /// Whether a document that is open already may be shown to somebody who gives this credential.
+    fn check_credential(
+        &mut self,
+        key: SessionKey,
+        given: Option<&Credential>,
+    ) -> Result<(), KeepError> {
+        if let Some(held) = &self.keeping(key)?.credential {
+            let given = given.ok_or(Error::PasswordRequired)?;
+            if given.as_bytes() != held.as_bytes() {
+                return Err(Error::InvalidPassword.into());
+            }
+        }
+        Ok(())
+    }
+
     fn open_owned(
         &mut self,
         path: &Path,
@@ -492,12 +507,7 @@ impl Instance<'_> {
         self.detect_exit()?;
         let file = OwnFile::pin(path)?;
         if let Some(key) = self.owner(&file.target) {
-            if let Some(held) = &self.keeping(key)?.credential {
-                let given = credential.ok_or(Error::PasswordRequired)?;
-                if given.as_bytes() != held.as_bytes() {
-                    return Err(Error::InvalidPassword.into());
-                }
-            }
+            self.check_credential(key, credential.as_deref())?;
             return Ok(FileOpened::Existing(key));
         }
         let own = (file.clone(), credential.clone());
@@ -1391,6 +1401,7 @@ impl Instance<'_> {
         let settled = custody.storage.resolve()?;
         let listed = custody.store.branches()?;
         let lost: Vec<_> = (listed.iter())
+            .filter(|entry| self.copy_of(entry.id).is_none())
             .filter_map(|entry| Some((entry.id, Lost::of(entry, self.app, now_ms)?)))
             .collect();
         self.listed = Some(listed);
@@ -1406,7 +1417,19 @@ impl Instance<'_> {
         Ok(found)
     }
 
+    /// The open copy of a branch. The branch holds its only point until the copy has one of its own,
+    /// so a second copy that is given up would take it away.
+    fn copy_of(&self, branch: BranchId) -> Option<SessionKey> {
+        let mut sessions = self.sessions.iter();
+        let copy = sessions.find(|(_, record)| {
+            let parent = record.kept.log.parent();
+            parent.is_some_and(|parent| parent.branch == branch)
+        });
+        copy.map(|(&key, _)| key)
+    }
+
     /// Take over one branch of a lost host, with the credential of its document if it had one.
+    /// One that is taken over already gives the document that shows it.
     pub fn recover_branch(
         &mut self,
         branch: BranchId,
@@ -1414,6 +1437,10 @@ impl Instance<'_> {
         now_ms: u64,
     ) -> Result<Option<SessionKey>, KeepError> {
         self.detect_exit()?;
+        if let Some(key) = self.copy_of(branch) {
+            self.check_credential(key, credential.as_ref())?;
+            return Ok(Some(key));
+        }
         let custody = self.custody.clone();
         let settled = custody.storage.resolve()?;
         let listed = custody.store.branches()?;

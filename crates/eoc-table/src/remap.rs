@@ -1,17 +1,25 @@
 //! Workbook edits project a single immutable source into one transaction.
 mod annotations;
+pub(crate) use annotations::outside;
 mod drawings;
 mod groups;
+pub(crate) use groups::phase;
 mod keys;
+mod links;
 mod order;
 mod references;
+pub(crate) use references::localised;
 mod rows;
+mod rules;
+pub use rules::changed_rules;
+mod swap;
 #[cfg(test)]
 mod tests;
 mod transfer;
 
 use crate::{
     edit::{Axis, Resize},
+    structured::Written,
     workbook::table,
 };
 use eoc_model::{
@@ -22,6 +30,8 @@ use std::collections::BTreeMap;
 
 pub(crate) use groups::{fill_groups, rewritten, validate_tables};
 pub use order::{SortKey, permute_rows, sort_confirmed, sort_rows};
+use swap::Swap;
+pub use swap::insert_cut;
 
 type Result<T> = std::result::Result<T, ModelError>;
 type Tables = BTreeMap<ObjectId, Table>;
@@ -45,6 +55,7 @@ enum Change<'a> {
         range: CellRange,
         order: &'a order::Order,
     },
+    Swap(Swap),
 }
 
 pub fn copy_range(
@@ -129,7 +140,7 @@ fn first(area: CellRange) -> CellAddress {
     }
 }
 
-fn intersection(a: CellRange, b: CellRange) -> Option<CellRange> {
+pub(crate) fn intersection(a: CellRange, b: CellRange) -> Option<CellRange> {
     if a.table != b.table {
         return None;
     }
@@ -158,6 +169,35 @@ fn translated(area: CellRange, from: CellRange, to: CellRange) -> CellRange {
         first_column: to.first_column + (area.first_column - from.first_column),
         ..area
     }
+}
+
+/// A range that moved cells land on. Excel cuts an edge off if they cover it and reach beyond it.
+fn trimmed(area: CellRange, to: CellRange) -> CellRange {
+    let Some(part) = intersection(area, to) else {
+        return area;
+    };
+    let cut = |(start, count): (u32, u32), (from, size): (u32, u32)| {
+        let (end, last) = (start + count, from + size);
+        if from < start && last < end {
+            (last, end - last)
+        } else if start < from && end < last {
+            (start, from - start)
+        } else {
+            (start, count)
+        }
+    };
+    let mut next = area;
+    if part.column_count == area.column_count {
+        let (own, other) = (
+            (area.first_row, area.row_count),
+            (to.first_row, to.row_count),
+        );
+        (next.first_row, next.row_count) = cut(own, other);
+    } else if part.row_count == area.row_count {
+        let own = (area.first_column, area.column_count);
+        (next.first_column, next.column_count) = cut(own, (to.first_column, to.column_count));
+    }
+    next
 }
 
 /// A range after a part of it was moved, as Excel has it. Only a whole edge takes the range along or
@@ -234,7 +274,7 @@ impl Change<'_> {
     fn changes_targets(self) -> bool {
         matches!(
             self,
-            Self::Structure { .. } | Self::Transfer { copy: false, .. }
+            Self::Structure { .. } | Self::Transfer { copy: false, .. } | Self::Swap(_)
         )
     }
 
@@ -300,8 +340,9 @@ impl Change<'_> {
                 Some(part) if part == area => Ok(Some(translated(area, from, to))),
                 Some(part) => Ok(Some(reshaped(area, part, from, to))),
                 None if intersection(area, to) == Some(area) => Ok(None),
-                None => Ok(Some(area)),
+                None => Ok(Some(trimmed(area, to))),
             },
+            Self::Swap(swap) => Ok(Some(swap.reference(area))),
             _ => Ok(Some(area)),
         }
     }
@@ -326,6 +367,11 @@ impl Change<'_> {
                 let names = pivot.name_cells.map(|area| self.require(area));
                 pivot.name_cells = names.transpose()?;
             }
+            for bars in &mut series.look.errors {
+                for range in bars.ranges_mut() {
+                    *range = self.require(*range)?;
+                }
+            }
         }
         chart.validate()?;
         Ok((&chart != source).then_some(chart))
@@ -334,7 +380,10 @@ impl Change<'_> {
     fn comment_changes(self, model: &Model) -> Result<Vec<(CommentId, Option<CellAddress>)>> {
         let mut changes = Vec::new();
         let mut add = |id: CommentId, target: Option<CellAddress>| -> Result<()> {
-            if target.is_none() && model.cell_note_visible(id)?.is_none() {
+            if target.is_none()
+                && model.cell_note_visible(id)?.is_none()
+                && !model.allows_cell_threads()
+            {
                 return Err(ModelError::ReadOnly);
             }
             changes
@@ -354,7 +403,10 @@ impl Change<'_> {
                 }
                 for (at, id) in model.cell_comments(from.table) {
                     if contains(from, at.row, at.column) {
-                        if copy && model.cell_note_visible(id)?.is_none() {
+                        if copy
+                            && model.cell_note_visible(id)?.is_none()
+                            && !model.allows_cell_threads()
+                        {
                             return Err(ModelError::ReadOnly);
                         }
                         add(id, Some(first(translated(single(at), from, to))))?;
@@ -371,6 +423,13 @@ impl Change<'_> {
                     }
                 }
             }
+            Self::Swap(swap) => {
+                for (at, id) in model.cell_comments(swap.range.table) {
+                    if contains(swap.range, at.row, at.column) {
+                        add(id, Some(swap.cell(at)))?;
+                    }
+                }
+            }
             Self::Structure {
                 sheet,
                 axis,
@@ -379,7 +438,6 @@ impl Change<'_> {
                 length,
                 op,
             } => {
-                let source = table(model, sheet)?;
                 for (address, id) in model.cell_comments(sheet) {
                     let mut dest = address;
                     let index = match axis {
@@ -397,21 +455,10 @@ impl Change<'_> {
                             *index += count;
                         }
                         Resize::Delete if *index >= at + count => *index -= count,
+                        // Excel drops the comment of a merged area with the track that holds its first cell.
                         Resize::Delete => {
-                            // A surviving merge keeps the original cell at its new top-left edge.
-                            let span =
-                                source.cell(address.row, address.column).map_or(
-                                    1,
-                                    |c| match axis {
-                                        Axis::Rows => c.row_span,
-                                        Axis::Columns => c.column_span,
-                                    },
-                                );
-                            if *index + span <= at + count {
-                                add(id, None)?;
-                                continue;
-                            }
-                            *index = at;
+                            add(id, None)?;
+                            continue;
                         }
                     }
                     if dest != address {
@@ -427,7 +474,7 @@ impl Change<'_> {
         let current = plans.get(&id).unwrap_or(table(model, id)?);
         let mut updated = None;
         for (row, column) in current.indexed_cells(CellKind::Formula) {
-            if let Self::Transfer { to, .. } = self
+            if let Self::Transfer { to, .. } | Self::Swap(Swap { range: to, .. }) = self
                 && to.table == id
                 && contains(to, row, column)
             {
@@ -490,6 +537,7 @@ impl Change<'_> {
                 }
                 (!within(to)).then_some(cell)
             }
+            Self::Swap(swap) => Some(swap.cell(cell)),
             Self::Rows { range, order } => Some(
                 if cell.table == range.table && contains(range, cell.row, cell.column) {
                     CellAddress {
@@ -557,6 +605,8 @@ impl Change<'_> {
         }
         self.annotations(model, &mut plans)?;
         self.drawings(model, &mut plans)?;
+        self.links(model, &mut plans)?;
+        let tabs = self.tabs(model)?;
         if let Self::Structure {
             sheet,
             axis,
@@ -579,7 +629,18 @@ impl Change<'_> {
         crate::structured::rewrite_templates(model, &mut plans, |owner, source| {
             self.formula(model, source, Some(owner), Some(owner))
         })?;
+        if let Self::Transfer { from, to, copy } = self {
+            if !copy && let Some(left) = plans.get_mut(&from.table) {
+                crate::structured::settle(model, from, Written::Entered, left)?;
+            }
+            if let Some(grid) = plans.get_mut(&to.table) {
+                crate::structured::land(model, to, grid)?;
+            }
+        }
         let mut kept = None;
+        if let Self::Swap(swap) = self {
+            kept = swap.sheet(model, &mut plans)?;
+        }
         if let Self::Structure {
             sheet,
             axis,
@@ -595,6 +656,7 @@ impl Change<'_> {
         for (&id, draft) in &plans {
             validate_tables(model, id, draft)?;
         }
+        let lost = crate::slicers::drop_orphans(model, &mut plans)?;
         for (&id, changed) in &plans {
             crate::organize::sync_database(tx, id, changed)?;
         }
@@ -609,9 +671,15 @@ impl Change<'_> {
             let copy = matches!(self, Self::Transfer { copy: true, .. });
             tx.replace_commented_sheets(plans, &comments, copy)?;
         }
+        for (part, drawings) in tabs {
+            tx.set_tab_drawings(&part, drawings)?;
+        }
         tx.keep_last_results(results);
-        for name in names {
+        for name in names.into_iter().filter(|name| !lost.contains(&name.name)) {
             tx.set_defined_name(name)?;
+        }
+        for name in lost {
+            tx.remove_defined_name(None, &name)?;
         }
         for (id, changed) in charts {
             tx.replace(id, Object::Chart(changed))?;

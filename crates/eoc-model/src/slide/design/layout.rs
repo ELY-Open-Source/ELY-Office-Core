@@ -1,4 +1,6 @@
-use super::{BoxFit, BoxVertical, BoxWriting, ModelError, Range, ResolvedBox, ResolvedParagraph};
+use super::{
+    BoxFit, BoxOverflow, BoxVertical, BoxWriting, ModelError, Range, ResolvedBox, ResolvedParagraph,
+};
 use crate::{EMU_PER_TWIP, LineSpacing};
 
 const FULL: u32 = 100_000;
@@ -170,10 +172,31 @@ fn resize<T>(rows: &mut [Row<T>], columns: u16, original: u64) -> Result<u64, Mo
     Ok(low)
 }
 
-fn align<T>(rows: &mut [Row<T>], height: u64, vertical: BoxVertical) -> Result<(), ModelError> {
+/// Text that is taller than its box keeps its middle or its lower edge and runs over upwards, as in
+/// PowerPoint 16.0.20625. `over` is false where it stays below the upper edge.
+fn align<T>(
+    rows: &mut [Row<T>],
+    height: u64,
+    vertical: BoxVertical,
+    over: bool,
+) -> Result<(), ModelError> {
     for column in rows.chunk_by_mut(|a, b| a.line.column == b.line.column) {
         let Some(last) = column.last() else { continue };
         let used = add(last.line.y as u64, last.line.height)?;
+        if over && used > height {
+            let rise = match vertical {
+                BoxVertical::Top => 0,
+                BoxVertical::Center => (used - height) / 2,
+                BoxVertical::Bottom | BoxVertical::Justified | BoxVertical::Distributed => {
+                    used - height
+                }
+            };
+            let rise = distance(rise)?;
+            for row in column {
+                row.line.y -= rise;
+            }
+            continue;
+        }
         let space = u128::from(height.saturating_sub(used));
         let n = column.len() as u128;
         for (index, row) in column.iter_mut().enumerate() {
@@ -193,6 +216,24 @@ fn align<T>(rows: &mut [Row<T>], height: u64, vertical: BoxVertical) -> Result<(
 }
 
 impl ResolvedBox {
+    /// From the sides of the box to the text: what the outline keeps free, then the margins.
+    fn text_insets(&self) -> Result<[u64; 4], ModelError> {
+        let Some(form) = &self.style.form else {
+            return Ok(self.margins);
+        };
+        let size = [self.width, self.height];
+        let [left, top, right, bottom] = form.layout(size).ok_or(ModelError::InvalidLocation)?.text;
+        let [width, height] = size.map(|v| v as i64);
+        let mut insets = self.margins;
+        for (inset, free) in insets
+            .iter_mut()
+            .zip([top, width - right, height - bottom, left])
+        {
+            *inset = add(*inset, free.max(0) as u64)?;
+        }
+        Ok(insets)
+    }
+
     /// Measurement receives a paragraph index, effective runs, column width in EMU and font scale.
     pub fn layout<T, E: From<ModelError>>(
         &self,
@@ -202,7 +243,7 @@ impl ResolvedBox {
         if !(1..=16).contains(&self.columns) {
             return Err(ModelError::InvalidLocation.into());
         }
-        let [top, right, bottom, left] = self.writing.logical_margins(self.margins);
+        let [top, right, bottom, left] = self.writing.logical_margins(self.text_insets()?);
         let (inline, block) = if self.writing == BoxWriting::Horizontal {
             (self.width, self.height)
         } else {
@@ -242,7 +283,9 @@ impl ResolvedBox {
             distance(width)?;
             distance(height)?;
             place(&mut rows, inner, self.columns)?;
-            align(&mut rows, inner, self.vertical)?;
+            // PowerPoint shows clipped text in another way, and columns were not measured.
+            let over = self.columns == 1 && self.vertical_overflow == BoxOverflow::Visible;
+            align(&mut rows, inner, self.vertical, over)?;
             let mut result = BoxLayout {
                 width,
                 height,
@@ -277,17 +320,24 @@ impl ResolvedBox {
             Ok(result)
         };
         let (mut high, minimum) = match self.fit {
+            // A shorter text may grow again beyond the scale of its file.
+            BoxFit::Scaled { .. } if self.report.changed() => (FULL, 1_000),
             BoxFit::Scaled { scale, .. } => (scale, 1_000),
             BoxFit::Shrink { minimum } => (FULL, minimum),
             _ => return trial(FULL),
         };
+        if self.report.stored() {
+            return trial(high);
+        }
         let initial = trial(high)?;
         if initial.overflow.is_none() || minimum == high {
+            self.report.found(initial.scale);
             return Ok(initial);
         }
         drop(initial);
         let mut best = trial(minimum)?;
         if best.overflow.is_some() {
+            self.report.found(best.scale);
             return Ok(best);
         }
         while high - best.scale > 1 {
@@ -299,6 +349,7 @@ impl ResolvedBox {
                 high = scale;
             }
         }
+        self.report.found(best.scale);
         Ok(best)
     }
 
@@ -327,16 +378,24 @@ impl ResolvedBox {
                 {
                     return Err(ModelError::InvalidLocation.into());
                 }
-                item.height = compressed(item.height, flow.line, self.fit);
+                let natural = item.height;
+                item.height = compressed(natural, flow.line, self.fit);
+                // PowerPoint scales spacing in points with no stored scale, and takes percentages
+                // of a line before its reduction.
+                let (base, scale) = if self.report.stored() {
+                    (natural, FULL)
+                } else {
+                    (item.height, scale)
+                };
                 cursor = item.bytes.end;
                 // PowerPoint starts the first paragraph at the top of the box.
                 let before = if offset == 0 && index > 0 {
-                    spacing(flow.before, flow.before_lines, item.height, scale)?
+                    spacing(flow.before, flow.before_lines, base, scale)?
                 } else {
                     0
                 };
                 let after = if offset + 1 == count {
-                    spacing(flow.after, flow.after_lines, item.height, scale)?
+                    spacing(flow.after, flow.after_lines, base, scale)?
                 } else {
                     0
                 };

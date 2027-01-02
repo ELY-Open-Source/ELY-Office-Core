@@ -301,6 +301,26 @@ impl GridTracks {
             && self.groups.last().is_none_or(|g| g.max_end <= length)
     }
 
+    /// Inserted tracks take the outline of the track before them and its size, unless that only fits the
+    /// content there. They are never hidden.
+    pub(super) fn follow(&mut self, edit: Edit) -> Result<(), TableError> {
+        let inserted = edit.at..edit.at + edit.count;
+        let before = edit.at - 1;
+        let size = value(&self.sizes, before).filter(|_| {
+            value(&self.hidden, before).is_none() && value(&self.fitted, before).is_none()
+        });
+        set(&mut self.sizes, inserted.clone(), size)?;
+        set(&mut self.hidden, inserted.clone(), None)?;
+        set(&mut self.fitted, inserted.clone(), None)?;
+        for group in &mut self.groups {
+            if group.range.end == edit.at && !group.collapsed {
+                group.range.end = inserted.end;
+            }
+        }
+        Group::refresh(&mut self.groups, 0);
+        Ok(())
+    }
+
     pub(super) fn resized(&self, edit: Edit) -> Result<Self, TableError> {
         let mut groups = Vec::new();
         groups

@@ -4,6 +4,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::halves;
+
 const ORDER: &str = include_str!("collation.txt");
 /// Letters that compare as two letters.
 const PAIRS: [(char, &str); 22] = [
@@ -98,9 +100,12 @@ impl Order {
         }
         // Scripts outside the table follow it by code point, Hangul before Han.
         let code = c as u32;
-        let place = match code {
-            0xac00..=0xd7a3 => code - 0xac00,
-            _ => code + 0x3000,
+        let place = match (halves::place(c), code) {
+            // Halves of characters come after U+FFFD and before the characters of two units.
+            (Some(half), _) => 0x1_3000 + u32::from(half),
+            (None, 0xac00..=0xd7a3) => code - 0xac00,
+            (None, 0x1_0000..) => code + 0x3040,
+            (None, _) => code + 0x3000,
         };
         Weight::Main(self.end + place, 1)
     }

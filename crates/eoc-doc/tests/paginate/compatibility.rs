@@ -1,4 +1,5 @@
 use super::*;
+use eoc_model::{CharacterSpacingControl, EMU_PER_PT, TextFormat};
 
 #[test]
 fn spacing_between_paragraphs_uses_style_identity_automatic_and_line_units() -> Result<()> {
@@ -225,8 +226,8 @@ fn automatic_hyphen_points_follow_revision_projection_and_numbering_without_chan
     level.start = 1;
     level.suffix = ListSuffix::Nothing;
     level.alignment = None;
-    level.indent = 0;
-    level.first_line = 0;
+    level.indent = Some(0);
+    level.first_line = Some(0);
     level.format = Format::default();
     properties(
         &mut model,
@@ -580,5 +581,131 @@ fn a_list_number_takes_the_font_of_each_script_from_the_paragraph_mark() -> Resu
         expected.map(|(text, name)| (text.into(), name.into()))
     );
     assert!(line.issues.is_empty(), "{:?}", line.issues);
+    Ok(())
+}
+
+/// Measured in Word. Only kerning counts, and the setting for character spacing does not.
+#[test]
+fn word_closes_up_two_marks_in_a_row_in_kerned_text() -> Result<()> {
+    let em = 12 * EMU_PER_PT;
+    for mode in [12, 14, 15] {
+        for (default, kern, first) in [
+            (Some("Nowhere Sans"), Some(2), em),
+            (Some("EOC-Latn"), Some(2), em),
+            (None, Some(2), em),
+            (Some("SimSun"), Some(2), em / 2),
+            (Some("SimSun"), Some(24), em / 2),
+            (Some("SimSun"), Some(25), em),
+            (Some("SimSun"), Some(0), em),
+            (Some("SimSun"), None, em),
+        ] {
+            let mut model = word(&[])?;
+            let mut settings = model.word_settings().clone();
+            settings.compatibility_mode = Some(mode);
+            settings.character_spacing_control = Some(CharacterSpacingControl::DoNotCompress);
+            settings.default_asian_font = default.map(str::to_owned);
+            model.set_word_settings(settings)?;
+            let id = paragraph(&mut model, "中）、中", section(4, 4000))?;
+            model.record_text_formats(
+                id,
+                &[TextFormat {
+                    bytes: 0..12,
+                    format: Format {
+                        kern,
+                        ..Format::default()
+                    },
+                }],
+            )?;
+            let output = pages(model)?;
+            let clusters = output[0].lines.iter().flat_map(|line| &line.line.clusters);
+            let advances: Vec<_> = clusters.map(|cluster| cluster.advance).collect();
+            assert_eq!(
+                advances,
+                [em, first, em, em],
+                "mode {mode}, default {default:?}, kerning {kern:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Measured in Word for nine marks. The letter before the mark goes to the next line with it.
+#[test]
+fn a_mark_hangs_over_the_edge_only_in_stretched_lines_in_mode_15() -> Result<()> {
+    for (mode, alignment, letters) in [
+        (11, Alignment::Start, 4),
+        (12, Alignment::Center, 4),
+        (12, Alignment::Justify, 4),
+        (14, Alignment::Start, 4),
+        (14, Alignment::End, 4),
+        (15, Alignment::Start, 2),
+        (15, Alignment::Center, 2),
+        (15, Alignment::End, 2),
+        (15, Alignment::Justify, 4),
+        (15, Alignment::Distribute, 4),
+    ] {
+        let mut model = word(&[])?;
+        let mut settings = model.word_settings().clone();
+        settings.compatibility_mode = Some(mode);
+        model.set_word_settings(settings)?;
+        // Three letters of 12 points fill the line.
+        let id = paragraph(&mut model, "中中中。中中", section(4, 720))?;
+        model.set_paragraph_format(
+            id,
+            ParagraphFormat {
+                alignment: Some(alignment),
+                ..ParagraphFormat::default()
+            },
+        )?;
+        let output = pages(model)?;
+        let first = &output[0].lines[0].line;
+        assert_eq!(first.graphemes.len(), letters, "{mode} {alignment:?}");
+    }
+    Ok(())
+}
+
+/// Word 16.0.20625: a label makes its line higher above the baseline and never deeper below it.
+#[test]
+fn a_large_list_label_raises_its_line_but_does_not_deepen_it() -> Result<()> {
+    for (size, text) in [(1200, "A"), (2400, "A")] {
+        let mut model = word(&[])?;
+        let first = paragraph(&mut model, text, section(12, 3600))?;
+        model.insert(Object::Paragraph("B".into()))?;
+        let level = eoc_model::ListLevel {
+            marker: eoc_model::Marker::Number(eoc_model::NumberFormat::Decimal),
+            pattern: "%1.".into(),
+            start: 1,
+            restart_after: None,
+            suffix: eoc_model::ListSuffix::Tab,
+            alignment: None,
+            tab: None,
+            format: Format {
+                font_size_hundredths_pt: std::num::NonZeroU32::new(size),
+                ..Format::default()
+            },
+            indent: Some(720),
+            first_line: Some(-720),
+        };
+        let numbering = eoc_model::Numbering {
+            instance: "1".into(),
+            levels: [level].into(),
+            level: 0,
+            restart: None,
+        };
+        let flow = ParagraphFlow {
+            numbering: Some(numbering),
+            ..ParagraphFlow::default()
+        };
+        properties(&mut model, first, flow)?;
+        let output = pages(model)?;
+        let lines: Vec<_> = output[0].lines.iter().collect();
+        let (a, b) = (lines[0], lines.last().unwrap());
+        let times = i64::from(size / 1200);
+        // The metrics of each size are rounded on their own.
+        assert!((a.line.ascent - ASCENT * times).abs() <= 1);
+        // Below the baseline only the text of 12 points counts.
+        assert_eq!(a.line.thickness - a.line.ascent, ROW - ASCENT);
+        assert_eq!(b.baseline - a.baseline, ROW);
+    }
     Ok(())
 }

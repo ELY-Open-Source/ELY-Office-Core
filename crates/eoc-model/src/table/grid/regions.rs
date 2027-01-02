@@ -49,6 +49,35 @@ impl<T: Clone + Eq> Regions<T> {
             .map(|b| (b.rows.clone(), b.columns.clone(), &b.value))
     }
 
+    /// Whether every cell has the same value, however the rectangles are cut.
+    pub(super) fn covers_same(&self, other: &Self) -> bool {
+        const MOST: usize = 1 << 24;
+        if self == other {
+            return true;
+        }
+        if self.0.len().saturating_mul(other.0.len()) > MOST {
+            return false;
+        }
+        let size = |rows: &Range<u32>, columns: &Range<u32>| {
+            u64::from(rows.end.saturating_sub(rows.start))
+                * u64::from(columns.end.saturating_sub(columns.start))
+        };
+        let total = |regions: &Self| -> u64 {
+            let sizes = regions.0.iter().map(|b| size(&b.rows, &b.columns));
+            sizes.sum()
+        };
+        let shared = |a: &Range<u32>, b: &Range<u32>| a.start.max(b.start)..a.end.min(b.end);
+        let pairs = self
+            .0
+            .iter()
+            .flat_map(|a| other.0.iter().map(move |b| (a, b)));
+        let common: u64 = pairs
+            .filter(|(a, b)| a.value == b.value)
+            .map(|(a, b)| size(&shared(&a.rows, &b.rows), &shared(&a.columns, &b.columns)))
+            .sum();
+        common == total(self) && common == total(other)
+    }
+
     pub(super) fn fits(&self, rows: u32, columns: u32) -> bool {
         self.0
             .iter()
@@ -398,66 +427,73 @@ impl<T: Clone + Eq> Regions<T> {
         Ok(())
     }
 
+    /// Changes what inserted tracks took from the one before them. `change` also sees what stands behind.
+    pub(super) fn adjust(
+        &mut self,
+        by_row: bool,
+        edit: Edit,
+        change: impl Fn(&T, Option<&T>) -> Option<T>,
+    ) -> Result<(), TableError> {
+        let track = |index: u32| {
+            let parts = if by_row {
+                self.pieces(index..index + 1, 0..u32::MAX)
+            } else {
+                self.pieces(0..u32::MAX, index..index + 1)
+            };
+            let along = parts.into_iter().map(|(rows, columns, value)| {
+                let span = if by_row { columns } else { rows };
+                (span, value)
+            });
+            along.collect::<Vec<_>>()
+        };
+        let before = track(edit.at - 1);
+        if before.iter().all(|(_, value)| value.is_none()) {
+            return Ok(());
+        }
+        let behind = track(edit.at + edit.count);
+        let inserted = edit.at..edit.at + edit.count;
+        let mut patches = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while let (Some((a, left)), Some((b, right))) = (before.get(i), behind.get(j)) {
+            let span = a.start.max(b.start)..a.end.min(b.end);
+            if !span.is_empty() {
+                let value = left.and_then(|left| change(left, *right));
+                if value.as_ref() != *left {
+                    patches.push(if by_row {
+                        (inserted.clone(), span, value)
+                    } else {
+                        (span, inserted.clone(), value)
+                    });
+                }
+            }
+            i += usize::from(a.end <= b.end);
+            j += usize::from(b.end <= a.end);
+        }
+        self.patch(patches)
+    }
+
     pub(super) fn resized(&self, by_row: bool, edit: Edit) -> Result<Self, TableError> {
         let mut next = Self(Vec::new());
         next.0
             .try_reserve(self.0.len())
             .map_err(|_| TableError::ResourceLimit)?;
-        let mut before = Vec::new();
-        let mut after = Vec::new();
         for (mut rows, mut columns, value) in self.iter() {
-            let (axis, other) = if by_row {
-                (&mut rows, &columns)
-            } else {
-                (&mut columns, &rows)
-            };
-            if edit.insert && edit.at > 0 && (axis.end == edit.at || axis.start == edit.at) {
-                let side = if axis.end == edit.at {
-                    &mut before
-                } else {
-                    &mut after
-                };
-                side.try_reserve(1).map_err(|_| TableError::ResourceLimit)?;
-                side.push((other.clone(), value));
-            }
+            let axis = if by_row { &mut rows } else { &mut columns };
+            // Inserted tracks take what stands right before them.
+            let grows = edit.insert && edit.at > 0 && axis.end == edit.at;
             let Some(projected) = edit.project(axis)? else {
                 continue;
             };
             *axis = projected;
+            if grows {
+                axis.end += edit.count;
+            }
             next.0.push(Region {
                 rows,
                 columns,
                 value: value.clone(),
                 max_end: 0,
             });
-        }
-        // An unrelated override may have split a continuous format exactly at the insertion.
-        if !before.is_empty() && !after.is_empty() {
-            before.sort_unstable_by_key(|(span, _)| span.start);
-            after.sort_unstable_by_key(|(span, _)| span.start);
-            let inserted = edit.at..edit.at + edit.count;
-            let (mut i, mut j) = (0, 0);
-            while let (Some((a, left)), Some((b, right))) = (before.get(i), after.get(j)) {
-                let span = a.start.max(b.start)..a.end.min(b.end);
-                if left == right && !span.is_empty() {
-                    let (rows, columns) = if by_row {
-                        (inserted.clone(), span)
-                    } else {
-                        (span, inserted.clone())
-                    };
-                    next.0
-                        .try_reserve(1)
-                        .map_err(|_| TableError::ResourceLimit)?;
-                    next.0.push(Region {
-                        rows,
-                        columns,
-                        value: (*left).clone(),
-                        max_end: 0,
-                    });
-                }
-                i += usize::from(a.end <= b.end);
-                j += usize::from(b.end <= a.end);
-            }
         }
         next.normalize();
         Ok(next)

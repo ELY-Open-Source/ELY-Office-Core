@@ -2,14 +2,14 @@
 use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
-    CalculatedValue as Value, PivotCache, PivotField, PivotForm, PivotItem, PivotLayout,
-    PivotReport,
+    CalculatedValue as Value, PivotCache, PivotField, PivotForm, PivotFunction, PivotItem,
+    PivotLayout, PivotMeasure, PivotReport,
 };
 
 use crate::format::{DateSystem, Locale, NumberFormat};
 
 use super::report::Report;
-use super::{AxisItem, ItemKind, Result, cancelled};
+use super::{AxisItem, ItemKind, Result, cancelled, unstacked};
 
 /// Where the parts of a report layout stand, relative to its first cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,7 +22,11 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// With values on an axis the columns are those of the `unstacked` layout.
     pub fn new(layout: &PivotLayout, report: &PivotReport) -> Self {
+        if let Some(layout) = unstacked(layout) {
+            return Self::new(&layout, report);
+        }
         let pages = layout.pages.len() as u32;
         let several = layout.values.len() > 1;
         let header_rows = if layout.columns.is_empty() {
@@ -87,10 +91,29 @@ pub fn label_text(item: &PivotItem, field: &PivotField, report: &PivotReport) ->
     }
 }
 
+/// The English word for a chosen subtotal.
+pub fn function_word(function: PivotFunction) -> &'static str {
+    match function {
+        PivotFunction::Sum => "Sum",
+        PivotFunction::Count | PivotFunction::CountNumbers => "Count",
+        PivotFunction::Average => "Average",
+        PivotFunction::Min => "Min",
+        PivotFunction::Max => "Max",
+        PivotFunction::Product => "Product",
+        PivotFunction::StdDev => "StdDev",
+        PivotFunction::StdDevP => "StdDevp",
+        PivotFunction::Variance => "Var",
+        PivotFunction::VarianceP => "Varp",
+    }
+}
+
 struct Writer<'a> {
     out: &'a mut Report,
     layout: &'a PivotLayout,
+    /// The values, also when the layout has them as a field.
+    values: &'a [PivotMeasure],
     texts: &'a PivotReport,
+    names: &'a [String],
     budget: &'a mut usize,
 }
 
@@ -111,7 +134,7 @@ impl Writer<'_> {
     }
 
     fn text(&mut self, row: u32, column: u32, text: Option<&str>) -> Result<()> {
-        match text {
+        match text.filter(|text| !text.is_empty()) {
             Some(text) => self.put(row, column, Value::Text(text.into())),
             None => Ok(()),
         }
@@ -131,6 +154,41 @@ impl Writer<'_> {
             Some([before, after]) => format!("{before}{label}{after}"),
             None => label,
         }
+    }
+
+    /// The label of a total that holds one of several values.
+    fn total(&self, item: &AxisItem, field: Option<&PivotField>) -> Option<String> {
+        if let (Some(function), Some(key), Some(field)) = (item.function, item.path.last(), field) {
+            let label = label_text(key, field, self.texts);
+            return Some(format!("{label} {}", self.chosen(function, item.value)));
+        }
+        let caption = &self.values.get(item.value? as usize)?.caption;
+        if let (Some(key), Some(field)) = (item.path.last(), field) {
+            return Some(format!("{} {caption}", label_text(key, field, self.texts)));
+        }
+        let mut known = self.texts.totals.iter();
+        let known = known.find(|(name, _)| name == caption);
+        let text = known.map(|(_, text)| text.clone());
+        text.or_else(|| Some(format!("{} {caption}", self.grand_total()?)))
+    }
+
+    /// What follows the item in the label of a chosen subtotal.
+    fn chosen(&self, function: PivotFunction, value: Option<u32>) -> String {
+        let mut words = self.texts.functions.iter();
+        let word = words.find(|(own, _)| *own == function);
+        let word = word.map_or(function_word(function), |(_, word)| word);
+        let Some(place) = value else {
+            return word.to_owned();
+        };
+        let mut known = self.texts.stacked.iter();
+        if let Some((.., text)) = known.find(|own| (own.0, own.1) == (function, place)) {
+            return text.clone();
+        }
+        // A calculated field has no name among those of the source.
+        let value = self.values.get(place as usize);
+        let name = value.and_then(|value| self.names.get(value.field as usize));
+        let name = name.or(value.map(|value| &value.caption));
+        format!("{word} of {}", name.map_or("", String::as_str))
     }
 
     fn grand_total(&self) -> Option<&str> {
@@ -155,6 +213,10 @@ impl Writer<'_> {
         Ok(())
     }
 
+    fn stacked(&self) -> bool {
+        self.values.len() > self.layout.values.len()
+    }
+
     fn headings(&mut self, frame: &Frame, names: &[String]) -> Result<()> {
         let layout = self.layout;
         let last = frame.first_data_row() - 1;
@@ -164,7 +226,8 @@ impl Writer<'_> {
             if previous.replace(column) == Some(column) {
                 continue;
             }
-            let caption = if field.form == PivotForm::Compact {
+            let alone = layout.rows.len() == 1 && field.field as usize + 1 == names.len();
+            let caption = if field.form == PivotForm::Compact && !(alone && self.stacked()) {
                 self.texts.rows.as_deref()
             } else {
                 Some(field.title(names))
@@ -217,10 +280,14 @@ impl Writer<'_> {
                         let text = format!("{label} {}", measure.caption);
                         self.text(row, column, Some(&text))?;
                     }
-                    ItemKind::Subtotal => {
-                        let row = frame.top + item.path.len() as u32;
-                        let field = &layout.columns[item.path.len() - 1];
-                        let text = self.subtotal(&item.path[item.path.len() - 1], field);
+                    ItemKind::Subtotal | ItemKind::Across => {
+                        let level = self.level(item, &layout.columns);
+                        let row = frame.top + 1 + level as u32;
+                        let field = &layout.columns[level];
+                        let text = self.total(item, Some(field));
+                        let text = text.unwrap_or_else(|| {
+                            self.subtotal(&item.path[item.path.len() - 1], field)
+                        });
                         self.format(row, column, field);
                         self.text(row, column, Some(&text))?;
                     }
@@ -233,7 +300,8 @@ impl Writer<'_> {
                         if let Some((_, text)) = known.filter(|_| several) {
                             self.text(frame.top + 1, column, Some(text))?;
                         } else {
-                            let text = self.grand_total().map(str::to_owned);
+                            let text = self.total(item, None);
+                            let text = text.or_else(|| self.grand_total().map(str::to_owned));
                             self.text(frame.top + 1, column, text.as_deref())?;
                             if several {
                                 self.text(last, column, caption)?;
@@ -253,9 +321,20 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The field that the last item of a total belongs to.
+    fn level(&self, item: &AxisItem, fields: &[PivotField]) -> usize {
+        if item.kind == ItemKind::Across {
+            fields.len() - 1
+        } else {
+            item.path.len() - 1
+        }
+    }
+
     /// Labels that share a column are set in by their level.
     fn indent(&mut self, row: u32, frame: &Frame, level: usize) {
-        if self.layout.rows[level].form == PivotForm::Compact {
+        // Without row fields the only line has no label.
+        let form = self.layout.rows.get(level).map(|field| field.form);
+        if form == Some(PivotForm::Compact) {
             let column = frame.label_columns[level];
             let above = frame.label_columns[..level].iter();
             let step = above.filter(|other| **other == column).count() as u32;
@@ -282,18 +361,22 @@ impl Writer<'_> {
             let row = frame.first_data_row() + i as u32;
             match item.kind {
                 ItemKind::GrandTotal => {
-                    let text = self.grand_total().map(str::to_owned);
+                    let text = self.total(item, None);
+                    let text = text.or_else(|| self.grand_total().map(str::to_owned));
                     self.text(row, 0, text.as_deref())?;
                     self.format(row, 0, &self.layout.rows[0]);
                     self.indent(row, frame, 0);
                 }
-                ItemKind::Subtotal => {
-                    let level = item.path.len() - 1;
+                ItemKind::Subtotal | ItemKind::Across => {
+                    let level = self.level(item, &self.layout.rows);
                     let field = &self.layout.rows[level];
-                    let text = self.subtotal(&item.path[level], field);
+                    let text = self.total(item, Some(field));
+                    let text = text.unwrap_or_else(|| self.subtotal(&item.path[level], field));
                     self.text(row, frame.label_columns[level], Some(&text))?;
                     self.format(row, frame.label_columns[level], field);
-                    self.repeat(row, frame, &item.path[..level])?;
+                    if item.kind == ItemKind::Subtotal {
+                        self.repeat(row, frame, &item.path[..level])?;
+                    }
                     self.indent(row, frame, level);
                 }
                 ItemKind::Detail | ItemKind::Heading => {
@@ -321,16 +404,23 @@ pub(super) fn labels(
     stop: &AtomicBool,
 ) -> Result<()> {
     let frame = Frame::new(layout, texts);
+    let mut names = cache.fields().to_vec();
+    let opened = unstacked(layout);
+    if opened.is_some() {
+        names.push(texts.values.clone().unwrap_or_default());
+    }
     let rows = std::mem::take(&mut out.rows);
     let columns = std::mem::take(&mut out.columns);
     let mut writer = Writer {
         out,
-        layout,
+        layout: opened.as_ref().unwrap_or(layout),
+        values: &layout.values,
         texts,
+        names: &names,
         budget,
     };
-    writer.pages(cache.fields())?;
-    writer.headings(&frame, cache.fields())?;
+    writer.pages(&names)?;
+    writer.headings(&frame, &names)?;
     writer.columns(&frame, &columns)?;
     writer.rows(&frame, &rows, stop)?;
     out.rows = rows;

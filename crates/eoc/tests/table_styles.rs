@@ -176,7 +176,9 @@ fn screen_and_paper_draw_the_table_style() -> Result<()> {
             hex([r, g, b])
         };
         let plan = print::paginate(&state, id, 4).unwrap();
-        let scene = plan.scene(&state, 0, |_, _| None).unwrap();
+        let scene = plan
+            .scene(&state, 0, &Default::default(), |_, _| None)
+            .unwrap();
         let mut painted = Vec::new();
         for (_, (row, column), [fill, _, _, edges]) in answers().filter(|a| a.0 == name) {
             let bounds = layout.bounds(row, column).unwrap().unwrap();

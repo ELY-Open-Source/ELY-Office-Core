@@ -159,11 +159,11 @@ fn stale_endpoints_cannot_be_captured_even_when_the_other_endpoint_changes() -> 
 }
 
 #[test]
-fn unresolved_external_or_dynamic_spans_do_not_bypass_structural_checks() -> Result<()> {
+fn unresolved_external_spans_do_not_bypass_structural_checks() -> Result<()> {
     for class in [Conformance::Strict, Conformance::Transitional] {
         let (package, doc) = workbook(class)?;
         let mut base = doc.snapshot()?;
-        for source in ["=SUM(S1:S4!A1)", "=[1]S1:S3!A1", r#"=INDIRECT("S1:S3!A1")"#] {
+        for source in ["=SUM(S1:S4!A1)", "=[1]S1:S3!A1"] {
             let changed = doc.edit(base.version(), |tx| {
                 move_sheet(tx, base.model().order()[2], 3)?;
                 define_name(tx, None, "Tax", source)
@@ -290,39 +290,39 @@ fn literal_indirect_follows_internal_cells_across_creation_reorder_and_same_targ
     Ok(())
 }
 
-fn rejected_indirect(
-    package: &Package,
-    doc: &BookDocument,
-    changed: &Snapshot,
-    source: &str,
-) -> Result<Snapshot> {
-    let version = changed.version();
-    let dirty = doc.needs_write(changed)?;
-    assert!(doc.can_undo(version)?);
-    assert!(!doc.can_redo(version)?);
-    assert_eq!(
-        package.encode(changed),
-        Err(Error::Unrepresentable),
-        "{source}"
-    );
-    let current = doc.snapshot()?;
-    assert_eq!(current.version(), version);
-    assert_eq!(current.model().order(), changed.model().order());
-    assert_eq!(doc.needs_write(&current)?, dirty);
-    let summary = current.model().sheet_by_name("Sheet1").unwrap();
-    assert_eq!(table(current.model(), summary)?.formula(0, 0), Some(source));
-    assert!(!doc.can_redo(version)?);
-    let restored = doc.undo(version)?;
-    assert!(doc.can_redo(restored.version())?);
-    assert_eq!(
-        table(restored.model(), summary)?.formula(0, 0),
-        Some(LITERAL)
-    );
-    Ok(restored)
+/// Saves, opens and calculates, and gives the results of both formulas on the first sheet.
+fn calculated(package: &Package, changed: &Snapshot, source: &str) -> Result<[CalculatedValue; 2]> {
+    let (_, doc) = Package::open(&package.encode(changed)?)?;
+    let opened = doc.snapshot()?;
+    let (wanted, found) = (changed.model(), opened.model());
+    let names = |model: &Model| -> Vec<String> {
+        let order = model.order().iter();
+        order
+            .map(|&id| model.sheet(id).unwrap().name.clone())
+            .collect()
+    };
+    assert_eq!(names(wanted), names(found));
+    let summary = found.sheet_by_name("Sheet1").unwrap();
+    assert_eq!(table(found, summary)?.formula(0, 0), Some(source));
+    let context = Context {
+        now: 45_123.75,
+        seed: 57,
+        cell_limit: 32,
+    };
+    let report = Calculator::default()
+        .calculate(&doc, opened.version(), Command::Full, context)
+        .unwrap();
+    assert!(report.failures.is_empty(), "{source}");
+    Ok([0, 1].map(|row| {
+        let result = report.snapshot.confirmed_result(address(summary, row, 0));
+        result.unwrap().clone()
+    }))
 }
 
+// Excel keeps the text when sheets are renamed, moved, added or deleted, and finds the sheet that has the name now.
 #[test]
-fn literal_indirect_rejects_deleted_or_recaptured_sheet_identity() -> Result<()> {
+fn indirect_finds_the_sheet_that_has_the_name_when_it_is_calculated() -> Result<()> {
+    use CalculatedValue::{Error as Failed, Number};
     for class in [Conformance::Strict, Conformance::Transitional] {
         let (package, doc) = literal_book(class)?;
         let start = doc.snapshot()?;
@@ -332,46 +332,55 @@ fn literal_indirect_rejects_deleted_or_recaptured_sheet_identity() -> Result<()>
             let replacement = add_sheet(tx, "S1")?;
             set_value(tx, address(replacement, 1, 1), CellValue::Number(100.0))
         })?;
-        assert_eq!(changed.model().sheet_by_name("S3"), Some(first));
-        assert_ne!(changed.model().sheet_by_name("S1"), Some(first));
-        let restored = rejected_indirect(&package, &doc, &changed, LITERAL)?;
+        assert_eq!(
+            calculated(&package, &changed, LITERAL)?,
+            [Number(100.0), Number(11.0)]
+        );
+        let restored = doc.undo(changed.version())?;
         assert_eq!(restored.model().sheet_by_name("S1"), Some(first));
         let removed = removal(&restored, first)?.confirm(&doc)?;
-        assert_eq!(removed.model().sheet_by_name("S1"), None);
-        let restored = rejected_indirect(&package, &doc, &removed, LITERAL)?;
-        let (package, doc) = Package::open(&package.encode(&restored)?)?;
-        check_indirect(
-            &package,
-            &doc,
-            class,
-            &["Sheet1", "S1", "S2"],
-            LITERAL,
-            42.0,
-        )?;
+        assert_eq!(
+            calculated(&package, &removed, LITERAL)?,
+            [Failed("#REF!".into()), Number(11.0)]
+        );
+        let restored = doc.undo(removed.version())?;
+        assert_eq!(
+            calculated(&package, &restored, LITERAL)?,
+            [Number(42.0), Number(11.0)]
+        );
     }
     Ok(())
 }
 
 #[test]
-fn indirect_requires_a_literal_internal_cell_reference_in_every_call() -> Result<()> {
+fn any_text_for_indirect_is_saved_as_typed_after_sheets_moved() -> Result<()> {
+    use CalculatedValue::{Error as Failed, Number};
+    let missing = || Failed("#REF!".into());
     for class in [Conformance::Strict, Conformance::Transitional] {
         let (package, doc) = literal_book(class)?;
         let mut base = doc.snapshot()?;
-        for source in [
-            r#"=INDIRECT("'[1]S1'!B2")"#,
-            r#"=SUM(INDIRECT("S1!B2"),INDIRECT("S1:S2!B2"))"#,
-            r#"=INDIRECT("S1!"&"B2")"#,
-            r#"=INDIRECT("S1!B2+1")"#,
-            r#"=INDIRECT("=S1!B2")"#,
-            r#"=INDIRECT("Tax")"#,
-            r#"=INDIRECT("S1!B2",FALSE)"#,
+        for (source, expected) in [
+            (r#"=INDIRECT("'[1]S1'!B2")"#, missing()),
+            (r#"=SUM(INDIRECT("S1!B2"),INDIRECT("S2!B2"))"#, Number(49.0)),
+            (r#"=INDIRECT("S1!"&"B2")"#, Number(42.0)),
+            (r#"=INDIRECT("S1!B"&B3+2)"#, Number(42.0)),
+            (r#"=INDIRECT("S1!B2+1")"#, missing()),
+            (r#"=INDIRECT("=S1!B2")"#, missing()),
+            (r#"=INDIRECT("Tax")"#, missing()),
+            (r#"=INDIRECT("S1:S2!B2")"#, missing()),
+            (r#"=INDIRECT("S1!R2C2",FALSE)"#, Number(42.0)),
         ] {
             let ids = base.model().order();
             let changed = doc.edit(base.version(), |tx| {
                 move_sheet(tx, ids[2], 1)?;
                 set_value(tx, address(ids[0], 0, 0), CellValue::Formula(source.into()))
             })?;
-            base = rejected_indirect(&package, &doc, &changed, source)?;
+            assert_eq!(
+                calculated(&package, &changed, source)?,
+                [expected, Number(11.0)],
+                "{source}"
+            );
+            base = doc.undo(changed.version())?;
         }
     }
     Ok(())

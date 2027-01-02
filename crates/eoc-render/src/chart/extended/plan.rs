@@ -29,6 +29,8 @@ pub(super) struct Key {
     pub color: usize,
     /// The point that states its look.
     pub point: Option<u32>,
+    /// Only the name is shown.
+    pub plain: bool,
 }
 
 enum KeyName {
@@ -43,6 +45,7 @@ impl Key {
             series,
             color: series,
             point: None,
+            plain: false,
         }
     }
 
@@ -121,10 +124,7 @@ fn automatic(
             [1., 2., 5., 10., 20., 50.]
                 .into_iter()
                 .map(|n| n * unit)
-                .find(|&step| {
-                    let [low, high] = ends(step);
-                    (high - low) / step <= most + 1e-9
-                })
+                .find(|&step| (wanted[1] - wanted[0]) / step <= most + 1e-9)
                 .ok_or(RenderError::InvalidGeometry)?
         }
     };
@@ -189,6 +189,7 @@ pub(super) fn plan(chart: &ExtendedChart, data: &[ExtendedData]) -> Result<Plan>
                 series,
                 color,
                 point: None,
+                plain: false,
             });
             plan.keys = keys.collect();
             plan.bars = (steps.into_iter().enumerate())

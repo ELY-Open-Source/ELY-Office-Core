@@ -82,8 +82,18 @@ impl<'a> Foreign<'a> {
 
     /// None if the target cannot say what the formula means.
     pub(super) fn formula(&mut self, text: &str) -> Result<Option<Rewritten>> {
+        self.keep(text, |_| true)
+    }
+
+    /// The formula of a rule, which must not read another workbook.
+    pub(super) fn rule(&mut self, text: &str) -> Result<Option<String>> {
+        let written = self.keep(text, |written| !written.linked)?;
+        Ok(written.map(|written| written.text))
+    }
+
+    fn keep(&mut self, text: &str, fits: fn(&Rewritten) -> bool) -> Result<Option<Rewritten>> {
         let (links, names) = (self.added.len(), self.names.len());
-        let written = self.rewrite(text, None, 0)?;
+        let written = self.rewrite(text, None, 0)?.filter(fits);
         if written.is_none() {
             for (slot, link) in self.added.drain(links..) {
                 debug_assert_eq!(self.slots.get(&link), Some(&slot));

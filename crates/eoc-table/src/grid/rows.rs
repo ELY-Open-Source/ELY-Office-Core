@@ -38,6 +38,12 @@ fn apart(metrics: &PixelMetrics) -> u32 {
     metrics.ascent.saturating_sub(metrics.em)
 }
 
+/// Units of one line of this font on paper, which are also those of a row in it.
+fn paper_line(font: &PixelMetrics) -> u32 {
+    let gap = PAPER_GAP.max(font.leading.div_ceil(2));
+    font.ascent + font.descent + font.leading + apart(font) + gap
+}
+
 impl FontRow {
     /// An accounting underline lies below the letters and needs three times its thickness there.
     fn new(screen: &PixelMetrics, output: PixelMetrics, line: Underline) -> Self {
@@ -152,12 +158,7 @@ impl RowMetrics {
         if self.resolution != PAPER {
             return u64::from(pixels) * EMU_PER_INCH / u64::from(self.resolution);
         }
-        let font = &self.plain.output;
-        let page = font.ascent
-            + font.descent
-            + font.leading
-            + apart(font)
-            + PAPER_GAP.max(font.leading.div_ceil(2));
+        let page = paper_line(&self.plain.output);
         // Excel rounds up from seven eighths of a unit.
         let standard = u64::from(self.standard());
         let units = (8 * u64::from(pixels) * u64::from(page) + standard) / (8 * standard);
@@ -325,12 +326,31 @@ impl RowLines {
             .get(&last)
             .map_or(metrics.plain.below, |part| part[1]);
         let [ascent, descent] = [font.output.ascent, font.output.descent].map(f64::from);
+        // On paper the external leading lies above the letters.
+        let lead = if paper {
+            f64::from(font.output.leading)
+        } else {
+            0.
+        };
         let [above, around] = if paper { [8., 4.] } else { [1., 0.] };
+        let mut bottom = metrics.below(below);
+        let wraps = table
+            .grid()
+            .is_some_and(|grid| grid.is_wrapped(row, column));
+        // Excel 16.0.20625 prints a cell that wraps, even with a single line, higher than others by what
+        // the row has below its letters. See bench/office/excel_wrap_place.ps1.
+        if paper && wraps {
+            bottom = 2 * bottom - metrics.length(descent);
+        }
         LinePlace {
-            bottom: metrics.below(below),
-            top: metrics.length(ascent + above),
-            middle: metrics.length((ascent - descent) / 2. + around),
-            pitch: metrics.height(font.above + font.below) as i64,
+            bottom,
+            top: metrics.length(ascent + lead + above),
+            middle: metrics.length((ascent + lead - descent) / 2. + around),
+            pitch: if paper {
+                metrics.length(f64::from(paper_line(&font.output)))
+            } else {
+                metrics.height(font.above + font.below) as i64
+            },
         }
     }
 }
@@ -491,6 +511,39 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 130);
+    }
+
+    #[test]
+    fn wrapped_cells_are_printed_where_excel_places_them() {
+        const PLACES: &str = include_str!("../../../../tests/excel/look/wrap_places.tsv");
+        let known = known();
+        let mut compared = 0;
+        for line in PLACES.lines().skip(2) {
+            let f: Vec<_> = line.split('\t').collect();
+            let fonts = [("Arial", "", 10), (f[0], "", number(f[1]))];
+            let (metrics, mut table) = row(&known, PAPER, &fonts);
+            let grid = table.grid_mut();
+            grid.rows.set_size(0..1, Some(80 * 12_700)).unwrap();
+            grid.set_wrap(0..1, 0..1, f[3] == "1").unwrap();
+            let lines = metrics.rows(&table, &mut |_, _, _| Ok(1)).unwrap();
+            let found = height(&lines, &table);
+            assert_eq!(found, 659 * 1524);
+            let alignment = match f[2] {
+                "top" => CellVertical::Top,
+                "center" => CellVertical::Center,
+                _ => CellVertical::Bottom,
+            };
+            let count: usize = number(f[4]);
+            let place = lines.place(&table, [0, 0], 0);
+            for (index, expected) in [(0, f[5]), (count - 1, f[6])] {
+                let baseline = place.baseline(alignment, found as i64, index, count);
+                let off = baseline.unwrap() as f64 / 1524. - number::<f64>(expected);
+                // Excel's pages stretch by up to one unit from top to bottom.
+                assert!((-1.0..=0.6).contains(&off), "{line} {off}");
+            }
+            compared += 1;
+        }
+        assert_eq!(compared, 135);
     }
 
     #[test]

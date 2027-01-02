@@ -211,7 +211,8 @@ pub(in crate::sheet) fn write(
                 if let Some(next) = after.get(&key) {
                     let changed_filter = old.and_then(|b| criteria(b, key)) != criteria(new, key);
                     if prev != next || changed_filter {
-                        let updated = patch::update(node, prev, next, new, changed_filter, ns)?;
+                        let sheets = [old.ok_or(Error::Unrepresentable)?, new];
+                        let updated = patch::update(node, prev, next, sheets, changed_filter, ns)?;
                         out.set(&part, updated)?;
                     }
                 } else {

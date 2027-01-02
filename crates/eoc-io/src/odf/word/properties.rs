@@ -16,6 +16,7 @@ use text::FO;
 
 mod direct;
 pub(super) mod language;
+mod lines;
 mod lists;
 pub(super) use direct::Direct;
 pub(in crate::odf) use direct::checked_text;
@@ -87,7 +88,7 @@ impl<'a, 'i> Paragraphs<'a, 'i> {
         else {
             return Ok(ParagraphFlow::default());
         };
-        flow::read(props)
+        flow::read_text(props)
     }
 }
 
@@ -247,7 +248,7 @@ fn clone_style(
     edits.apply_node(style)
 }
 
-type TextAttributes = BTreeMap<String, String>;
+pub(super) type TextAttributes = BTreeMap<String, String>;
 
 pub(super) const TEXT_NAMESPACES: [(&str, &str); 3] =
     [(FO, "fo"), (STYLE, "style"), (TEXT, "text")];
@@ -345,6 +346,7 @@ pub(in crate::odf) fn text_attributes(format: &Format) -> Result<TextAttributes>
     if let Some(tag) = format.language.as_deref() {
         language::write(tag, &mut attributes)?;
     }
+    lines::write(format, &mut attributes);
     Ok(attributes)
 }
 
@@ -873,11 +875,10 @@ fn patch_paragraph<'a, 'i>(
         level = new.heading_level.map(|n| n.to_string());
         changes.push(("outline-level", level.as_deref()));
     }
-    let previous = flow::Value::new(
-        &styles.paragraphs.flow(p)?,
-        old.alignment.map(align_name).transpose()?,
-    )?;
-    let desired = flow::Value::new(flow, new.alignment.map(align_name).transpose()?)?;
+    let source = styles.paragraphs.flow(p)?;
+    flow::check_version(styles.root, &source, flow)?;
+    let previous = flow::Value::text(&source, old.alignment.map(align_name).transpose()?)?;
+    let desired = flow::Value::text(flow, new.alignment.map(align_name).transpose()?)?;
     if previous != desired || clear {
         style = styles.paragraph_style(p, &previous, desired, clear)?;
         changes.push(("style-name", style.as_deref()));

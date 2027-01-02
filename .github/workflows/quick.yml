@@ -1,0 +1,20 @@
+name: quick
+on:
+  push:
+    branches: ["quick-*"]
+permissions:
+  contents: read
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      EOC_TARGET: x86_64-unknown-linux-gnu
+      CARGO_SHA256: f372e8a1bc0b8d2839c3c3f43684de81d153ee3c33952767cb12abe127fe06ec
+      QUICK: "T=x86_64-unknown-linux-gnu; cargo test --workspace --locked --all-features --target $T --no-run && cargo test --locked -p eoc-ffi --all-features --target $T --no-fail-fast; a=$?; cargo test --workspace --locked --all-features --target $T --test generated --no-fail-fast; b=$?; exit $((a | b))"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -B -c "import os, subprocess, sys; sys.path.insert(0, 'scripts'); import ci_rust; ci_rust.prepare(os.environ['EOC_TARGET']); sys.stdout.flush(); sys.exit(subprocess.run(['bash', '-c', os.environ['QUICK']]).returncode)"

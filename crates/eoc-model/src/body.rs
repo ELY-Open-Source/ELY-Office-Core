@@ -207,8 +207,14 @@ impl Transaction<'_> {
         self.remove(first).map(drop)
     }
 
-    /// Starts a new paragraph at a byte and returns the one that holds the text behind it.
-    pub fn split_paragraph(&mut self, id: ObjectId, at: usize) -> Result<ObjectId> {
+    /// Divides the text and all that belongs to it, but no open changes. At the start of a text the
+    /// new paragraph comes before it. With `rear` that holds for an empty text as well.
+    pub(crate) fn divide_paragraph(
+        &mut self,
+        id: ObjectId,
+        at: usize,
+        rear: bool,
+    ) -> Result<ObjectId> {
         let model = self.model();
         model.can_restructure(id)?;
         let text = EditTarget::Object(id).text(model)?;
@@ -218,7 +224,7 @@ impl Transaction<'_> {
         let (size, place) = (text.len(), model.place(id)?);
         let mut from = model.paragraph_properties(id)?.clone();
         let (style, format) = (model.object_style(id)?, model.paragraph_format(id)?);
-        if at == 0 && size > 0 {
+        if at == 0 && (size > 0 || rear) {
             // The text keeps its paragraph, and an empty one comes before it.
             self.insert_paragraph(String::new(), ParagraphPlace::Before(id))?;
             return Ok(id);
@@ -242,7 +248,7 @@ impl Transaction<'_> {
         let kept = anchored.iter().filter(|&&(_, byte)| byte <= at).count();
         let text = Object::Paragraph(piece.text.clone());
         let new = match place {
-            Place::Cell { cell, index } => self.insert_in_cell(cell, index + 1 + kept, text)?,
+            Place::Story { story, index } => self.insert_in_story(story, index + 1 + kept, text)?,
             _ => self.insert(text)?,
         };
         self.set_style(new, style)?;

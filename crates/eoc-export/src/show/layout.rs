@@ -34,15 +34,6 @@ pub(super) fn validate(size: SlideSize, options: &Options) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_line(line: &LineBox, remaining: &mut usize) -> Result<()> {
-    charge_line(line, remaining)?;
-    let mut glyphs = line.clusters.iter().flat_map(|cluster| &cluster.glyphs);
-    if glyphs.any(|glyph| glyph.id == 0) {
-        return Err(Error::MissingGlyph);
-    }
-    Ok(())
-}
-
 pub(super) fn charge_line(line: &LineBox, remaining: &mut usize) -> Result<()> {
     charge(
         remaining,
@@ -180,7 +171,7 @@ impl Plan<'_> {
         self.issues.extend(layout.issues);
         let mut lines = VecDeque::new();
         for line in layout.lines {
-            check_line(&line, self.remaining)?;
+            charge_line(&line, self.remaining)?;
             if line.advance > width || line.thickness <= 0 {
                 return Err(Error::InvalidLayout);
             }

@@ -34,7 +34,13 @@ int main(int count, char **arguments) {
         fail("insert");
     }
     printf("revision %u objects %u\n", (unsigned)state.revision, (unsigned)state.object_count);
-    CALL(eoc_worker_close_document(worker, document));
+    /* Closing refuses to lose changes. A program asks its user here: save, or give them up. */
+    status = eoc_worker_close_document(worker, document);
+    if (status == EOC_UNSAVED) {
+        CALL(eoc_worker_discard_document(worker, document));
+    } else if (status != EOC_OK) {
+        fail("close");
+    }
     CALL(eoc_worker_close(worker));
     CALL(eoc_engine_close(engine));
     return 0;

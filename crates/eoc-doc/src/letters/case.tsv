@@ -1,0 +1,250 @@
+# Word 16.0.16.0.20625, written by bench/office/word_case.ps1
+1033	{xy ab}	XY AB	xy ab	Xy Ab	Xy ab	XY AB
+1033	{XY AB}	XY AB	xy ab	Xy Ab	Xy ab	xy ab
+1033	{xY aB}	XY AB	xy ab	Xy Ab	Xy ab	Xy Ab
+1033	12 {+3}	12 +3	12 +3	12 +3	12 +3	12 +3
+1033	{don't stop}	DON'T STOP	don't stop	Don't Stop	Don't stop	DON'T STOP
+1033	{DON'T STOP}	DON'T STOP	don't stop	Don't Stop	Don't stop	don't stop
+1033	{it’s o’neil}	IT’S O’NEIL	it’s o’neil	It’s O’neil	It’s o’neil	IT’S O’NEIL
+1033	{mother-in-law}	MOTHER-IN-LAW	mother-in-law	Mother-In-Law	Mother-in-law	MOTHER-IN-LAW
+1033	{well_known thing}	WELL_KNOWN THING	well_known thing	Well_Known Thing	Well_known thing	WELL_KNOWN THING
+1033	{3rd 4TH x2y}	3RD 4TH X2Y	3rd 4th x2y	3rd 4TH X2y	3rd 4TH x2y	3RD 4th X2Y
+1033	{a.b.c www.example.com}	A.B.C WWW.EXAMPLE.COM	a.b.c www.example.com	A.B.C Www.Example.Com	A.b.c www.example.com	A.B.C WWW.EXAMPLE.COM
+1033	{one/two (three) [four]}	ONE/TWO (THREE) [FOUR]	one/two (three) [four]	One/Two (Three) [Four]	One/two (three) [four]	ONE/TWO (THREE) [FOUR]
+1033	{"hello" he said}	"HELLO" HE SAID	"hello" he said	"Hello" He Said	"Hello" he said	"HELLO" HE SAID
+1033	{“hello” he said}	“HELLO” HE SAID	“hello” he said	“Hello” He Said	“Hello” he said	“HELLO” HE SAID
+1033	{hello. world! is it? yes}	HELLO. WORLD! IS IT? YES	hello. world! is it? yes	Hello. World! Is It? Yes	Hello. World! Is it? Yes	HELLO. WORLD! IS IT? YES
+1033	{hello.world}	HELLO.WORLD	hello.world	Hello.World	Hello.world	HELLO.WORLD
+1033	{hello... and so on}	HELLO... AND SO ON	hello... and so on	Hello... And So On	Hello... And so on	HELLO... AND SO ON
+1033	{e.g. this one}	E.G. THIS ONE	e.g. this one	E.G. This One	E.g. This one	E.G. THIS ONE
+1033	{mr. smith went}	MR. SMITH WENT	mr. smith went	Mr. Smith Went	Mr. Smith went	MR. SMITH WENT
+1033	{hello: world; next}	HELLO: WORLD; NEXT	hello: world; next	Hello: World; Next	Hello: world; next	HELLO: WORLD; NEXT
+1033	{hello.  two spaces}	HELLO.  TWO SPACES	hello.  two spaces	Hello.  Two Spaces	Hello.  Two spaces	HELLO.  TWO SPACES
+1033	{hello.) then}	HELLO.) THEN	hello.) then	Hello.) Then	Hello.) Then	HELLO.) THEN
+1033	{"hello." then}	"HELLO." THEN	"hello." then	"Hello." Then	"Hello." then	"HELLO." THEN
+1033	{1. first item}	1. FIRST ITEM	1. first item	1. First Item	1. First item	1. FIRST ITEM
+1033	{(one) two. (three) four}	(ONE) TWO. (THREE) FOUR	(one) two. (three) four	(One) Two. (Three) Four	(One) two. (three) four	(ONE) TWO. (THREE) FOUR
+1033	{HELLO WORLD. NEXT ONE}	HELLO WORLD. NEXT ONE	hello world. next one	Hello World. Next One	Hello world. Next one	hello world. next one
+1033	{iPhone and McDonald}	IPHONE AND MCDONALD	iphone and mcdonald	Iphone And Mcdonald	Iphone and mcdonald	IpHONE AND mCdONALD
+1033	{NASA is here}	NASA IS HERE	nasa is here	NASA Is Here	NASA is here	nasa IS HERE
+1033	x{yz ab}c	xYZ ABc	xyz abc	xyz Abc	xyz abc	xYZ ABc
+1033	hello wo{rld ag}ain	hello woRLD AGain	hello world again	hello world Again	hello world again	hello woRLD AGain
+1033	{h}ello	Hello	hello	Hello	Hello	Hello
+1033	h{e}llo	hEllo	hello	hello	hello	hEllo
+1033	one. {two three}	one. TWO THREE	one. two three	one. Two Three	one. Two three	one. TWO THREE
+1033	one {two. three}	one TWO. THREE	one two. three	one Two. Three	one two. Three	one TWO. THREE
+1033	one{. two}	one. TWO	one. two	one. Two	one. Two	one. TWO
+1033	{first\nsecond one\nthird}	FIRST\nSECOND ONE\nTHIRD	first\nsecond one\nthird	First\nSecond One\nThird	First\nSecond one\nThird	FIRST\nSECOND ONE\nTHIRD
+1033	{first\vsecond one}	FIRST\vSECOND ONE	first\vsecond one	First\vSecond One	First\vsecond one	FIRST\vSECOND ONE
+1033	{tab\tand tab}	TAB\tAND TAB	tab\tand tab	Tab\tAnd Tab	Tab\tand tab	TAB\tAND TAB
+1033	{ leading space}	 LEADING SPACE	 leading space	 Leading Space	 Leading space	 LEADING SPACE
+1033	{hello - world}	HELLO - WORLD	hello - world	Hello - World	Hello - world	HELLO - WORLD
+1033	{hello — world}	HELLO — WORLD	hello — world	Hello — World	Hello — world	HELLO — WORLD
+1033	{hello & world + more}	HELLO & WORLD + MORE	hello & world + more	Hello & World + More	Hello & world + more	HELLO & WORLD + MORE
+1033	{a b c}	A B C	a b c	A B C	A b c	A B C
+1033	{}					
+1033	{straße}	STRAßE	straße	Straße	Straße	STRAßE
+1033	{STRASSE}	STRASSE	strasse	Strasse	Strasse	strasse
+1033	{été noël}	ÉTÉ NOËL	été noël	Été Noël	Été noël	ÉTÉ NOËL
+1033	{ÉTÉ}	ÉTÉ	été	Été	Été	été
+1033	{ﬁne oﬃce}	ﬁNE OﬃCE	ﬁne oﬃce	ﬁne Oﬃce	ﬁne oﬃce	ﬁNE OﬃCE
+1033	{ǆep ǄEP}	ǄEP ǄEP	ǆep ǆep	ǅep ǄEP	ǅep ǄEP	ǄEP ǆep
+1033	{λόγος}	ΛΌΓΟΣ	λόγος	Λόγος	Λόγος	ΛΌΓΟΣ
+1033	{ΛΟΓΟΣ ΣΑ}	ΛΟΓΟΣ ΣΑ	λογοσ σα	Λογοσ Σα	Λογοσ σα	λογοσ σα
+1033	{привет. мир}	ПРИВЕТ. МИР	привет. мир	Привет. Мир	Привет. Мир	ПРИВЕТ. МИР
+1033	{ａｂ ＣＤ}	ＡＢ ＣＤ	ａｂ ｃｄ	Ａｂ ＣＤ	Ａｂ ＣＤ	ＡＢ ｃｄ
+1033	{中文abc。def ghi}	中文ABC。DEF GHI	中文abc。def ghi	中文abc。Def Ghi	中文abc。def ghi	中文ABC。DEF GHI
+1033	{ŉa}	ŉA	ŉa	ŉa	ŉa	ŉA
+1033	{İi ıI}	İI II	ii ıi	İi Ii	İi ıi	iI Ii
+1033	{i I}	I I	i i	I I	I I	I i
+1033	{ⓐⅰ}	ⓐⅰ	ⓐⅰ	ⓐⅰ	ⓐⅰ	ⓐⅰ
+1033	{ᾀ}	ᾀ	ᾀ	ᾀ	ᾀ	ᾀ
+1033	{µm ÿ}	µM Ÿ	µm ÿ	µm Ÿ	µm ÿ	µM Ÿ
+1033	{ABC\ndef}	ABC\nDEF	abc\ndef	Abc\nDef	Abc\nDef	abc\nDEF
+1033	{ABC\nDEF}	ABC\nDEF	abc\ndef	Abc\nDef	Abc\nDef	abc\ndef
+1033	{ABC. def}	ABC. DEF	abc. def	Abc. Def	Abc. Def	abc. DEF
+1033	{'hello' there}	'HELLO' THERE	'hello' there	'Hello' There	'Hello' there	'HELLO' THERE
+1033	{rock 'n' roll}	ROCK 'N' ROLL	rock 'n' roll	Rock 'N' Roll	Rock 'n' roll	ROCK 'N' ROLL
+1033	{‘hello’ there}	‘HELLO’ THERE	‘hello’ there	‘Hello’ There	‘Hello’ there	‘HELLO’ THERE
+1033	hello N{AS}A	hello NASA	hello NasA	hello NasA	hello NasA	hello NasA
+1033	hello {NAS}A	hello NASA	hello nasA	hello NasA	hello nasA	hello nasA
+1033	NASA {IS here}	NASA IS HERE	NASA is here	NASA IS Here	NASA IS here	NASA is HERE
+1033	{U.S.A. today}	U.S.A. TODAY	u.s.a. today	U.S.A. Today	U.S.A. today	u.s.a. TODAY
+1033	{O'NEIL is}	O'NEIL IS	o'neil is	O'NEIL Is	O'NEIL is	o'neil IS
+1033	{A-B c}	A-B C	a-b c	A-B C	A-B c	a-b C
+1033	{AB-cd ef}	AB-CD EF	ab-cd ef	AB-Cd Ef	AB-cd ef	ab-CD EF
+1033	{AB_cd ef}	AB_CD EF	ab_cd ef	AB_Cd Ef	AB_cd ef	ab_CD EF
+1033	{one.] two}	ONE.] TWO	one.] two	One.] Two	One.] Two	ONE.] TWO
+1033	{one.} two}	ONE.} TWO	one.} two	One.} Two	One.} Two	ONE.} TWO
+1033	{one.’ two}	ONE.’ TWO	one.’ two	One.’ Two	One.’ two	ONE.’ TWO
+1033	{one.” two}	ONE.” TWO	one.” two	One.” Two	One.” Two	ONE.” TWO
+1033	{one. "two"}	ONE. "TWO"	one. "two"	One. "Two"	One. "two"	ONE. "TWO"
+1033	{one. 'two'}	ONE. 'TWO'	one. 'two'	One. 'Two'	One. 'Two'	ONE. 'TWO'
+1033	{one. -two}	ONE. -TWO	one. -two	One. -Two	One. -two	ONE. -TWO
+1033	{one. 2 two}	ONE. 2 TWO	one. 2 two	One. 2 Two	One. 2 two	ONE. 2 TWO
+1033	{one; two: three}	ONE; TWO: THREE	one; two: three	One; Two: Three	One; two: three	ONE; TWO: THREE
+1033	{one… two}	ONE… TWO	one… two	One… Two	One… Two	ONE… TWO
+1033	{one． two}	ONE． TWO	one． two	One． Two	One． Two	ONE． TWO
+1033	{one。 two}	ONE。 TWO	one。 two	One。 Two	One。 Two	ONE。 TWO
+1033	{one.\vtwo}	ONE.\vTWO	one.\vtwo	One.\vTwo	One.\vTwo	ONE.\vTWO
+1033	{one.\ttwo}	ONE.\tTWO	one.\ttwo	One.\tTwo	One.\tTwo	ONE.\tTWO
+1033	{one .two}	ONE .TWO	one .two	One .Two	One .two	ONE .TWO
+1033	{one . two}	ONE . TWO	one . two	One . Two	One . Two	ONE . TWO
+1033	{one.  (two)}	ONE.  (TWO)	one.  (two)	One.  (Two)	One.  (two)	ONE.  (TWO)
+1033	{one?! two}	ONE?! TWO	one?! two	One?! Two	One?! Two	ONE?! TWO
+1033	{"one" two}	"ONE" TWO	"one" two	"One" Two	"One" two	"ONE" TWO
+1033	{- one}	- ONE	- one	- One	- One	- ONE
+1033	{2 one}	2 ONE	2 one	2 One	2 one	2 ONE
+1033	{2one}	2ONE	2one	2one	2one	2ONE
+1033	{• one}	• ONE	• one	• One	• One	• ONE
+1033	{\none}	\nONE	\none	\nOne	\nOne	\nONE
+1033	{no. 5 is}	NO. 5 IS	no. 5 is	No. 5 Is	No. 5 is	NO. 5 IS
+1033	{etc. and}	ETC. AND	etc. and	Etc. And	Etc. And	ETC. AND
+1033	{I AM here}	I AM HERE	i am here	I AM Here	I AM here	i am HERE
+1033	{xX Xx XX x}	XX XX XX X	xx xx xx x	Xx Xx XX X	Xx Xx XX x	Xx xX xx X
+1033	{re·do}	RE·DO	re·do	Re·Do	Re·do	RE·DO
+1033	{a­b c}	A­B C	a­b c	A­B C	A­b c	A­B C
+1033	{a b}	A B	a b	A B	A b	A B
+1033	{a@b.com}	A@B.COM	a@b.com	A@B.Com	A@b.com	A@B.COM
+1033	{#tag $x %y}	#TAG $X %Y	#tag $x %y	#Tag $X %Y	#Tag $x %y	#TAG $X %Y
+1033	{ét}	ÉT	ét	Ét	Ét	ÉT
+1033	{1st. 2nd}	1ST. 2ND	1st. 2nd	1st. 2nd	1st. 2nd	1ST. 2ND
+1033	{hello World there}	HELLO WORLD THERE	hello world there	Hello World There	Hello World there	HELLO wORLD THERE
+1033	{Hello World There}	HELLO WORLD THERE	hello world there	Hello World There	Hello world there	hELLO wORLD tHERE
+1033	{Hello World there}	HELLO WORLD THERE	hello world there	Hello World There	Hello World there	hELLO wORLD THERE
+1033	{hello World There}	HELLO WORLD THERE	hello world there	Hello World There	Hello World There	HELLO wORLD tHERE
+1033	{I met Anna today. She left}	I MET ANNA TODAY. SHE LEFT	i met anna today. she left	I Met Anna Today. She Left	I met Anna today. She left	i MET aNNA TODAY. sHE LEFT
+1033	{I Met Anna Today. She left}	I MET ANNA TODAY. SHE LEFT	i met anna today. she left	I Met Anna Today. She Left	I Met Anna Today. She left	i mET aNNA tODAY. sHE LEFT
+1033	{we met Anna and McAdam}	WE MET ANNA AND MCADAM	we met anna and mcadam	We Met Anna And Mcadam	We met Anna and mcadam	WE MET aNNA AND mCaDAM
+1033	{We Met Anna And mcAdam}	WE MET ANNA AND MCADAM	we met anna and mcadam	We Met Anna And Mcadam	We Met Anna And mcadam	wE mET aNNA aND MCaDAM
+1033	{Hello World. hello World}	HELLO WORLD. HELLO WORLD	hello world. hello world	Hello World. Hello World	Hello World. Hello World	hELLO wORLD. HELLO wORLD
+1033	{Hello}	HELLO	hello	Hello	Hello	hELLO
+1033	{Hello World}	HELLO WORLD	hello world	Hello World	Hello world	hELLO wORLD
+1033	{A Big House}	A BIG HOUSE	a big house	A Big House	A big house	a bIG hOUSE
+1033	{the iPhone By Apple}	THE IPHONE BY APPLE	the iphone by apple	The Iphone By Apple	The iphone By Apple	THE IpHONE bY aPPLE
+1033	{NASA And ESA}	NASA AND ESA	nasa and esa	Nasa And Esa	Nasa and esa	nasa aND esa
+1033	{NASA and Anna}	NASA AND ANNA	nasa and anna	NASA And Anna	NASA and Anna	nasa AND aNNA
+1033	{Anna NASA}	ANNA NASA	anna nasa	Anna NASA	Anna NASA	aNNA nasa
+1033	we {met Anna}	we MET ANNA	we met anna	we Met Anna	we met Anna	we MET aNNA
+1033	We {Met Anna}	We MET ANNA	We met anna	We Met Anna	We met anna	We mET aNNA
+1033	we met {Anna}	we met ANNA	we met anna	we met Anna	we met anna	we met aNNA
+1033	we met A{nna here}	we met ANNA HERE	we met Anna here	we met Anna Here	we met Anna here	we met ANNA HERE
+1033	{The O'Neil here}	THE O'NEIL HERE	the o'neil here	The O'Neil Here	The O'Neil here	tHE o'nEIL HERE
+1033	{the 3Rd Xx}	THE 3RD XX	the 3rd xx	The 3Rd Xx	The 3Rd Xx	THE 3rD xX
+1033	{Hello, World}	HELLO, WORLD	hello, world	Hello, World	Hello, world	hELLO, wORLD
+1033	{Mother-In-law}	MOTHER-IN-LAW	mother-in-law	Mother-In-Law	Mother-In-law	mOTHER-iN-LAW
+1033	{Xx x}	XX X	xx x	Xx X	Xx x	xX X
+1033	{Xx Xx x}	XX XX X	xx xx x	Xx Xx X	Xx Xx x	xX xX X
+1033	{x Xx}	X XX	x xx	X Xx	X Xx	X xX
+1033	{Xx XX}	XX XX	xx xx	Xx XX	Xx XX	xX xx
+1033	{xx XX}	XX XX	xx xx	Xx XX	Xx XX	XX xx
+1033	{xx Xx}	XX XX	xx xx	Xx Xx	Xx Xx	XX xX
+1033	{NASA And}	NASA AND	nasa and	Nasa And	Nasa and	nasa aND
+1033	{And NASA}	AND NASA	and nasa	And NASA	And NASA	aND nasa
+1033	{NASA And Esa}	NASA AND ESA	nasa and esa	Nasa And Esa	Nasa and esa	nasa aND eSA
+1033	{And NASA ESA}	AND NASA ESA	and nasa esa	And NASA ESA	And NASA ESA	aND nasa esa
+1033	{NASA ESA And}	NASA ESA AND	nasa esa and	Nasa Esa And	Nasa esa and	nasa esa aND
+1033	{And Esa NASA}	AND ESA NASA	and esa nasa	And Esa Nasa	And esa nasa	aND eSA nasa
+1033	{And NASA Esa}	AND NASA ESA	and nasa esa	And Nasa Esa	And nasa esa	aND nasa eSA
+1033	{NASA And Esa Ab ESA}	NASA AND ESA AB ESA	nasa and esa ab esa	Nasa And Esa Ab Esa	Nasa and esa ab esa	nasa aND eSA aB esa
+1033	{And NASA Ab ESA}	AND NASA AB ESA	and nasa ab esa	And Nasa Ab Esa	And nasa ab esa	aND nasa aB esa
+1033	{NASA Ab And ESA}	NASA AB AND ESA	nasa ab and esa	Nasa Ab And Esa	Nasa ab and esa	nasa aB aND esa
+1033	{A NASA}	A NASA	a nasa	A Nasa	A nasa	a nasa
+1033	{NASA A}	NASA A	nasa a	Nasa A	Nasa a	nasa a
+1033	{A Bc}	A BC	a bc	A Bc	A bc	a bC
+1033	{A BC}	A BC	a bc	A Bc	A bc	a bc
+1033	{Bc A}	BC A	bc a	Bc A	Bc A	bC a
+1033	{A Bc DE}	A BC DE	a bc de	A Bc De	A bc de	a bC de
+1033	{I NASA Ab}	I NASA AB	i nasa ab	I Nasa Ab	I nasa ab	i nasa aB
+1033	{O'Neil}	O'NEIL	o'neil	O'Neil	O'Neil	o'nEIL
+1033	{O'Neil Here}	O'NEIL HERE	o'neil here	O'neil Here	O'neil here	o'nEIL hERE
+1033	{O'NEIL Here}	O'NEIL HERE	o'neil here	O'neil Here	O'neil here	o'neil hERE
+1033	{DON'T Go}	DON'T GO	don't go	Don't Go	Don't go	don't gO
+1033	{Don'T go}	DON'T GO	don't go	Don'T Go	Don'T go	dON't GO
+1033	{3Rd}	3RD	3rd	3Rd	3Rd	3rD
+1033	{3Rd Here}	3RD HERE	3rd here	3rd Here	3rd here	3rD hERE
+1033	{X2Y Here}	X2Y HERE	x2y here	X2y Here	X2y here	x2y hERE
+1033	{X2y here}	X2Y HERE	x2y here	X2y Here	X2y here	x2Y HERE
+1033	{4TH Of}	4TH OF	4th of	4th Of	4th of	4th oF
+1033	{ABc Here}	ABC HERE	abc here	Abc Here	Abc Here	abC hERE
+1033	{ABc here}	ABC HERE	abc here	Abc Here	Abc here	abC HERE
+1033	{AB-Cd}	AB-CD	ab-cd	Ab-Cd	Ab-cd	ab-cD
+1033	{Ab-CD}	AB-CD	ab-cd	Ab-CD	Ab-CD	aB-cd
+1033	{Ab-CD ef}	AB-CD EF	ab-cd ef	Ab-CD Ef	Ab-CD ef	aB-cd EF
+1033	{NASA, And}	NASA, AND	nasa, and	Nasa, And	Nasa, and	nasa, aND
+1033	{NASA 2 And}	NASA 2 AND	nasa 2 and	Nasa 2 And	Nasa 2 and	nasa 2 aND
+1033	{NASA And ESA Is}	NASA AND ESA IS	nasa and esa is	Nasa And Esa Is	Nasa and esa is	nasa aND esa iS
+1033	{NASA Is Here. ESA}	NASA IS HERE. ESA	nasa is here. esa	Nasa Is Here. Esa	Nasa is here. Esa	nasa iS hERE. esa
+1033	{NASA Is Here Now ESA DLR ABC}	NASA IS HERE NOW ESA DLR ABC	nasa is here now esa dlr abc	Nasa Is Here Now Esa Dlr Abc	Nasa is here now esa dlr abc	nasa iS hERE nOW esa dlr abc
+1031	{it’s o’neil}	IT’S O’NEIL	it’s o’neil	It’s O’neil	It’s o’neil	IT’S O’NEIL
+1031	{mother-in-law}	MOTHER-IN-LAW	mother-in-law	Mother-In-Law	Mother-in-law	MOTHER-IN-LAW
+1031	{well_known thing}	WELL_KNOWN THING	well_known thing	Well_Known Thing	Well_known thing	WELL_KNOWN THING
+1031	{"hello" he said}	"HELLO" HE SAID	"hello" he said	"Hello" He Said	"Hello" he said	"HELLO" HE SAID
+1031	{“hello” he said}	“HELLO” HE SAID	“hello” he said	“Hello” He Said	“Hello” he said	“HELLO” HE SAID
+1031	{hello. world! is it? yes}	HELLO. WORLD! IS IT? YES	hello. world! is it? yes	Hello. World! Is It? Yes	Hello. World! Is it? Yes	HELLO. WORLD! IS IT? YES
+1031	{e.g. this one}	E.G. THIS ONE	e.g. this one	E.G. This One	E.g. This one	E.G. THIS ONE
+1031	{mr. smith went}	MR. SMITH WENT	mr. smith went	Mr. Smith Went	Mr. Smith went	MR. SMITH WENT
+1031	{1. first item}	1. FIRST ITEM	1. first item	1. First Item	1. First item	1. FIRST ITEM
+1031	{iPhone and McDonald}	IPHONE AND MCDONALD	iphone and mcdonald	Iphone And Mcdonald	Iphone and mcdonald	IpHONE AND mCdONALD
+1031	{NASA is here}	NASA IS HERE	nasa is here	NASA Is Here	NASA is here	nasa IS HERE
+1031	hello wo{rld ag}ain	hello woRLD AGain	hello world again	hello world Again	hello world again	hello woRLD AGain
+1031	{first\nsecond one\nthird}	FIRST\nSECOND ONE\nTHIRD	first\nsecond one\nthird	First\nSecond One\nThird	First\nSecond one\nThird	FIRST\nSECOND ONE\nTHIRD
+1031	{first\vsecond one}	FIRST\vSECOND ONE	first\vsecond one	First\vSecond One	First\vsecond one	FIRST\vSECOND ONE
+1031	{ leading space}	 LEADING SPACE	 leading space	 Leading Space	 Leading space	 LEADING SPACE
+1031	{straße}	STRASSE	straße	Straße	Straße	STRASSE
+1031	{中文abc。def ghi}	中文ABC。DEF GHI	中文abc。def ghi	中文abc。Def Ghi	中文abc。def ghi	中文ABC。DEF GHI
+1031	{İi ıI}	İI II	ii ıi	İi Ii	İi ıi	iI Ii
+1031	{i I}	I I	i i	I I	I I	I i
+1031	NASA {IS here}	NASA IS HERE	NASA is here	NASA IS Here	NASA IS here	NASA is HERE
+1031	{O'NEIL is}	O'NEIL IS	o'neil is	O'NEIL Is	O'NEIL is	o'neil IS
+1031	{no. 5 is}	NO. 5 IS	no. 5 is	No. 5 Is	No. 5 is	NO. 5 IS
+1031	{I AM here}	I AM HERE	i am here	I AM Here	I AM here	i am HERE
+1031	{I met Anna today. She left}	I MET ANNA TODAY. SHE LEFT	i met anna today. she left	I Met Anna Today. She Left	I met Anna today. She left	i MET aNNA TODAY. sHE LEFT
+1031	{I Met Anna Today. She left}	I MET ANNA TODAY. SHE LEFT	i met anna today. she left	I Met Anna Today. She Left	I Met Anna Today. She left	i mET aNNA tODAY. sHE LEFT
+1031	{A Big House}	A BIG HOUSE	a big house	A Big House	A big house	a bIG hOUSE
+1031	{the iPhone By Apple}	THE IPHONE BY APPLE	the iphone by apple	The Iphone By Apple	The iphone By Apple	THE IpHONE bY aPPLE
+1031	{The O'Neil here}	THE O'NEIL HERE	the o'neil here	The O'Neil Here	The O'Neil here	tHE o'nEIL HERE
+1031	{Mother-In-law}	MOTHER-IN-LAW	mother-in-law	Mother-In-Law	Mother-In-law	mOTHER-iN-LAW
+1031	{I NASA Ab}	I NASA AB	i nasa ab	I Nasa Ab	I nasa ab	i nasa aB
+1031	{O'Neil}	O'NEIL	o'neil	O'Neil	O'Neil	o'nEIL
+1031	{O'Neil Here}	O'NEIL HERE	o'neil here	O'neil Here	O'neil here	o'nEIL hERE
+1031	{O'NEIL Here}	O'NEIL HERE	o'neil here	O'neil Here	O'neil here	o'neil hERE
+1031	{NASA And ESA Is}	NASA AND ESA IS	nasa and esa is	Nasa And Esa Is	Nasa and esa is	nasa aND esa iS
+1031	{NASA Is Here. ESA}	NASA IS HERE. ESA	nasa is here. esa	Nasa Is Here. Esa	Nasa is here. Esa	nasa iS hERE. esa
+1031	{NASA Is Here Now ESA DLR ABC}	NASA IS HERE NOW ESA DLR ABC	nasa is here now esa dlr abc	Nasa Is Here Now Esa Dlr Abc	Nasa is here now esa dlr abc	nasa iS hERE nOW esa dlr abc
+1055	{it’s o’neil}	İT’S O’NEİL	it’s o’neil	İt’s O’neil	İt’s o’neil	İT’S O’NEİL
+1055	{mother-in-law}	MOTHER-İN-LAW	mother-in-law	Mother-İn-Law	Mother-in-law	MOTHER-İN-LAW
+1055	{well_known thing}	WELL_KNOWN THİNG	well_known thing	Well_Known Thing	Well_known thing	WELL_KNOWN THİNG
+1055	{"hello" he said}	"HELLO" HE SAİD	"hello" he said	"Hello" He Said	"Hello" he said	"HELLO" HE SAİD
+1055	{“hello” he said}	“HELLO” HE SAİD	“hello” he said	“Hello” He Said	“Hello” he said	“HELLO” HE SAİD
+1055	{hello. world! is it? yes}	HELLO. WORLD! İS İT? YES	hello. world! is it? yes	Hello. World! İs İt? Yes	Hello. World! İs it? Yes	HELLO. WORLD! İS İT? YES
+1055	{e.g. this one}	E.G. THİS ONE	e.g. this one	E.G. This One	E.g. This one	E.G. THİS ONE
+1055	{mr. smith went}	MR. SMİTH WENT	mr. smith went	Mr. Smith Went	Mr. Smith went	MR. SMİTH WENT
+1055	{1. first item}	1. FİRST İTEM	1. first item	1. First İtem	1. First item	1. FİRST İTEM
+1055	{iPhone and McDonald}	İPHONE AND MCDONALD	iphone and mcdonald	İphone And Mcdonald	İphone and mcdonald	İpHONE AND mCdONALD
+1055	{NASA is here}	NASA İS HERE	nasa is here	NASA İs Here	NASA is here	nasa İS HERE
+1055	hello wo{rld ag}ain	hello woRLD AGain	hello world again	hello world Again	hello world again	hello woRLD AGain
+1055	{first\nsecond one\nthird}	FİRST\nSECOND ONE\nTHİRD	first\nsecond one\nthird	First\nSecond One\nThird	First\nSecond one\nThird	FİRST\nSECOND ONE\nTHİRD
+1055	{first\vsecond one}	FİRST\vSECOND ONE	first\vsecond one	First\vSecond One	First\vsecond one	FİRST\vSECOND ONE
+1055	{ leading space}	 LEADİNG SPACE	 leading space	 Leading Space	 Leading space	 LEADİNG SPACE
+1055	{straße}	STRAßE	straße	Straße	Straße	STRAßE
+1055	{中文abc。def ghi}	中文ABC。DEF GHİ	中文abc。def ghi	中文abc。Def Ghi	中文abc。def ghi	中文ABC。DEF GHİ
+1055	{İi ıI}	İİ II	ii ıı	İi Iı	İi ıı	iİ Iı
+1055	{i I}	İ I	i ı	İ I	İ I	İ ı
+1055	NASA {IS here}	NASA IS HERE	NASA ıs here	NASA IS Here	NASA IS here	NASA ıs HERE
+1055	{O'NEIL is}	O'NEIL İS	o'neıl is	O'NEIL İs	O'NEIL is	o'neıl İS
+1055	{no. 5 is}	NO. 5 İS	no. 5 is	No. 5 İs	No. 5 is	NO. 5 İS
+1055	{I AM here}	I AM HERE	ı am here	I AM Here	I AM here	ı am HERE
+1055	{I met Anna today. She left}	I MET ANNA TODAY. SHE LEFT	ı met anna today. she left	I Met Anna Today. She Left	I met Anna today. She left	ı MET aNNA TODAY. sHE LEFT
+1055	{I Met Anna Today. She left}	I MET ANNA TODAY. SHE LEFT	ı met anna today. she left	I Met Anna Today. She Left	I Met Anna Today. She left	ı mET aNNA tODAY. sHE LEFT
+1055	{A Big House}	A BİG HOUSE	a big house	A Big House	A big house	a bİG hOUSE
+1055	{the iPhone By Apple}	THE İPHONE BY APPLE	the iphone by apple	The İphone By Apple	The iphone By Apple	THE İpHONE bY aPPLE
+1055	{The O'Neil here}	THE O'NEİL HERE	the o'neil here	The O'Neil Here	The O'Neil here	tHE o'nEİL HERE
+1055	{Mother-In-law}	MOTHER-IN-LAW	mother-ın-law	Mother-In-Law	Mother-In-law	mOTHER-ıN-LAW
+1055	{I NASA Ab}	I NASA AB	ı nasa ab	I Nasa Ab	I nasa ab	ı nasa aB
+1055	{O'Neil}	O'NEİL	o'neil	O'Neil	O'Neil	o'nEİL
+1055	{O'Neil Here}	O'NEİL HERE	o'neil here	O'neil Here	O'neil here	o'nEİL hERE
+1055	{O'NEIL Here}	O'NEIL HERE	o'neıl here	O'neıl Here	O'neıl here	o'neıl hERE
+1055	{NASA And ESA Is}	NASA AND ESA IS	nasa and esa ıs	Nasa And Esa Is	Nasa and esa ıs	nasa aND esa ıS
+1055	{NASA Is Here. ESA}	NASA IS HERE. ESA	nasa ıs here. esa	Nasa Is Here. Esa	Nasa ıs here. Esa	nasa ıS hERE. esa
+1055	{NASA Is Here Now ESA DLR ABC}	NASA IS HERE NOW ESA DLR ABC	nasa ıs here now esa dlr abc	Nasa Is Here Now Esa Dlr Abc	Nasa ıs here now esa dlr abc	nasa ıS hERE nOW esa dlr abc

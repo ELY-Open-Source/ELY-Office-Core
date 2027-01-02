@@ -65,6 +65,65 @@ fn a_further_change_shares_the_edit_and_the_undo_step_or_stops_both() {
 }
 
 #[test]
+fn a_report_keeps_its_source_while_its_slicer_also_controls_others() {
+    use crate::slicers::{connect, insert_for_pivot};
+    use eoc_model::CellPoint;
+    let doc = new_workbook().unwrap();
+    let blank = doc.snapshot().unwrap();
+    let id = blank.model().order()[0];
+    let at = |row, column| CellAddress {
+        table: id,
+        row,
+        column,
+    };
+    let filled = doc
+        .edit(blank.version(), |tx| {
+            for (row, (key, number)) in (0..).zip([("K", None), ("A", Some(4.)), ("B", Some(5.))]) {
+                set_value(tx, at(row, 0), CellValue::Text(key.into()))?;
+                let value = number.map_or(CellValue::Text("N".into()), CellValue::Number);
+                set_value(tx, at(row, 1), value)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let source = |row_count| CellRange {
+        table: id,
+        first_row: 0,
+        first_column: 0,
+        row_count,
+        column_count: 2,
+    };
+    let layout = |name: &str, column| {
+        let mut layout = PivotLayout::new(name, source(3), at(0, column));
+        layout.rows.push(PivotField::new(0));
+        let value = PivotMeasure::new(1, PivotFunction::Sum, "Sum");
+        layout.values.push(value);
+        layout
+    };
+    let one = create(&doc, &filled, layout("One", 4)).unwrap();
+    let two = create(&doc, &one, layout("Two", 8)).unwrap();
+    let point = |row, column| CellPoint {
+        row,
+        column,
+        offset: [0, 0],
+    };
+    let corners = [point(0, 12), point(8, 14)];
+    let single = insert_for_pivot(&doc, &two, (id, corners), at(0, 4), "K").unwrap();
+    let mut shorter = get(&single, at(0, 4)).unwrap().layout.clone();
+    shorter.source = source(2);
+    let alone = update_with(&doc, &single, vec![shorter.clone()], None).unwrap();
+    let back = doc.undo(alone.version()).unwrap();
+
+    let both = connect(&doc, &back, (id, 0), &[at(0, 4), at(0, 8)]).unwrap();
+    let refused = update_with(&doc, &both, vec![shorter], None);
+    assert_eq!(
+        refused.err(),
+        Some(Error::Model(ModelError::InvalidCell(at(0, 4))))
+    );
+    assert_eq!(doc.snapshot().unwrap().version(), both.version());
+}
+
+#[test]
 fn other_filters_keep_records_by_label_where_a_group_has_labels() {
     use eoc_model::{PivotCache, PivotGroup, PivotItem, PivotPeriod, PivotTexts};
     let item = |value: CalculatedValue| PivotItem::try_from(value).unwrap();

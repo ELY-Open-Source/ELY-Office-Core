@@ -124,7 +124,7 @@ fn word(
     match read {
         Read::Reference(reference) => {
             let end = reference.bytes.end;
-            refs.push(reference);
+            refs.push(*reference);
             return Ok((Kind::Reference(refs.len() - 1), end));
         }
         Read::Broken(end) => return Ok((Kind::Error, end)),
@@ -194,7 +194,9 @@ fn token(
         '"' => return Ok((Kind::Text, quoted(source, at, '"')?)),
         '#' => return hash(source, at, syntax),
         '0'..='9' | '.' | '\'' | '[' | '$' | '!' => return word(source, at, syntax, refs),
-        _ if name_start(ch) => return word(source, at, syntax, refs),
+        _ if name_start(ch) || excel && !ch.is_ascii() && reference::qualified(source, at) => {
+            return word(source, at, syntax, refs);
+        }
         _ => return Err(error(ErrorKind::InvalidToken, at..at + ch.len_utf8())),
     };
     Ok((kind, at + 1))

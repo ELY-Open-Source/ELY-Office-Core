@@ -456,6 +456,7 @@ impl Pager<'_> {
                 marker_fallback = missing;
                 if line.bytes.is_empty() {
                     line.metrics = marker;
+                    line.text_metrics = marker;
                     if let Some(requested) = style.families.first()
                         && let Some(&(used, family)) =
                             self.fonts.candidates(&style.families, style.style).first()
@@ -469,8 +470,16 @@ impl Pager<'_> {
                             used,
                         });
                     }
-                } else {
+                } else if !self.model.has_word_settings() {
                     line.metrics.include(marker);
+                } else if line.bytes.end <= paragraph.label_bytes {
+                    // Behind a label alone the mark gives the line its depth.
+                    line.metrics.include(marker);
+                    line.text_metrics.include(marker);
+                } else if line.text_metrics == eoc_text::LineMetrics::default() {
+                    // Word leaves the mark out of a line that has something else in it, but the line spacing
+                    // needs a height of text.
+                    line.text_metrics = marker;
                 }
             }
             line.bytes = line.bytes.start + from..line.bytes.end + from;

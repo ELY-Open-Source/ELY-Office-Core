@@ -128,7 +128,7 @@ fn cancellation_after_a_read_interrupts_dispatch_generation_and_output_before_an
                 &formula,
                 at,
                 (&model, None, None, Some(&flag)),
-                (&context, locale(&model).unwrap()),
+                (&context, locale(&model).unwrap().into()),
                 |address| {
                     reads.push(address);
                     if address == first {

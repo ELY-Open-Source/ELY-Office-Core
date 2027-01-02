@@ -151,12 +151,8 @@ fn verify_sheet(bytes: &[u8], class: Conformance) -> Result<()> {
         })
         .collect::<Vec<_>>();
     assert_eq!(expressions.len(), 2);
-    assert!(expressions.contains(&(
-        AREA,
-        Some("0"),
-        "'Sheet1'!$C$2:$J$28,'Sheet1'!$M$36:$AC$140"
-    )));
-    assert!(expressions.contains(&(TITLES, Some("0"), "'Sheet1'!$B:$C,'Sheet1'!$1:$2")));
+    assert!(expressions.contains(&(AREA, Some("0"), "Sheet1!$C$2:$J$28,Sheet1!$M$36:$AC$140")));
+    assert!(expressions.contains(&(TITLES, Some("0"), "Sheet1!$B:$C,Sheet1!$1:$2")));
     Ok(())
 }
 
@@ -281,7 +277,7 @@ fn copied_and_renamed_sheets_keep_local_print_bindings_and_other_names_after_reo
         let first = key("1", AREA);
         assert_eq!(first.attribute("hidden"), Some("1"));
         assert_eq!(first.attribute("comment"), Some("EOC"));
-        assert_eq!(first.text(), Some("'EOC'!$B$2:$G$99"));
+        assert_eq!(first.text(), Some("EOC!$B$2:$G$99"));
         assert_eq!(
             key("0", TITLES).text(),
             Some("'EOC ''2'!$B:$C,'EOC ''2'!$1:$2")
@@ -493,7 +489,7 @@ fn damaged_print_records_and_duplicate_local_names_fail_on_input() -> Result<()>
 }
 
 #[test]
-fn printer_settings_stay_bound_to_their_sheet_and_cannot_be_duplicated_or_external() -> Result<()> {
+fn printer_settings_stay_bound_to_their_sheet_and_a_copy_gets_its_own() -> Result<()> {
     const CONNECTION: &str = "xl/worksheets/_rels/sheet1.xml.rels";
     const DRIVER: &str = "xl/printerSettings/printerSettings1.bin";
     const TYPES_PART: &str = "[Content_Types].xml";
@@ -550,10 +546,16 @@ fn printer_settings_stay_bound_to_their_sheet_and_cannot_be_duplicated_or_extern
         let duplicate = doc.edit(changed.version(), |tx| {
             workbook::copy_sheet(tx, id, "Sheet3").map(|_| ())
         })?;
-        assert_eq!(
-            session.encode(&duplicate, SaveTarget::NewFile),
-            Err(Error::Unrepresentable)
-        );
+        let copied = session.encode(&duplicate, SaveTarget::NewFile)?;
+        for driver in [DRIVER, "xl/printerSettings/printerSettings2.bin"] {
+            assert_eq!(part(&copied, driver)?, "EOC");
+        }
+        assert_eq!(part(&copied, CONNECTION)?, relation);
+        let opened = reopen(&copied, class)?;
+        for sheet in 1..3 {
+            let id = opened.model().order()[sheet];
+            assert_eq!(*options(&opened, id)?, example());
+        }
         let undone = doc.undo(duplicate.version())?;
         assert_eq!(session.encode(&undone, SaveTarget::NewFile)?, encoded);
     }

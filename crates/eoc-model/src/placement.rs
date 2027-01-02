@@ -302,7 +302,19 @@ impl Model {
         Ok(self.entry(id)?.picture_anchor)
     }
 
-    /// Keep the picture after its anchor paragraph in byte order when writing a Word story.
+    /// Whether an equation has no text beside it. Word treats several of them alike, also before a line
+    /// break, but a single space already puts the equation into a line of text.
+    pub fn equation_stands_alone(&self, equation: ObjectId) -> Result<bool, ModelError> {
+        let Some((paragraph, _)) = self.picture_anchor(equation)? else {
+            return Ok(true);
+        };
+        Ok(
+            matches!(self.object(paragraph)?, Object::Paragraph(text) if text.trim_end_matches('\n').is_empty()),
+        )
+    }
+
+    /// Ties a picture or an equation to a place in the text of a paragraph. An equation stands in the
+    /// line there. Keep the object after its paragraph in byte order when writing a Word story.
     pub fn set_picture_anchor(
         &mut self,
         picture: ObjectId,
@@ -311,10 +323,11 @@ impl Model {
     ) -> Result<(), ModelError> {
         if !matches!(
             self.object(picture)?,
-            Object::Drawing(Drawing {
-                shape: Shape::Picture(_),
-                ..
-            })
+            Object::Equation(_)
+                | Object::Drawing(Drawing {
+                    shape: Shape::Picture(_),
+                    ..
+                })
         ) || !matches!(self.object(paragraph)?, Object::Paragraph(text) if text.is_char_boundary(byte))
             || self.slide_of(picture)?.is_some()
             || self.slide_of(paragraph)?.is_some()

@@ -126,8 +126,13 @@ fn docx_paragraphs_that_word_wrote_go_and_new_ones_stand_before_each_of_them() -
             r#"<d:p {number}><d:pPr><d:sectPr><d:cols d:space="720"/></d:sectPr></d:pPr>{}</d:p>"#,
             run("g")
         ),
+        format!(
+            r#"<d:p {number}><d:bookmarkStart d:id="7" d:name="B"/>{}<d:bookmarkEnd d:id="7"/><d:r><d:fldChar d:fldCharType="begin"/></d:r><d:r><d:instrText>DATE</d:instrText></d:r><d:r><d:fldChar d:fldCharType="separate"/></d:r>{}<d:r><d:fldChar d:fldCharType="end"/></d:r></d:p>"#,
+            run("e"),
+            run("f")
+        ),
     ];
-    // The model keeps paragraphs with tracked text, unread fields or unread objects.
+    // The model keeps paragraphs with tracked text or unread objects.
     let tied = [
         format!(
             r#"<d:p {number}><d:ins d:id="9" d:author="A">{}</d:ins></d:p>"#,
@@ -137,14 +142,9 @@ fn docx_paragraphs_that_word_wrote_go_and_new_ones_stand_before_each_of_them() -
             r#"<d:p {number}><d:r><m:AlternateContent xmlns:m="http://schemas.openxmlformats.org/markup-compatibility/2006"><m:Choice xmlns:q="urn:q" Requires="q"><q:box/></m:Choice><m:Fallback><d:pict/></m:Fallback></m:AlternateContent></d:r>{}</d:p>"#,
             run("i")
         ),
-        format!(
-            r#"<d:p {number}><d:bookmarkStart d:id="7" d:name="B"/>{}<d:bookmarkEnd d:id="7"/><d:r><d:fldChar d:fldCharType="begin"/></d:r><d:r><d:instrText>DATE</d:instrText></d:r><d:r><d:fldChar d:fldCharType="separate"/></d:r>{}<d:r><d:fldChar d:fldCharType="end"/></d:r></d:p>"#,
-            run("e"),
-            run("f")
-        ),
     ];
     let paragraphs: Vec<_> = removable.iter().chain(&tied).collect();
-    let texts = ["a", "b", "cd", "g", "h", "i", "ef"];
+    let texts = ["a", "b", "cd", "g", "ef", "h", "i"];
     for class in [Strict, Transitional] {
         let base = doc_with_tail(class, "", "")?;
         let xml = part(&base, main)?;

@@ -1,8 +1,14 @@
+mod breaks;
 mod cells;
 mod decorations;
+mod defaults;
+mod flows;
+mod fonts;
 pub(crate) use cells::same_formula;
+mod charts;
 mod inspect;
 mod looks;
+mod marks;
 mod pivots;
 mod range;
 pub use range::{
@@ -12,10 +18,13 @@ pub use range::{
     SlideDependency, SlideDependencyKind, SlideOmission, SlideRange, SlideRangeOptions, SplitCell,
 };
 pub(crate) mod presentation;
+mod references;
+mod sections;
 mod settings;
 pub(crate) use settings::write_settings;
 pub(crate) mod sheets;
 mod show;
+mod tables;
 pub(crate) use show::expressible;
 pub use show::{ShowConflict, ShowConflictKind};
 mod text;
@@ -25,7 +34,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use eoc_model::{
-    CommentTarget, DiagnosticKind, FormatProperty, Impact, Location, Model, ObjectId, Snapshot,
+    CellAddress, CommentTarget, DiagnosticKind, FormatProperty, Location, Model, ObjectId, Snapshot,
 };
 
 use crate::{
@@ -60,13 +69,17 @@ pub enum ConversionSubject {
         byte: usize,
     },
     SheetVisibility(ObjectId),
+    /// What a protected worksheet allows besides typing.
+    SheetPermissions(ObjectId),
     /// Of a table and its cells. The columns keep their present widths.
     PreferredWidths(ObjectId),
     PivotCache(eoc_model::CellAddress),
     /// The small chart in this cell. Its source cells are kept.
     Sparkline(eoc_model::CellAddress),
-    /// Excel does not show this note in a strict workbook. Its text stays in the file.
+    /// Excel hides this note in a strict workbook until the pointer is over its cell.
     Note(eoc_model::CellAddress),
+    /// Half of a character that takes two UTF-16 units, in the text or the result of this cell.
+    HalfCharacter(eoc_model::CellAddress),
     /// Fill, borders or alignment without an equal in the target format.
     CellLook(eoc_model::CellRange),
     /// A printed header or footer of this worksheet.
@@ -79,10 +92,43 @@ pub enum ConversionSubject {
         object: Option<ObjectId>,
         property: FormatProperty,
     },
+    /// A setting of a paragraph, list or section that the target format does not hold, in one
+    /// paragraph or, without one, in styles.
+    Layout {
+        object: Option<ObjectId>,
+        setting: &'static str,
+    },
+    /// A setting of the show, a transition, an animation, an action or a medium.
+    Show(ShowConflict),
     CalculationSetting(&'static str),
     Recalculation,
     /// The title that an application gives a chart with several series.
     AutomaticTitle(ObjectId),
+    /// A setting of a chart that the target format does not hold.
+    ChartDetail {
+        chart: ObjectId,
+        detail: ChartDetail,
+    },
+    /// Series that a pie keeps without showing them.
+    HiddenSeries(ObjectId),
+    /// Names of series without a free cell in the table of the chart.
+    SeriesNames(ObjectId),
+    /// Formats and settings of the workbook behind a chart. Its values are kept.
+    ChartWorkbook(ObjectId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartDetail {
+    /// The values below the chart.
+    DataTable,
+    /// The angles and the depth in which a chart is seen. That it has depth is kept.
+    View,
+    /// Cones and pyramids that end at the highest value. They end at their own.
+    BodyToMaximum,
+    /// Error bars of more or less than one standard deviation, or with a list of amounts.
+    ErrorBars,
+    /// Error bars without a line at their ends. They get one.
+    OpenErrorBars,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +154,14 @@ pub struct Conversion<'a> {
     /// The package whose drawings move to another class of the same format, and which of them can.
     drawings: Option<(Parts, sheet::drawings::Carried)>,
     differences: Vec<ConversionDifference>,
+    /// Fonts of a text document that differ between scripts.
+    fonts: odf::DocumentFonts,
+    /// Styles of the paragraphs in the notes of a text document.
+    notes: Vec<odf::NoteStyles>,
+    /// Columns of a text document that begin within a page.
+    columns: Vec<odf::Columns>,
+    /// Headers and footers of a text document with the styles of their paragraphs.
+    running: Vec<crate::word::RunningText>,
 }
 
 impl Package {
@@ -138,16 +192,7 @@ impl Package {
             subject: ConversionSubject::Format,
             effect: ConversionEffect::Rewrite,
         }];
-        if target == FileFormat::Xlsx(Conformance::Strict) {
-            let cells = model.comments().filter_map(|(_, note)| match note.target {
-                CommentTarget::Cell(cell) => Some(cell),
-                _ => None,
-            });
-            differences.extend(cells.map(|cell| ConversionDifference {
-                subject: ConversionSubject::Note(cell),
-                effect: ConversionEffect::Discard,
-            }));
-        }
+        differences.extend(hidden_notes(model, target, |_| Ok(true))?);
         let mut lost = BTreeSet::new();
         for item in model.unread() {
             lost.insert((&*item.part, item.bytes.start, item.bytes.end));
@@ -156,7 +201,21 @@ impl Package {
                 effect: ConversionEffect::Discard,
             });
         }
-        for issue in model.diagnostics() {
+        // Every format of a workbook holds a protection without a secret, so its locks are no obstacle.
+        for issue in model.reported() {
+            if let Some(name) = issue.setting
+                && let Location::Source { part, bytes, .. } = &issue.location
+            {
+                differences.push(ConversionDifference {
+                    subject: ConversionSubject::Markup {
+                        part: part.to_string(),
+                        bytes: bytes.clone(),
+                        name: name.to_owned(),
+                    },
+                    effect: ConversionEffect::Discard,
+                });
+                continue;
+            }
             let effect = match issue.kind {
                 DiagnosticKind::UnsupportedObject
                     if matches!(&issue.location, Location::Source { part, bytes, .. }
@@ -174,10 +233,13 @@ impl Package {
                 {
                     continue;
                 }
-                DiagnosticKind::UnknownLayoutOption if target.app() == DocumentApp::Doc => {
+                // The source states a detail of the look that the model does not hold. In a workbook it
+                // can change what is printed, so its package is required.
+                DiagnosticKind::UnknownLayoutOption
+                    if issue.is_look() || target.app() != DocumentApp::Table =>
+                {
                     ConversionEffect::Discard
                 }
-                _ if issue.impact == Impact::PaintIncomplete => ConversionEffect::Discard,
                 DiagnosticKind::MissingGlyph | DiagnosticKind::MissingFont => continue,
                 _ => return Err(Error::ReadOnly),
             };
@@ -187,7 +249,7 @@ impl Package {
             });
         }
         // Another class of the same format takes the drawings along.
-        let drawings = if let FileFormat::Xlsx(class) = target
+        let drawings = if matches!(target, FileFormat::Xlsx(_))
             && matches!(
                 self.input,
                 Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))
@@ -197,7 +259,7 @@ impl Package {
             } else {
                 self.output(snapshot)?
             };
-            let carried = sheet::drawings::carried(&source, class)?;
+            let carried = sheet::drawings::carried(&source)?;
             Some((source, carried))
         } else {
             None
@@ -313,13 +375,49 @@ impl Package {
         } else {
             None
         };
+        let mut script_fonts = odf::DocumentFonts::default();
+        let mut note_styles = Vec::new();
+        let mut columns = Vec::new();
+        let mut running = Vec::new();
+        let materialized = if target.app() == DocumentApp::Show {
+            let odp = matches!(target, FileFormat::Odp(_));
+            // An import has listed its unknown effects above.
+            let foreign = !matches!(self.input, Input::Import(_));
+            show::settle(snapshot, materialized, odp, foreign, &mut differences)?
+        } else {
+            materialized
+        };
         let materialized = if matches!(target, FileFormat::Odp(_)) {
             show::chart_titles(model, &mut differences)?;
-            show::without_foreign_transitions(snapshot, materialized, &mut differences)?
-        } else if matches!(target, FileFormat::Odt(_)) {
-            let materialized = text::settle(snapshot, materialized, target)?;
+            show::chart_details(model, &mut differences)?;
+            let materialized =
+                show::without_foreign_transitions(snapshot, materialized, &mut differences)?;
+            charts::settle(snapshot, materialized, &mut differences)?
+        } else if let FileFormat::Odt(version) = target {
+            let copy = materialized.as_ref().unwrap_or(snapshot).for_new_file()?;
+            let materialized = text::settle(snapshot, Some(copy), target)?;
+            let materialized = breaks::settle(snapshot, materialized, &mut differences)?;
             let materialized = widths::settle(snapshot, materialized, &mut differences)?;
-            decorations::settle(snapshot, materialized, &mut differences)?
+            let materialized = tables::settle(snapshot, materialized, version, &mut differences)?;
+            let (materialized, found) =
+                sections::settle(snapshot, materialized, version, &mut differences)?;
+            columns = found;
+            if let Input::Document(FileFormat::Docx(_)) | Input::Template(FileFormat::Docx(_)) =
+                self.input
+            {
+                let output = materialized.as_ref().unwrap_or(snapshot).model();
+                running = sections::styles(&self.parts, output, version, &mut differences)?;
+            }
+            let (materialized, found) =
+                references::settle(snapshot, materialized, version, &mut differences)?;
+            note_styles = found;
+            let materialized = decorations::settle(snapshot, materialized, &mut differences)?;
+            let materialized = marks::settle(snapshot, materialized, &mut differences)?;
+            let materialized = defaults::settle(snapshot, materialized)?;
+            let materialized = flows::settle(snapshot, materialized, version, &mut differences)?;
+            let (materialized, found) = fonts::settle(snapshot, materialized, target)?;
+            script_fonts = found;
+            materialized
         } else if target.app() == DocumentApp::Doc {
             text::settle(snapshot, materialized, target)?
         } else {
@@ -353,9 +451,41 @@ impl Package {
                     {
                         return Err(Error::Unrepresentable);
                     }
+                    for ((row, column), cell) in table.cells() {
+                        let at = eoc_model::CellAddress {
+                            table: id,
+                            row,
+                            column,
+                        };
+                        let result = snapshot.result(at).or_else(|| model.formula_cache(at));
+                        let text = match result {
+                            Some(eoc_model::CalculatedValue::Text(text)) => text,
+                            _ => &cell.text,
+                        };
+                        if eoc_model::halves::has_halves(text) {
+                            differences.push(ConversionDifference {
+                                subject: ConversionSubject::HalfCharacter(at),
+                                effect: ConversionEffect::Discard,
+                            });
+                        }
+                    }
                     for pivot in table.pivots().iter().filter(|p| p.cache.available()) {
                         differences.push(ConversionDifference {
                             subject: ConversionSubject::PivotCache(pivot.layout.anchor),
+                            effect: ConversionEffect::Discard,
+                        });
+                    }
+                    let options = eoc_model::SheetPermissions {
+                        objects: false,
+                        scenarios: false,
+                        ..model.sheet_permissions(id)
+                    };
+                    let guarded = model
+                        .sheet(id)
+                        .is_some_and(|sheet| sheet.protection != eoc_model::SheetProtection::None);
+                    if guarded && options != eoc_model::SheetPermissions::default() {
+                        differences.push(ConversionDifference {
+                            subject: ConversionSubject::SheetPermissions(id),
                             effect: ConversionEffect::Discard,
                         });
                     }
@@ -377,6 +507,10 @@ impl Package {
             sheets,
             drawings,
             differences,
+            fonts: script_fonts,
+            notes: note_styles,
+            columns,
+            running,
         })
     }
 }
@@ -438,7 +572,14 @@ impl Conversion<'_> {
         use FileFormat::*;
         let model = self.model();
         let mut out = match self.target {
-            Docx(_) | Odt(_) => text::build(model, self.target)?,
+            Docx(_) | Odt(_) => text::build_from(
+                self.materialized.as_ref().unwrap_or(&self.snapshot),
+                self.target,
+                &self.fonts,
+                &self.notes,
+                &self.columns,
+                &self.running,
+            )?,
             Pptx(_) | Odp(_) => presentation::build(
                 self.materialized.as_ref().unwrap_or(&self.snapshot),
                 self.target,
@@ -450,6 +591,7 @@ impl Conversion<'_> {
         };
         if let (Xlsx(class), Some((source, carried))) = (self.target, &self.drawings) {
             sheet::drawings::carry(source, carried, class, &mut out)?;
+            sheet::convert::add_notes(model, &mut out)?;
         }
         out.set_comment(self.source.parts.comment().to_vec())?;
         if self.target.app() == DocumentApp::Show {
@@ -488,6 +630,30 @@ impl Conversion<'_> {
             }
         }
     }
+}
+
+/// Notes that are always shown. Excel does not read this from a strict workbook, not even from its own.
+fn hidden_notes(
+    model: &Model,
+    target: FileFormat,
+    kept: impl Fn(CellAddress) -> Result<bool>,
+) -> Result<Vec<ConversionDifference>> {
+    let mut found = Vec::new();
+    if target != FileFormat::Xlsx(Conformance::Strict) {
+        return Ok(found);
+    }
+    for (id, note) in model.comments() {
+        if let CommentTarget::Cell(cell) = note.target
+            && model.cell_note_visible(id)? == Some(true)
+            && kept(cell)?
+        {
+            found.push(ConversionDifference {
+                subject: ConversionSubject::Note(cell),
+                effect: ConversionEffect::Flatten,
+            });
+        }
+    }
+    Ok(found)
 }
 
 /// Text that the target holds. The differences name objects of the source.
@@ -530,9 +696,9 @@ fn formats(
                     property,
                 },
                 effect: match property {
-                    FormatProperty::Baseline | FormatProperty::MixedFill => {
-                        ConversionEffect::Flatten
-                    }
+                    FormatProperty::Baseline
+                    | FormatProperty::MixedFill
+                    | FormatProperty::Outline => ConversionEffect::Flatten,
                     _ => ConversionEffect::Discard,
                 },
             }),

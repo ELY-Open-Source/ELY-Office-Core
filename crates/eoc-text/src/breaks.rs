@@ -62,6 +62,10 @@ fn class(ch: char) -> BreakClass {
     break_property(ch as u32)
 }
 
+/// Stands for a typed break that ends no line. It has no width and keeps the directions on both sides
+/// apart. Documents cannot hold it.
+pub const PASSED_BREAK: char = '\u{1f}';
+
 pub fn hard(ch: char) -> bool {
     use BreakClass::{CarriageReturn, LineFeed, Mandatory, NextLine};
     // Bidi paragraph separators must end a line even when UAX #14 treats them as marks.
@@ -74,7 +78,10 @@ fn width(ch: char) -> Width {
     let property = class(ch);
     if ch == '\t' {
         Width::Tab
-    } else if hard(ch) || ch == '\u{ad}' || matches!(property, WordJoiner | ZeroWidthSpace) {
+    } else if hard(ch)
+        || matches!(ch, '\u{ad}' | PASSED_BREAK)
+        || matches!(property, WordJoiner | ZeroWidthSpace)
+    {
         Width::Zero
     } else if property == Space {
         Width::Space

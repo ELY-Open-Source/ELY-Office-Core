@@ -429,6 +429,78 @@ fn changing_locale_recalculates_confirmed_values_without_reinterpreting_formula_
 }
 
 #[test]
+fn the_code_page_of_the_host_decides_codes_and_double_width_letters() {
+    use eoc_table::{calculation::Expansion, format::CodePage};
+    const FORMULAS: [&str; 9] = [
+        r#"=CODE("中")"#,
+        "=CHAR(54992)",
+        "=CHAR(128)",
+        "=CHAR(200)",
+        r#"=CODE("é")"#,
+        r#"=LENB("a中")"#,
+        r#"=ASC("ＡＢＣ　１２ガ")"#,
+        r#"=DBCS("ABC 12ｶﾞ")"#,
+        r#"=MIDB("a中文",2,2)"#,
+    ];
+    let text = |text: &str| Value::Text(text.into());
+    let error = || Value::Error("#VALUE!".into());
+    let western = [
+        Value::Number(63.0),
+        error(),
+        text("€"),
+        text("È"),
+        Value::Number(233.0),
+        Value::Number(2.0),
+        text("ＡＢＣ　１２ガ"),
+        text("ABC 12ｶﾞ"),
+        text("中文"),
+    ];
+    let chinese = [
+        Value::Number(54_992.0),
+        text("中"),
+        text("€"),
+        error(),
+        Value::Number(43_174.0),
+        Value::Number(3.0),
+        text("ABC 12ｶﾞ"),
+        text("ＡＢＣ　１２ガ"),
+        text("中"),
+    ];
+    for (language, default) in [(Some("en-US"), &western), (Some("zh-CN"), &chinese)] {
+        let mut grid = empty();
+        for (row, formula) in FORMULAS.iter().enumerate() {
+            grid.set_value(row as u32, 0, CellValue::Formula((*formula).into()))
+                .unwrap();
+        }
+        let (doc, sheet) = book(grid, language, DateSystem::Excel1900);
+        let mut calc = Calculator::default();
+        for (page, expected) in [
+            (None, default),
+            (CodePage::new(936), &chinese),
+            (CodePage::new(1252), &western),
+            (None, default),
+        ] {
+            let before = calc.code_page_override.unwrap_or(
+                CodePage::new(if language == Some("zh-CN") { 936 } else { 1252 }).unwrap(),
+            );
+            calc.code_page_override = page;
+            let report = run(&mut calc, &doc, Command::Edit, CLOCK);
+            for (row, expected) in expected.iter().enumerate() {
+                assert_eq!(
+                    report.snapshot.confirmed_result(at(sheet, row as u32, 0)),
+                    Some(expected),
+                    "{language:?} {page:?} {}",
+                    FORMULAS[row]
+                );
+            }
+            if page.is_some_and(|page| page != before) {
+                assert_eq!(report.expanded[&Expansion::CalculationSettings], 9);
+            }
+        }
+    }
+}
+
+#[test]
 fn unknown_region_requires_an_explicit_locale_and_does_not_displace_a_valid_ticket() {
     use eoc_table::{calculation::Error, format::Locale};
     let mut grid = empty();

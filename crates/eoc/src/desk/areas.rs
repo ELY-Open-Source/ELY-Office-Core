@@ -36,6 +36,7 @@ fn same_cluster(a: &Cluster, b: &Cluster) -> bool {
     (a.start, a.font, a.size_emu, a.x_size_emu, a.sideways)
         == (b.start, b.font, b.size_emu, b.x_size_emu, b.sideways)
         && a.axes == b.axes
+        && a.synthesis == b.synthesis
         && a.glyphs == b.glyphs
 }
 

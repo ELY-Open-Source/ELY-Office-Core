@@ -420,7 +420,7 @@ impl Trials<'_, '_> {
                     None,
                     Some(round.cancel),
                 ),
-                (round.context, engine.locale),
+                (round.context, engine.region),
                 read,
                 |cell| engine.spills.get(&cell).copied(),
                 |area| self.occupied(area, &values),

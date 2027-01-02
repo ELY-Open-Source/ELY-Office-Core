@@ -25,9 +25,14 @@ pub struct WordSettings {
     pub auto_hyphenation: Option<bool>,
     pub hyphenation_zone: Option<u32>,
     pub character_spacing_control: Option<CharacterSpacingControl>,
+    /// East Asian font of the document defaults alone, before any style.
+    pub default_asian_font: Option<String>,
     pub default_format: Format,
     pub default_flow: ParagraphFlow,
     pub default_paragraph: ParagraphFormat,
+    /// Inner cell margins and indent that a table without a style gets from the default table style.
+    pub table_margins: [Option<u32>; 4],
+    pub table_indent: Option<i32>,
 }
 
 impl WordSettings {

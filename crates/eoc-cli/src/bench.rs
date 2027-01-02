@@ -209,7 +209,7 @@ impl Replay<'_> {
         if matches!(work, Work::ExportPdf) {
             let (args, cancel, settings) = (self.args, self.cancel, self.settings);
             let (opened, _) = self.opened()?;
-            let kind = batch::Target::Pdf;
+            let kind = batch::Target::Pdf(Default::default());
             self.export = Some(pages::prepare(
                 args,
                 opened,

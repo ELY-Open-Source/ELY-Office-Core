@@ -28,6 +28,7 @@ pub const EOC_IO_ERROR: eoc_status = 17;
 pub const EOC_INTERNAL_ERROR: eoc_status = 18;
 pub const EOC_INVALID_ARGUMENT: eoc_status = 19;
 pub const EOC_PENDING: eoc_status = 20;
+pub const EOC_UNSAVED: eoc_status = 21;
 
 pub const EOC_COMMIT_NONE: u32 = 0;
 pub const EOC_COMMIT_MAYBE: u32 = 1;
@@ -114,12 +115,6 @@ pub const EOC_TASK_OPEN: u32 = 1;
 pub const EOC_TASK_SAVE: u32 = 2;
 pub const EOC_TASK_RECALCULATE: u32 = 3;
 
-pub const EOC_CHART_WORD_TITLE: u32 = 1;
-pub const EOC_CHART_WORD_AXIS_TITLE: u32 = 2;
-pub const EOC_CHART_WORD_INCREASE: u32 = 3;
-pub const EOC_CHART_WORD_DECREASE: u32 = 4;
-pub const EOC_CHART_WORD_TOTAL: u32 = 5;
-
 pub const EOC_TASK_QUEUED: u32 = 1;
 pub const EOC_TASK_RUNNING: u32 = 2;
 pub const EOC_TASK_FINISHED: u32 = 3;
@@ -147,6 +142,12 @@ pub const EOC_DRAW_OBJECT: u32 = 1;
 pub const EOC_DRAW_PICTURE_PAGE: u32 = 2;
 pub const EOC_DRAW_OVERLAY: u32 = 3;
 
+pub const EOC_CHART_WORD_TITLE: u32 = 1;
+pub const EOC_CHART_WORD_AXIS_TITLE: u32 = 2;
+pub const EOC_CHART_WORD_INCREASE: u32 = 3;
+pub const EOC_CHART_WORD_DECREASE: u32 = 4;
+pub const EOC_CHART_WORD_TOTAL: u32 = 5;
+
 pub const EOC_HIT_NONE: u32 = 0;
 pub const EOC_HIT_OBJECT: u32 = 1;
 pub const EOC_HIT_OVERLAY: u32 = 2;
@@ -168,6 +169,18 @@ pub const EOC_EVENT_TASK_FINISHED: u32 = 2;
 pub const EOC_EVENT_DOCUMENT_CHANGED: u32 = 4;
 pub const EOC_EVENT_DOCUMENT_CLOSED: u32 = 8;
 pub const EOC_EVENT_WORKER_EXITED: u32 = 16;
+pub const EOC_EVENT_WORKER_POINT: u32 = 32;
+pub const EOC_EVENT_WORKER_SAVED: u32 = 64;
+pub const EOC_EVENT_WORKER_UNPROTECTED: u32 = 128;
+
+pub const EOC_RECOVERED_NONE: u32 = 0;
+pub const EOC_RECOVERED_FILE: u32 = 1;
+pub const EOC_RECOVERED_POINT: u32 = 2;
+
+pub const EOC_SAVE_COMMITTED: u32 = 1;
+pub const EOC_SAVE_NOT_COMMITTED: u32 = 2;
+pub const EOC_SAVE_IN_PROGRESS: u32 = 3;
+pub const EOC_SAVE_UNKNOWN: u32 = 4;
 
 pub type eoc_status = i32;
 pub type eoc_handle = u64;
@@ -538,4 +551,43 @@ pub struct eoc_worker_state {
     pub document: u64,
     pub revision: u64,
     pub object_count: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_worker_file_options {
+    pub size: u32,
+    pub version: u32,
+    pub path: *const c_char,
+    pub path_length: u64,
+    pub credential: *const u8,
+    pub credential_length: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_worker_document_info {
+    pub size: u32,
+    pub version: u32,
+    pub document: u64,
+    pub revision: u64,
+    pub saved_revision: u64,
+    pub modified: u32,
+    pub read_only: u32,
+    pub has_file: u32,
+    pub recovered: u32,
+    pub unsettled: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_worker_lost {
+    pub size: u32,
+    pub version: u32,
+    pub branch: [u64; 2],
+    pub document: u64,
+    pub path: eoc_buffer,
+    pub status: i32,
+    pub reserved: u32,
 }

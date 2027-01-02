@@ -277,9 +277,6 @@ fn write_sheet(
     remaining: &mut usize,
     system: DateSystem,
 ) -> Result<()> {
-    if protected(sheet)? {
-        return Err(Error::Unrepresentable);
-    }
     let complete = super::merges::complete(sheet)?;
     let mut matched = 0;
     let mut next_row = 0;

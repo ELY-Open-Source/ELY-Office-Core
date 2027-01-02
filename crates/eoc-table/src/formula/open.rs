@@ -3,11 +3,11 @@ use std::ops::Range;
 
 use super::lexer::{Kind, Syntax, quoted, scan};
 use super::operators::{self, Operators};
-use super::reference::{Read, name_char};
+use super::reference::{Read, Taken, name_char};
 use super::storage::bare_name;
 use super::{
     Binary, Endpoint, ErrorKind, ExpressionKind, Formula, Reference, Result, Target, error, limit,
-    parameter_name, parser, quote_sheet, valid_sheet_name,
+    parameter_name, parser, quote_sheet, quoted_sheet, valid_sheet_name,
 };
 
 fn single(source: &str, start: usize) -> Result<(String, usize)> {
@@ -84,14 +84,15 @@ fn area(source: &str, start: usize) -> Result<Read> {
     if !source[end..].starts_with(']') || (last.is_none() && !first.cell()) {
         return Err(error(ErrorKind::InvalidReference, start..end));
     }
-    Ok(Read::Reference(Reference {
+    Ok(Read::Reference(Box::new(Reference {
         bytes: start..end + 1,
         qualifier: None,
         sheet,
         end_sheet,
         workbook,
         target: Target::Cells { first, last },
-    }))
+        taken: Taken::Whole,
+    })))
 }
 
 pub(super) fn reference(source: &str, start: usize) -> Result<Read> {
@@ -118,7 +119,9 @@ pub(super) fn reference(source: &str, start: usize) -> Result<Read> {
         (source[pos..end].to_owned(), end)
     };
     if pos == start && source[end..].starts_with('(') {
-        if !name.starts_with(char::is_alphabetic) && bare_name(&name).is_none() {
+        let known = bare_name(&name).is_some()
+            || super::names::to_open(&name.to_ascii_uppercase()).is_some();
+        if !name.starts_with(char::is_alphabetic) && !known {
             return Err(error(ErrorKind::InvalidName, start..end));
         }
         return Ok(Read::Other);
@@ -127,14 +130,15 @@ pub(super) fn reference(source: &str, start: usize) -> Result<Read> {
     if !parameter_name(&name) || (!escaped && !plain) {
         return Err(error(ErrorKind::InvalidName, pos..end));
     }
-    Ok(Read::Reference(Reference {
+    Ok(Read::Reference(Box::new(Reference {
         bytes: start..end,
         qualifier: None,
         sheet,
         end_sheet: None,
         workbook,
         target: Target::Name(name),
-    }))
+        taken: Taken::Whole,
+    })))
 }
 
 fn identifier(name: &str) -> bool {
@@ -147,7 +151,7 @@ fn identifier(name: &str) -> bool {
 fn sheet_name(sheet: Option<&str>, out: &mut String) {
     if let Some(name) = sheet {
         out.push('$');
-        out.push_str(&quote_sheet(name));
+        out.push_str(&quoted_sheet(name));
     }
     out.push('.');
 }
@@ -161,7 +165,7 @@ fn open_address(reference: &Reference, out: &mut String) -> Result<()> {
         if book.bytes().all(|b| b.is_ascii_digit()) || book.contains([' ', '"', '#', '\\']) {
             return Err(unsupported());
         }
-        out.push_str(&quote_sheet(book));
+        out.push_str(&quoted_sheet(book));
         out.push('#');
     }
     match &reference.target {
@@ -186,7 +190,7 @@ fn open_address(reference: &Reference, out: &mut String) -> Result<()> {
                 out.push_str(name);
             } else {
                 out.push_str("$$");
-                out.push_str(&quote_sheet(name));
+                out.push_str(&quoted_sheet(name));
             }
         }
         Target::Structured(_) => return Err(unsupported()),

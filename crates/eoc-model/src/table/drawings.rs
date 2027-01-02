@@ -1,8 +1,10 @@
 //! Drawings above the cells. The source file keeps them, and this copy only shows them.
 use std::sync::Arc;
 
-use super::{Table, TableError};
-use crate::{CellRange, Chart, Drawing, DrawingStyle, ExtendedChart, Shape, SlideFonts, Theme};
+use super::{Control, Slicer, Table, TableError, Timeline};
+use crate::{
+    CellRange, Chart, Drawing, DrawingStyle, ExtendedChart, ObjectId, Shape, SlideFonts, Theme,
+};
 
 /// A cell and the distance from its leading and top edges.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -46,6 +48,9 @@ pub enum SheetGraphic {
     },
     Chart(Chart),
     Extended(Box<ExtendedChart>),
+    Control(Box<Control>),
+    Slicer(Box<Slicer>),
+    Timeline(Box<Timeline>),
     Unsupported,
 }
 
@@ -63,7 +68,7 @@ pub struct SheetDrawing {
     pub anchor: DrawingAnchor,
     pub follow: DrawingFollow,
     pub graphic: SheetGraphic,
-    /// The colors and fonts that a chart refers to.
+    /// The colors and fonts that a chart, a slicer or a timeline refers to.
     pub theme: Option<Arc<ChartTheme>>,
     /// Cells that a chart names outside its series, or all of them when it has no drawn form.
     pub references: Vec<CellRange>,
@@ -74,6 +79,17 @@ pub struct SheetDrawing {
     /// Shown on screen.
     pub visible: bool,
     pub printed: bool,
+}
+
+impl SheetGraphic {
+    /// The name and the cache of a slicer or timeline.
+    pub fn cached(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Slicer(slicer) => Some((&slicer.name, &slicer.cache)),
+            Self::Timeline(timeline) => Some((&timeline.name, &timeline.cache)),
+            _ => None,
+        }
+    }
 }
 
 impl SheetDrawing {
@@ -98,6 +114,9 @@ impl SheetDrawing {
             SheetGraphic::Extended(chart) => {
                 size_of_val(&**chart) + size_of_val(chart.series.as_slice())
             }
+            SheetGraphic::Control(control) => control.bytes(),
+            SheetGraphic::Slicer(slicer) => size_of::<Slicer>() + slicer.caption.len(),
+            SheetGraphic::Timeline(timeline) => size_of::<Timeline>() + timeline.caption.len(),
             SheetGraphic::Unsupported => 0,
         };
         size_of::<Self>()
@@ -122,13 +141,42 @@ impl Table {
                 SheetGraphic::Extended(chart) => (&[][..], Some(chart)),
                 _ => (&[][..], None),
             };
-            let classic = classic
-                .iter()
-                .flat_map(|series| [Some(series.values), series.categories, series.name_range()]);
+            let classic = classic.iter().flat_map(|series| {
+                let own = [Some(series.values), series.categories, series.name_range()];
+                own.into_iter()
+                    .flatten()
+                    .chain(series.error_ranges())
+                    .map(Some)
+            });
             let extended = extended.into_iter().flat_map(|chart| chart.ranges());
             let named = drawing.references.iter().copied();
             classic.flatten().chain(extended).chain(named)
         })
+    }
+
+    /// Charts that show cells of the old worksheet show the same cells of its copy.
+    pub(crate) fn rebind_drawings(&mut self, old: ObjectId, copy: ObjectId) {
+        let Some(drawings) = &mut self.drawings else {
+            return;
+        };
+        for drawing in Arc::make_mut(drawings) {
+            let named = drawing.references.iter_mut().map(|range| &mut range.table);
+            for table in named.filter(|table| **table == old) {
+                *table = copy;
+            }
+            let SheetGraphic::Chart(chart) = &mut drawing.graphic else {
+                continue;
+            };
+            for series in &mut chart.series {
+                let ranges = [Some(&mut series.values.table)]
+                    .into_iter()
+                    .chain([series.categories.as_mut().map(|range| &mut range.table)])
+                    .chain([series.name_cell.as_mut().map(|at| &mut at.table)]);
+                for table in ranges.flatten().filter(|table| **table == old) {
+                    *table = copy;
+                }
+            }
+        }
     }
 
     pub fn set_drawings(&mut self, drawings: Vec<SheetDrawing>) -> Result<(), TableError> {
@@ -142,7 +190,12 @@ impl Table {
                 DrawingAnchor::Sheet { .. } => true,
             };
             let empty = matches!(&drawing.graphic, SheetGraphic::Shapes { extent, .. } if extent.contains(&0));
-            if !valid || empty {
+            let damaged = match &drawing.graphic {
+                SheetGraphic::Control(control) => !control.is_valid(),
+                SheetGraphic::Slicer(slicer) => !slicer.is_valid(),
+                _ => false,
+            };
+            if !valid || empty || damaged {
                 return Err(TableError::InvalidLayout);
             }
         }

@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use crate::edit::{Axis, Resize};
 use crate::workbook::table;
 use eoc_model::{
-    CellRange, EditTarget, KeptPivot, Model, ModelError, Object, ObjectId, Table, TableError,
+    CellRange, EditTarget, KeptPivot, Model, ModelError, Object, ObjectId, PivotLook, Table,
+    TableError,
 };
 
 #[derive(Clone, Copy)]
@@ -138,7 +139,9 @@ pub(crate) fn resize(
             continue;
         };
         let old = original.pivots();
-        if old.is_empty() || owner != id && !old.iter().any(|p| p.layout.source.table == id) {
+        let looks = original.pivot_looks();
+        let apart = owner != id && !old.iter().any(|p| p.layout.source.table == id);
+        if apart || old.is_empty() && looks.is_empty() {
             continue;
         }
         let mut pivots = old.to_vec();
@@ -159,6 +162,26 @@ pub(crate) fn resize(
             TableError::ResourceLimit => ModelError::ResourceLimit,
             _ => ModelError::InvalidLocation,
         })?;
+        if owner == id {
+            // A report moves as a whole, so its first cell leads the way.
+            let moved = looks.iter().map(|look| {
+                let first = CellRange {
+                    table: id,
+                    first_row: look.first.0,
+                    first_column: look.first.1,
+                    row_count: 1,
+                    column_count: 1,
+                };
+                let to = edit.project(first, false)?;
+                Ok(PivotLook {
+                    first: (to.first_row, to.first_column),
+                    ..look.clone()
+                })
+            });
+            let moved = moved.collect::<Result<Vec<_>, ModelError>>()?;
+            next.set_pivot_looks(moved)
+                .map_err(|_| ModelError::InvalidLocation)?;
+        }
     }
     Ok(kept)
 }

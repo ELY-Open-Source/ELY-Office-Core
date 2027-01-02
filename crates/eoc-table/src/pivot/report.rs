@@ -3,14 +3,17 @@ use std::collections::hash_map::Entry;
 use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
-    CalculatedValue as Value, CellRange, PivotCache, PivotItem, PivotLayout, TableError,
+    CalculatedValue as Value, CellRange, PivotAxis, PivotCache, PivotFunction, PivotItem,
+    PivotLayout, PivotStack, TableError,
 };
 
 use super::aggregate::Aggregate;
 use super::axis::Axis;
+use super::calculated::Calculated;
 use super::form::{self, Frame};
 use super::limit;
 use super::show::Shown;
+use super::stacked;
 use super::{Error, Result, cancelled, charge};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +22,8 @@ pub enum ItemKind {
     /// A row of a report layout that opens a group. It holds the subtotal if that stands on top.
     Heading,
     Subtotal,
+    /// The chosen subtotal of an item of the innermost field, over all items outside it.
+    Across,
     GrandTotal,
 }
 
@@ -26,6 +31,22 @@ pub enum ItemKind {
 pub struct AxisItem {
     pub kind: ItemKind,
     pub path: Vec<PivotItem>,
+    /// The value that a total holds, when the values stand on this axis.
+    pub value: Option<u32>,
+    /// The chosen function of a subtotal. None for those of the values.
+    pub function: Option<PivotFunction>,
+}
+
+/// The function of a total where two lines meet. None leaves the cell empty.
+fn combined(
+    rows: &[Option<PivotFunction>],
+    columns: &[Option<PivotFunction>],
+    (row, column): (usize, usize),
+) -> Option<Option<PivotFunction>> {
+    match (rows[row], columns[column]) {
+        (Some(a), Some(b)) => (a == b).then_some(Some(a)),
+        (a, b) => Some(a.or(b)),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +65,8 @@ pub struct Report {
     pub(super) indents: HashMap<(u32, u32), u32>,
     /// Number formats of the values.
     formats: Vec<Option<String>>,
+    /// Which value each line of the axis holds on which the values stand.
+    stacked: Option<(PivotAxis, Vec<Option<usize>>)>,
 }
 
 impl Report {
@@ -61,7 +84,15 @@ impl Report {
         if row < self.first_data_row || column < self.first_data_column {
             return self.labels.get(&(row, column)).map(String::as_str);
         }
-        let place = (column - self.first_data_column) as usize % self.formats.len().max(1);
+        let (row, column) = (
+            (row - self.first_data_row) as usize,
+            (column - self.first_data_column) as usize,
+        );
+        let place = match &self.stacked {
+            None => column % self.formats.len().max(1),
+            Some((PivotAxis::Rows, lines)) => (*lines.get(row)?)?,
+            Some((_, lines)) => (*lines.get(column)?)?,
+        };
         self.formats.get(place)?.as_deref()
     }
 
@@ -229,8 +260,111 @@ pub fn summarize_until(
     cache: &PivotCache,
     stop: &AtomicBool,
 ) -> Result<Report> {
-    cancelled(stop)?;
+    let plain = side_by_side(layout, cache, stop)?;
+    match layout.stack() {
+        Some(stack) => stacked_report(layout, stack, plain, cache, stop),
+        None => Ok(plain),
+    }
+}
+
+/// The report with its values beside each other, wherever the layout places them.
+pub(crate) fn side_by_side(
+    layout: &PivotLayout,
+    cache: &PivotCache,
+    stop: &AtomicBool,
+) -> Result<Report> {
     layout.validate()?;
+    match layout.stack() {
+        Some(_) => compute(&stacked::beside(layout), cache, stop),
+        None => compute(layout, cache, stop),
+    }
+}
+
+fn stacked_report(
+    layout: &PivotLayout,
+    stack: PivotStack,
+    plain: Report,
+    cache: &PivotCache,
+    stop: &AtomicBool,
+) -> Result<Report> {
+    let captions = stacked::captions(layout)?;
+    let in_rows = stack.axis == PivotAxis::Rows;
+    let (lines, others) = if in_rows {
+        let lines = stacked::lines(&plain.rows, &layout.rows, stack, &captions);
+        (lines, &plain.columns)
+    } else {
+        let lines = stacked::lines(&plain.columns, &layout.columns, stack, &captions);
+        (lines, &plain.rows)
+    };
+    let (items, shown): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
+    let opened = stacked::unstacked(layout);
+    let opened = opened.as_ref().unwrap_or(layout);
+    let (height, width) = if in_rows {
+        (items.len(), others.len())
+    } else {
+        (others.len(), items.len())
+    };
+    let range = output_range(opened, height, width)?;
+    let length = (range.row_count * range.column_count) as usize;
+    let mut budget = 256 * 1024 * 1024;
+    charge(&mut budget, length * size_of::<Value>())?;
+    let (first_data_row, first_data_column) = first_data(opened);
+    let others = others.clone();
+    let (rows, columns) = if in_rows {
+        (items, others)
+    } else {
+        (others, items)
+    };
+    // An empty heading looks like its value, or like the first one outside the values.
+    let place = stack.position as usize;
+    let lines = if in_rows { &rows } else { &columns };
+    let values = shown.iter().zip(lines).map(|(shown, line)| {
+        let named = || {
+            let caption = line.path.get(place)?;
+            captions.iter().position(|own| own == caption)
+        };
+        Some(shown.map_or_else(|| named().unwrap_or(0), |(_, value)| value))
+    });
+    let values: Vec<_> = values.collect();
+    let mut report = Report {
+        range,
+        rows,
+        columns,
+        records: plain.records,
+        measures: 1,
+        first_data_row: first_data_row as u32,
+        first_data_column: first_data_column as u32,
+        cells: vec![Value::Blank; length],
+        labels: HashMap::new(),
+        indents: HashMap::new(),
+        formats: layout.values.iter().map(|v| v.format.clone()).collect(),
+        stacked: Some((stack.axis, values)),
+    };
+    if let Some(texts) = &layout.report {
+        form::labels(&mut report, layout, texts, cache, &mut budget, stop)?;
+    }
+    for (line, shown) in shown.into_iter().enumerate() {
+        cancelled(stop)?;
+        let Some((source, value)) = shown else {
+            continue;
+        };
+        for other in 0..if in_rows { width } else { height } {
+            let (from, to) = if in_rows {
+                ((source, other), (line, other))
+            } else {
+                ((other, source), (other, line))
+            };
+            if let Some(value) = plain.value(from.0, from.1, value) {
+                let (row, column) = (first_data_row + to.0, first_data_column + to.1);
+                report.put(row, column, value.clone(), &mut budget)?;
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn compute(layout: &PivotLayout, cache: &PivotCache, stop: &AtomicBool) -> Result<Report> {
+    cancelled(stop)?;
     if !cache.available() {
         return Err(Error::CacheUnavailable);
     }
@@ -238,6 +372,8 @@ pub fn summarize_until(
         return Err(Error::Table(TableError::InvalidLayout));
     }
     let measures = layout.values.len();
+    let made = Calculated::new(layout, cache.fields())?;
+    let made = made.as_ref();
     let shown = layout.values.iter().any(|value| value.show.is_some());
     let sorted = layout.placed().any(|field| field.by.is_some());
     let limited = layout.limits.iter().any(|l| l.rule.measure().is_some());
@@ -263,7 +399,8 @@ pub fn summarize_until(
             &mut budget,
             stop,
         )?;
-        hidden = limit::hidden(&opened, &rows, &columns, &finished(layout, &buckets));
+        let totals = finished(layout, made, [&rows, &columns], &buckets, &mut budget)?;
+        hidden = limit::hidden(&opened, &rows, &columns, &totals);
     }
     let [mut rows, mut columns] = axes(layout, cache, shown || sorted)?;
     let [above, beside] = hidden;
@@ -278,17 +415,22 @@ pub fn summarize_until(
         stop,
     )?;
     if sorted {
-        let totals = finished(layout, &buckets);
+        let totals = finished(layout, made, [&rows, &columns], &buckets, &mut budget)?;
         let down = limit::weights(layout, true, [&rows, &columns], &totals);
         let across = limit::weights(layout, false, [&columns, &rows], &totals);
         rows.weigh(down);
         columns.weigh(across);
     }
+    let calculated = match made {
+        Some(_) => finished(layout, made, [&rows, &columns], &buckets, &mut budget)?,
+        None => HashMap::new(),
+    };
     let related = if shown {
-        related(layout, &rows, &columns, &buckets, &mut budget, stop)?
+        related(layout, made, [&rows, &columns], &buckets, &mut budget, stop)?
     } else {
         HashMap::new()
     };
+    let functions = [rows.functions().to_vec(), columns.functions().to_vec()];
     let ((rows, row_ids), (columns, column_ids)) = if layout.report.is_some() {
         (
             rows.lines(&layout.rows, true),
@@ -313,6 +455,7 @@ pub fn summarize_until(
         labels: HashMap::new(),
         indents: HashMap::new(),
         formats: layout.values.iter().map(|v| v.format.clone()).collect(),
+        stacked: None,
     };
     match &layout.report {
         Some(texts) => form::labels(&mut report, layout, texts, cache, &mut budget, stop)?,
@@ -323,11 +466,27 @@ pub fn summarize_until(
         let (Some(i), Some(j)) = (row_ids[row], column_ids[column]) else {
             continue;
         };
+        let Some(chosen) = combined(&functions[0], &functions[1], (row, column)) else {
+            continue;
+        };
         let i = report.first_data_row as usize + i;
         let j = report.first_data_column as usize + j * measures;
         for (k, (state, field)) in states.iter().zip(&layout.values).enumerate() {
-            if field.show.is_none() {
-                report.put(i, j + k, state.finish(field.function), &mut budget)?;
+            if field.show.is_none() && (field.field as usize) < cache.fields().len() {
+                let function = chosen.unwrap_or(field.function);
+                report.put(i, j + k, state.finish(function), &mut budget)?;
+            }
+        }
+    }
+    for ((row, column), values) in calculated {
+        let (Some(i), Some(j)) = (row_ids[row], column_ids[column]) else {
+            continue;
+        };
+        let i = report.first_data_row as usize + i;
+        let j = report.first_data_column as usize + j * measures;
+        for (k, (value, field)) in values.into_iter().zip(&layout.values).enumerate() {
+            if field.show.is_none() && field.field as usize >= cache.fields().len() {
+                report.put(i, j + k, value, &mut budget)?;
             }
         }
     }
@@ -376,6 +535,10 @@ fn gather<'a>(
     stop: &AtomicBool,
 ) -> Result<(Buckets<'a>, usize)> {
     let measures = layout.values.len();
+    // A calculated field needs the sum of every source field.
+    let width = cache.fields().len();
+    let made = layout.values.iter().any(|v| v.field as usize >= width);
+    let length = measures + if made { width } else { 0 };
     let mut buckets = HashMap::new();
     let mut work = 256 * 1024 * 1024;
     let mut records = 0;
@@ -410,17 +573,26 @@ fn gather<'a>(
         )?;
         for &row in &rows.selected {
             for &column in &columns.selected {
+                let functions = [rows.functions(), columns.functions()];
+                let Some(chosen) = combined(functions[0], functions[1], (row, column)) else {
+                    continue;
+                };
                 let bucket = match buckets.entry((row, column)) {
                     Entry::Occupied(slot) => slot.into_mut(),
                     Entry::Vacant(slot) => {
-                        charge(budget, 112 + measures * size_of::<Aggregate<'_>>())?;
-                        let mut states = Vec::with_capacity(measures);
-                        states.resize_with(measures, Aggregate::default);
+                        charge(budget, 112 + length * size_of::<Aggregate<'_>>())?;
+                        let mut states = Vec::with_capacity(length);
+                        states.resize_with(length, Aggregate::default);
                         slot.insert(states)
                     }
                 };
                 for (state, field) in bucket.iter_mut().zip(&layout.values) {
-                    state.add(field.function, &record[field.field as usize]);
+                    if let Some(item) = record.get(field.field as usize) {
+                        state.add(chosen.unwrap_or(field.function), item);
+                    }
+                }
+                for (state, item) in bucket.iter_mut().skip(measures).zip(record) {
+                    state.add(PivotFunction::Sum, item);
                 }
             }
         }
@@ -428,22 +600,59 @@ fn gather<'a>(
     Ok((buckets, records))
 }
 
-fn finished(layout: &PivotLayout, buckets: &Buckets<'_>) -> HashMap<(usize, usize), Vec<Value>> {
-    buckets
+/// The values of every total. Calculated ones also exist where there are no records.
+fn finished(
+    layout: &PivotLayout,
+    made: Option<&Calculated>,
+    [rows, columns]: [&Axis<'_>; 2],
+    buckets: &Buckets<'_>,
+    budget: &mut usize,
+) -> Result<HashMap<(usize, usize), Vec<Value>>> {
+    let chosen = |key| combined(rows.functions(), columns.functions(), key);
+    let value = |states: &[Aggregate<'_>], chosen: Option<PivotFunction>| {
+        let own = states.iter().zip(&layout.values);
+        let mut values: Vec<_> = own
+            .map(|(state, v)| state.finish(chosen.unwrap_or(v.function)))
+            .collect();
+        if let Some(made) = made {
+            let sums = states.iter().skip(layout.values.len());
+            let sums: Vec<_> = sums.map(|sum| sum.finish(PivotFunction::Sum)).collect();
+            let own = made.values(&sums);
+            for (value, measure) in values.iter_mut().zip(&layout.values) {
+                if let Some(place) = made.place(measure.field) {
+                    value.clone_from(&own[place]);
+                }
+            }
+        }
+        values
+    };
+    let mut result: HashMap<_, _> = buckets
         .iter()
-        .map(|(&key, states)| {
-            let states = states.iter().zip(&layout.values);
-            let values = states.map(|(state, field)| state.finish(field.function));
-            (key, values.collect())
-        })
-        .collect()
+        .filter_map(|(&key, states)| Some((key, value(states, chosen(key)?))))
+        .collect();
+    if made.is_some() {
+        let cells = rows.len() * columns.len();
+        charge(
+            budget,
+            cells * (64 + layout.values.len() * size_of::<Value>()),
+        )?;
+        let mut states = Vec::new();
+        states.resize_with(layout.values.len(), Aggregate::default);
+        let empty = value(&states, None);
+        for key in (0..rows.len()).flat_map(|i| (0..columns.len()).map(move |j| (i, j))) {
+            if chosen(key).is_some() {
+                result.entry(key).or_insert_with(|| empty.clone());
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// The cells of the values that are shown in relation to others, by line, column and measure.
 fn related(
     layout: &PivotLayout,
-    rows: &Axis<'_>,
-    columns: &Axis<'_>,
+    made: Option<&Calculated>,
+    [rows, columns]: [&Axis<'_>; 2],
     buckets: &Buckets<'_>,
     budget: &mut usize,
     stop: &AtomicBool,
@@ -452,7 +661,7 @@ fn related(
         budget,
         buckets.len() * layout.values.len() * size_of::<Value>(),
     )?;
-    let values = finished(layout, buckets);
+    let values = finished(layout, made, [rows, columns], buckets, budget)?;
     let (down, _) = rows.lines(&layout.rows, true);
     let (across, _) = columns.lines(&layout.columns, false);
     let mut shown = Shown::new(layout, rows, columns, &values);
@@ -465,7 +674,10 @@ fn related(
                 continue;
             }
             for (j, column) in across.iter().enumerate() {
-                let value = shown.cell(show, k, &row.path, &column.path);
+                let value = match rows.total(row) {
+                    Some(own) => shown.chosen(show, k, own, &column.path),
+                    None => shown.cell(show, k, &row.path, &column.path),
+                };
                 if value != Value::Blank {
                     charge(budget, 64 + size_of::<Value>())?;
                     cells.insert((i, j, k), value);
@@ -479,5 +691,5 @@ fn related(
 /// Whether a heading holds the subtotal of its group.
 fn headed(layout: &PivotLayout, heading: &AxisItem) -> bool {
     let field = &layout.rows[heading.path.len() - 1];
-    field.subtotal && field.subtotal_top
+    field.subtotal && field.subtotal_top && field.totals.len() < 2
 }

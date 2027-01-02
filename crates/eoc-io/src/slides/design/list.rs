@@ -127,8 +127,8 @@ impl Decoder {
                     suffix: ListSuffix::Tab,
                     alignment: None,
                     tab: None,
-                    indent: flow.start.unwrap_or(0),
-                    first_line: flow.first_line.unwrap_or(0),
+                    indent: flow.start,
+                    first_line: flow.first_line,
                 }]
                 .into(),
             });
@@ -258,8 +258,8 @@ pub(super) fn bullet(flow: &ParagraphFlow, level: u8) -> Result<String> {
         || item.suffix != ListSuffix::Tab
         || item.alignment.is_some()
         || item.tab.is_some()
-        || item.indent != flow.start.unwrap_or(0)
-        || item.first_line != flow.first_line.unwrap_or(0)
+        || item.indent.unwrap_or(0) != flow.start.unwrap_or(0)
+        || item.first_line.unwrap_or(0) != flow.first_line.unwrap_or(0)
     {
         return Err(Error::Unrepresentable);
     }

@@ -29,6 +29,15 @@ pub(super) fn calls(name: &str) -> bool {
     )
 }
 
+/// How many values one of these functions hands to the function it calls.
+pub(super) fn handed(name: &str, count: usize) -> usize {
+    match name {
+        "MAP" => count - 1,
+        "MAKEARRAY" | "REDUCE" | "SCAN" => 2,
+        _ => 1,
+    }
+}
+
 /// Where a function with some number of arguments expects another function.
 pub(crate) fn callback(name: &str, count: usize) -> Option<usize> {
     if calls(name) {
@@ -65,6 +74,7 @@ enum Kind {
     Corners,
 }
 
+#[derive(Clone)]
 pub(super) enum Callee {
     Lambda(Closure),
     Function(String),
@@ -74,12 +84,14 @@ pub(super) struct Each {
     kind: Kind,
     pub callee: Callee,
     inputs: Vec<Operand>,
+    /// Functions that stand in the first array.
+    given: Vec<Callee>,
     /// The parts to visit, row by row.
     parts: Shape,
     index: usize,
     /// The size of each array for `Corners`, or its error.
     sizes: Vec<std::result::Result<(), Value>>,
-    total: Option<Operand>,
+    total: Option<Item>,
     out: Option<Grid>,
     site: u64,
     /// Where the names bound by one call begin.
@@ -88,8 +100,8 @@ pub(super) struct Each {
 }
 
 pub(super) enum Step {
-    Done(Operand),
-    Call(Vec<Operand>),
+    Done(Item),
+    Call(Vec<Item>),
 }
 
 fn invalid() -> Operand {
@@ -119,12 +131,43 @@ impl Engine<'_> {
             Some(Item::Function(name)) => Some(Callee::Function(name)),
             _ => None,
         };
-        let mut inputs: Vec<_> = items.into_iter().map(Item::data).collect();
         let mut total = None;
         if matches!(kind, Kind::Reduce | Kind::Scan) {
-            let first = inputs.remove(0);
-            total = (!matches!(first, Operand::Missing)).then_some(first);
+            let first = items.remove(0);
+            total = (!matches!(first, Item::Data(Operand::Missing))).then_some(first);
         }
+        let mut given = Vec::new();
+        if let Some(first) = items
+            .first_mut()
+            .filter(|item| !matches!(item, Item::Data(_)))
+        {
+            let single = match kind {
+                Kind::Map => Operand::Scalar(number(0.0)),
+                Kind::Rows | Kind::Columns => Operand::Array(Grid::one(error("#VALUE!"))),
+                _ => invalid(),
+            };
+            let value = match std::mem::replace(first, Item::Data(Operand::Missing)) {
+                Item::Functions(bundle) => {
+                    let grid = bundle.grid();
+                    if matches!(kind, Kind::Map | Kind::Reduce | Kind::Scan) {
+                        given.extend(bundle.list.into_iter().map(|(_, callee)| callee));
+                    }
+                    Operand::Array(grid)
+                }
+                Item::Lambda(closure) if kind == Kind::Map => {
+                    given.push(Callee::Lambda(closure));
+                    single
+                }
+                Item::Function(name) if kind == Kind::Map => {
+                    given.push(Callee::Function(name));
+                    single
+                }
+                _ => single,
+            };
+            *first = Item::Data(value);
+        }
+        let read = |(index, item): (usize, Item)| item.read_by(name, index);
+        let inputs: Vec<_> = items.into_iter().enumerate().map(read).collect();
         let mut sizes = Vec::new();
         let parts = if kind == Kind::Make {
             let shape = inputs
@@ -198,6 +241,7 @@ impl Engine<'_> {
             kind,
             callee,
             inputs,
+            given,
             parts,
             index: 0,
             sizes,
@@ -276,8 +320,8 @@ impl Engine<'_> {
             self.steps(1)?;
             if each.index >= count {
                 return Ok(Step::Done(match each.out.take() {
-                    Some(grid) => grid.result(),
-                    None => each.total.take().unwrap_or(Operand::Missing),
+                    Some(grid) => Item::Data(Operand::Array(grid)),
+                    None => each.total.take().unwrap_or(Item::Data(Operand::Missing)),
                 }));
             }
             let row = (each.index / each.parts.columns as usize) as u32;
@@ -285,13 +329,15 @@ impl Engine<'_> {
             let mut arguments = Vec::with_capacity(each.inputs.len() + 1);
             let refused = match each.kind {
                 Kind::Make => {
-                    arguments.push(Operand::Scalar(number(f64::from(row) + 1.0)));
-                    arguments.push(Operand::Scalar(number(f64::from(column) + 1.0)));
+                    for place in [row, column] {
+                        let place = number(f64::from(place) + 1.0);
+                        arguments.push(Item::Data(Operand::Scalar(place)));
+                    }
                     return Ok(Step::Call(arguments));
                 }
                 Kind::Corners => {
                     if each.sizes[each.index].is_ok() {
-                        let first = || Operand::Scalar(number(1.0));
+                        let first = || Item::Data(Operand::Scalar(number(1.0)));
                         return Ok(Step::Call(vec![first(), first()]));
                     }
                     each.sizes[each.index].clone().err()
@@ -324,12 +370,21 @@ impl Engine<'_> {
                     _ => Shape::ONE,
                 };
                 let part = self.part(input, row, column, shape)?;
-                arguments.push(match part {
+                arguments.push(Item::Data(match part {
                     Operand::Array(mut grid) if shape.single() && !lines => {
                         Operand::Scalar(grid.values.remove(0))
                     }
                     part => part,
-                });
+                }));
+            }
+            let function = match each.given.as_slice() {
+                [only] => Some(only),
+                given => given.get(each.index),
+            };
+            match function {
+                Some(Callee::Lambda(closure)) => arguments[0] = Item::Lambda(*closure),
+                Some(Callee::Function(name)) => arguments[0] = Item::Function(name.clone()),
+                None => {}
             }
             if !matches!(each.kind, Kind::Reduce | Kind::Scan) {
                 return Ok(Step::Call(arguments));
@@ -340,32 +395,38 @@ impl Engine<'_> {
             }
             // Without a start value the first element takes its place.
             let first = arguments.pop().ok_or(EvalError::Limit)?;
-            if let Some(stop) = self.collect(each, Item::Data(first))? {
+            if let Some(stop) = self.collect(each, first)? {
                 return Ok(Step::Done(stop));
             }
             let last = each.out.as_ref().and_then(|out| out.values.last());
             if matches!(last, Some(Value::Blank)) {
                 // SCAN hands an empty first cell on like an argument that was left out.
-                each.total = Some(Operand::Missing);
+                each.total = Some(Item::Data(Operand::Missing));
             }
             each.index += 1;
         }
     }
 
     /// Keep one result. An array has no place in a cell of the result and ends the loop.
-    fn collect(&mut self, each: &mut Each, result: Item) -> Result<Option<Operand>> {
-        let mut result = match result {
-            Item::Data(data) => data,
-            _ => Operand::error("#CALC!"),
-        };
+    fn collect(&mut self, each: &mut Each, result: Item) -> Result<Option<Item>> {
         if each.kind == Kind::Reduce {
             each.total = Some(result);
             return Ok(None);
         }
+        let mut result = match result {
+            Item::Data(data) => data,
+            function => {
+                if let Some(out) = &mut each.out {
+                    out.values.push(error("#CALC!"));
+                }
+                each.total = Some(function);
+                return Ok(None);
+            }
+        };
         if !result.shape().single() || matches!(&result, Operand::Areas(areas) if areas.len() != 1)
         {
             if each.kind != Kind::Corners {
-                return Ok(Some(Operand::error("#CALC!")));
+                return Ok(Some(Item::Data(Operand::error("#CALC!"))));
             }
             result = Operand::error("#CALC!");
         }
@@ -374,7 +435,7 @@ impl Engine<'_> {
             self.charge(text.len())?;
         }
         if each.kind == Kind::Scan {
-            each.total = Some(Operand::Scalar(value.clone()));
+            each.total = Some(Item::Data(Operand::Scalar(value.clone())));
         }
         if let Some(out) = &mut each.out {
             out.values.push(value);
@@ -387,26 +448,4 @@ impl Each {
     pub(super) fn site(&self) -> u64 {
         call::position(self.site, self.index as u64)
     }
-}
-
-/// Functions that the evaluator does not call like others cannot stand for a LAMBDA.
-pub(crate) fn named(name: &str) -> bool {
-    !calls(name)
-        && super::tables::calculation(name).is_none()
-        && !matches!(
-            name,
-            "LET"
-                | "LAMBDA"
-                | "IF"
-                | "IFERROR"
-                | "IFNA"
-                | "IFS"
-                | "SWITCH"
-                | "CHOOSE"
-                | "XLOOKUP"
-                | "FILTER"
-                | "INDIRECT"
-                | "ISOMITTED"
-        )
-        && (0..=254).any(|count| matches!(call::arity(name, count), Ok(true)))
 }

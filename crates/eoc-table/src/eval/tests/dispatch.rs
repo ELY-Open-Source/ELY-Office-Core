@@ -464,3 +464,20 @@ fn array_xlookup_searches_once_and_charges_the_selected_fallback_once() {
     );
     assert_eq!(calculate(4, &mut Vec::new()), Err(EvalError::Limit));
 }
+
+// Measured in Excel 16.0.20625.
+#[test]
+fn text_after_reports_the_first_argument_that_it_cannot_read() {
+    let (model, at) = book();
+    for (source, expected) in [
+        (r#"=TEXTAFTER("日-本",,2,"x",#N/A)"#, "#VALUE!"),
+        (r#"=TEXTBEFORE("",1/0,2,"x",1,0)"#, "#DIV/0!"),
+        (r#"=TEXTBEFORE("日-本",#N/A,3,-1,FALSE,0)"#, "#N/A"),
+    ] {
+        assert_eq!(
+            run(&model, at, source).unwrap().values,
+            [Error(expected.into())],
+            "{source}"
+        );
+    }
+}

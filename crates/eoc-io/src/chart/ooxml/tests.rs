@@ -1,7 +1,8 @@
 use eoc_model::{
-    Axes, Axis, AxisLook, Cell, CellAddress, CellRange, Chart, ChartKind, ChartLine, DataLabels,
-    Document, LegendPosition, Model, ModelError, Object, ObjectId, Series, Table, TickMark,
-    Trendline,
+    Axes, Axis, AxisLook, BarShape, Cell, CellAddress, CellRange, Chart, ChartKind, ChartLine,
+    DataLabels, DataTable, Document, ErrorAmount, ErrorBars, ErrorSides, ErrorSource,
+    LegendPosition, Model, ModelError, Object, ObjectId, Scalar, Series, Stacking, Table, TickMark,
+    Trendline, View3d,
 };
 
 use super::*;
@@ -69,6 +70,201 @@ fn axes(first: &str, second: &str) -> Axes {
             ..Axis::default()
         },
     }
+}
+
+#[test]
+fn the_table_of_values_roundtrips_with_its_borders_and_keys() -> Result<()> {
+    for on in [true, false] {
+        let (mut model, source) = fixture()?;
+        let sheets = [(source, "1")];
+        let mut chart = Chart::new("1".into(), vec![series(source, Column)]);
+        chart.look.table = Some(DataTable {
+            horizontal: on,
+            vertical: !on,
+            outline: on,
+            keys: !on,
+            ..DataTable::default()
+        });
+        let id = model.insert(Object::Chart(chart.clone()))?;
+        let snapshot = Document::new(model)?.snapshot()?;
+        let xml = write_ooxml(&snapshot, id, &sheets, Transitional, None)?;
+        assert_eq!(xml.matches("<c:dTable>").count(), 1);
+        assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+    }
+    Ok(())
+}
+
+#[test]
+fn error_bars_roundtrip_and_may_lack_amounts_of_their_own() -> Result<()> {
+    let ten = Scalar::new(10.)?;
+    let bars = |across, sides, amount, capped| ErrorBars {
+        across,
+        sides,
+        amount,
+        capped,
+        line: None,
+    };
+    for (kind, errors) in [
+        (
+            Column,
+            vec![bars(false, ErrorSides::Both, ErrorAmount::Fixed(ten), true)],
+        ),
+        (
+            Bar,
+            vec![bars(
+                false,
+                ErrorSides::Plus,
+                ErrorAmount::Percent(ten),
+                false,
+            )],
+        ),
+        (
+            Line,
+            vec![bars(false, ErrorSides::Minus, ErrorAmount::Standard, true)],
+        ),
+        (
+            Scatter,
+            vec![
+                bars(true, ErrorSides::Both, ErrorAmount::Deviations(ten), true),
+                bars(false, ErrorSides::Both, ErrorAmount::Fixed(ten), true),
+            ],
+        ),
+    ] {
+        let (mut model, source) = fixture()?;
+        let sheets = [(source, "1")];
+        let mut item = series(source, kind);
+        item.look.errors = errors;
+        let chart = Chart::new("1".into(), vec![item]);
+        let id = model.insert(Object::Chart(chart.clone()))?;
+        let snapshot = Document::new(model)?.snapshot()?;
+        let xml = write_ooxml(&snapshot, id, &sheets, Transitional, None)?;
+        assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+        let first = xml.find("<c:errValType").ok_or(Error::InvalidXml)?;
+        let end = first + xml[first..].find("/>").ok_or(Error::InvalidXml)?;
+        let custom = format!(
+            r#"{}<c:errValType val="cust"{}"#,
+            &xml[..first],
+            &xml[end..]
+        );
+        // Excel writes this form for a range with a blank cell.
+        let mut bare = chart.clone();
+        bare.series[0].look.errors[0].amount = ErrorAmount::Own {
+            plus: None,
+            minus: None,
+        };
+        assert_eq!(read_ooxml(&custom, &sheets)?, bare);
+    }
+    let (_, source) = fixture()?;
+    let mut twice = series(source, Column);
+    twice.look.errors = vec![bars(false, ErrorSides::Both, ErrorAmount::Standard, true); 2];
+    let twice = Chart::new("1".into(), vec![twice]);
+    assert_eq!(twice.validate(), Err(ModelError::InvalidChart));
+    Ok(())
+}
+
+#[test]
+fn amounts_from_cells_and_lists_roundtrip_and_follow_their_cells() -> Result<()> {
+    let (mut model, source) = fixture()?;
+    let sheets = [(source, "1")];
+    let two = Scalar::new(2.)?;
+    let own = |plus, minus| ErrorBars {
+        across: false,
+        sides: ErrorSides::Both,
+        amount: ErrorAmount::Own { plus, minus },
+        capped: true,
+        line: None,
+    };
+    let cells = ErrorSource::Cells(range(source, 2));
+    let list = ErrorSource::List(vec![Some(two), None, Some(two)]);
+    let mut item = series(source, Column);
+    item.look.errors = vec![own(Some(cells), Some(list))];
+    let chart = Chart::new("1".into(), vec![item]);
+    let id = model.insert(Object::Chart(chart.clone()))?;
+    let doc = Document::new(model)?;
+    let before = doc.snapshot()?;
+    let known = before.chart_data(id)?.series;
+    for class in [Strict, Transitional] {
+        let xml = write_ooxml(&before, id, &sheets, class, None)?;
+        assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+        let plus = r#"<c:plus><c:numRef><c:f>&apos;1&apos;!$C$2:$C$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>4</c:v></c:pt>"#;
+        let minus = r#"<c:minus><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>2</c:v></c:pt></c:numLit></c:minus>"#;
+        assert!(xml.contains(plus) && xml.contains(minus), "{xml}");
+
+        // A changed amount reaches its stored point, and the list keeps the form of the file.
+        let noted = xml.replace(minus, &minus.replace("General", "0.0"));
+        assert_ne!(noted, xml);
+        let mut data = known.clone();
+        data[0].errors[0][0][0] = Some(8.);
+        let target = Target {
+            before: &sheets,
+            sheets: &sheets,
+            class,
+            relation: None,
+        };
+        let pair = ((&chart, Some(&known[..])), (&chart, &data[..]));
+        let patched = patch(&noted, pair.0, pair.1, &target)?;
+        let value = |n| plus.replace("<c:v>4</c:v>", &format!("<c:v>{n}</c:v>"));
+        assert_eq!(patched, noted.replace(plus, &value(8)));
+
+        // Amounts from another workbook stay in the file and are named.
+        let far = xml.replace("&apos;1&apos;!$C$2:$C$4", "[1]Far!$C$2:$C$4");
+        assert_ne!(far, xml);
+        let notes = Notes::default();
+        let mut rest = chart.clone();
+        rest.series[0].look.errors.clear();
+        assert_eq!(read_bound(&far, &sheets, None, &notes)?, rest);
+        assert!(!notes.visible().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn bodies_their_view_and_the_names_of_their_rows_roundtrip() -> Result<()> {
+    let view = View3d {
+        elevation: -10,
+        rotation: 340,
+        height: Some(75),
+        depth: 200,
+        right_angled: true,
+        gap_depth: Some(80),
+        ..View3d::default()
+    };
+    for (kind, stacking, rows, shape) in [
+        (Column, Stacking::None, false, BarShape::Box),
+        (Column, Stacking::None, true, BarShape::Cylinder),
+        (Column, Stacking::Percent, false, BarShape::ConeToMax),
+        (Bar, Stacking::None, false, BarShape::Pyramid),
+        (Bar, Stacking::Stacked, false, BarShape::Cone),
+        (Bar, Stacking::Percent, false, BarShape::PyramidToMax),
+    ] {
+        let (mut model, source) = fixture()?;
+        let sheets = [(source, "1")];
+        let mut item = series(source, kind);
+        item.stacking = stacking;
+        item.look.solid = Some(shape);
+        let mut chart = Chart::new("1".into(), vec![item]);
+        chart.look.view = Some(View3d { rows, ..view });
+        chart.look.rows_axis = rows.then(|| Axis {
+            hidden: true,
+            ..Axis::default()
+        });
+        let id = model.insert(Object::Chart(chart.clone()))?;
+        let snapshot = Document::new(model)?.snapshot()?;
+        let xml = write_ooxml(&snapshot, id, &sheets, Transitional, None)?;
+        let doc = parse(&xml)?;
+        let count = |name| {
+            let named = |n: &roxmltree::Node<'_, '_>| n.tag_name().name() == name;
+            doc.descendants().filter(named).count()
+        };
+        assert_eq!((count("bar3DChart"), count("barChart")), (1, 0));
+        // Each axis states its own identifier once, and the group names all of them.
+        assert_eq!(count("axId"), if rows { 6 } else { 4 });
+        assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+        let seen = xml.replace(r#"<c:rAngAx val="1"/>"#, r#"<c:rAngAx val="0"/>"#);
+        assert_ne!(seen, xml);
+        assert_eq!(read_ooxml(&seen, &sheets), Err(Error::Unsupported));
+    }
+    Ok(())
 }
 
 #[test]
@@ -520,10 +716,51 @@ fn category_levels_keep_their_groups_when_a_row_is_hidden() -> Result<()> {
     for class in [Strict, Transitional] {
         let xml = write_ooxml(&snapshot, id, &sheets, class, None)?;
         assert!(xml.replace("&apos;", "'").contains(
-            r#"<c:cat><c:multiLvlStrRef><c:f>'Sheet1'!$A$1:$B$5</c:f><c:multiLvlStrCache><c:ptCount val="4"/><c:lvl><c:pt idx="0"><c:v>a</c:v></c:pt><c:pt idx="1"><c:v>b</c:v></c:pt><c:pt idx="2"><c:v>b</c:v></c:pt><c:pt idx="3"><c:v>c</c:v></c:pt></c:lvl><c:lvl><c:pt idx="0"><c:v>North</c:v></c:pt></c:lvl>"#
+            r#"<c:cat><c:multiLvlStrRef><c:f>Sheet1!$A$1:$B$5</c:f><c:multiLvlStrCache><c:ptCount val="4"/><c:lvl><c:pt idx="0"><c:v>a</c:v></c:pt><c:pt idx="1"><c:v>b</c:v></c:pt><c:pt idx="2"><c:v>b</c:v></c:pt><c:pt idx="3"><c:v>c</c:v></c:pt></c:lvl><c:lvl><c:pt idx="0"><c:v>North</c:v></c:pt></c:lvl>"#
         ));
         // An empty title element stays automatic with several series as well.
         assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+    }
+    Ok(())
+}
+
+#[test]
+fn places_of_points_with_a_text_are_stored_as_text_and_a_missing_error_stays() -> Result<()> {
+    let (mut model, source) = fixture()?;
+    let sheets = [(source, "1")];
+    let Object::Table(table) = model.object(source)? else {
+        unreachable!()
+    };
+    let mut table = table.clone();
+    table.set(2, 0, cell("text"))?;
+    model.replace(source, Object::Table(table))?;
+    let chart = Chart::new("1".into(), vec![series(source, Scatter)]);
+    let id = model.insert(Object::Chart(chart.clone()))?;
+    let snapshot = Document::new(model)?.snapshot()?;
+    let data = snapshot.chart_data(id)?.series;
+    for class in [Strict, Transitional] {
+        let xml = write_ooxml(&snapshot, id, &sheets, class, None)?;
+        assert_eq!(xml.matches("<c:xVal><c:strRef>").count(), 1);
+        assert!(xml.contains("<c:v>text</c:v>"));
+        assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+        // The second value is blank here, and Excel would have written an error there.
+        let point = r#"<c:pt idx="2"><c:v>16</c:v></c:pt>"#;
+        let stored = xml.replace(
+            point,
+            &format!(r#"<c:pt idx="1"><c:v>#N/A</c:v></c:pt>{point}"#),
+        );
+        assert_ne!(stored, xml);
+        let target = Target {
+            before: &sheets,
+            sheets: &sheets,
+            class,
+            relation: None,
+        };
+        let mut titled = chart.clone();
+        titled.title = "2".into();
+        let pair = ((&chart, Some(&data[..])), (&titled, &data[..]));
+        let patched = patch(&stored, pair.0, pair.1, &target)?;
+        assert_eq!(patched.replace("<a:t>2</a:t>", "<a:t>1</a:t>"), stored);
     }
     Ok(())
 }

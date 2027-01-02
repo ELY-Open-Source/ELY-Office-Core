@@ -132,8 +132,10 @@ impl Grouping {
         let bad = Error::Grouping(field.field);
         let texts = field.texts.as_ref().ok_or(bad)?;
         let mut range: Option<(f64, f64)> = None;
+        let mut whole = true;
         for value in values {
             let n = value.as_number().ok_or(bad)?;
+            whole &= n.fract() == 0.;
             range = Some(range.map_or((n, n), |(low, high)| (low.min(n), high.max(n))));
         }
         let (low, high) = range.ok_or(bad)?;
@@ -143,7 +145,7 @@ impl Grouping {
             Some(PivotGroup::Numbers { step, .. }) => {
                 let step = step.as_number().ok_or(bad)?;
                 let last = limit(&texts.last).unwrap_or(high);
-                Self::numbers(first, last, step).ok_or(bad)?
+                Self::numbers(first, last, step, whole).ok_or(bad)?
             }
             Some(PivotGroup::Date { period, excel1904 }) => {
                 let system = if *excel1904 {
@@ -172,7 +174,8 @@ impl Grouping {
         Some(keys)
     }
 
-    fn numbers(first: f64, last: f64, step: f64) -> Option<Result<Self>> {
+    /// Groups of whole values end before the next one starts: 2-6, 7-12. Others share their edges.
+    fn numbers(first: f64, last: f64, step: f64, whole: bool) -> Option<Result<Self>> {
         let ratio = (last - first) / step;
         let exact = (ratio - ratio.round()).abs() <= 4. * f64::EPSILON * ratio.abs();
         let count = if exact { ratio.round() } else { ratio.ceil() }.max(1.);
@@ -180,7 +183,7 @@ impl Grouping {
             return None;
         }
         let edge = |index: f64| index.mul_add(step, first);
-        let whole = first.fract() == 0. && step.fract() == 0. && last.fract() == 0.;
+        let whole = whole && first.fract() == 0. && step.fract() == 0. && last.fract() == 0.;
         let count = count as u32;
         let above = edge(f64::from(count));
         let mut labels = vec![format!("<{first}")];

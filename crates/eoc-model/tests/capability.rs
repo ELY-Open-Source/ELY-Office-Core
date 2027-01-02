@@ -691,3 +691,32 @@ fn only_an_update_passes_the_lock_on_generated_text() -> Result<(), ModelError> 
     assert_eq!(typed(shorter.version(), last), refused(last));
     Ok(())
 }
+
+#[test]
+fn a_copy_for_a_new_file_changes_what_the_original_only_keeps() -> Result<(), ModelError> {
+    let mut model = Model::default();
+    let kept = model.insert(Object::Paragraph("a".into()))?;
+    let locked = model.insert(Object::Paragraph("b".into()))?;
+    model.report(DiagnosticKind::UnsupportedObject, Location::Object(kept))?;
+    model.report(DiagnosticKind::ProtectedRegion, Location::Object(locked))?;
+    let source = Document::new(model)?.snapshot()?;
+    let change = |snapshot: &eoc_model::Snapshot, id| {
+        snapshot.preview_edit(|tx| tx.replace(id, Object::Paragraph("c".into())))
+    };
+    assert!(change(&source, kept).is_err());
+    let copy = source.for_new_file()?;
+    assert_ne!(copy.content_id(), source.content_id());
+    let changed = change(&copy, kept)?;
+    assert_eq!(
+        changed.model().object(kept)?,
+        &Object::Paragraph("c".into())
+    );
+    assert!(change(&copy, locked).is_err());
+    assert!(change(&source, kept).is_err());
+
+    let mut model = Model::default();
+    model.report(DiagnosticKind::Loading, Location::Document)?;
+    let (loading, _loader) = Document::begin_load(model, false)?;
+    assert!(loading.snapshot()?.for_new_file().is_err());
+    Ok(())
+}

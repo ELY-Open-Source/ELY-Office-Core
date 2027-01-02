@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use eoc_model::{
     CellValue, Model, Object, StructuredColumn, StructuredTable, Table, TableAppearance,
-    TableTotal, TotalFunction,
+    TableTotal, TotalFunction, format::DateSystem,
 };
 use roxmltree::Node;
 
@@ -166,6 +166,7 @@ pub(super) fn read(
     path: &str,
     sheet: Node<'_, '_>,
     table: &mut Table,
+    system: DateSystem,
     remaining: &mut usize,
 ) -> Result<()> {
     let Some(parts) = child(sheet, "tableParts")? else {
@@ -194,11 +195,10 @@ pub(super) fn read(
         if t.filter {
             filters::read(
                 node,
-                t.rows.start,
-                t.first_column,
-                t.data_rows().end - 1,
-                t.column_range().end - 1,
+                [t.rows.start, t.data_rows().end - 1],
+                [t.first_column, t.column_range().end - 1],
                 table,
+                system,
             )?;
         }
         tables.push(t);

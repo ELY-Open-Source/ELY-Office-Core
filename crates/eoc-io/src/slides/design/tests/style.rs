@@ -375,3 +375,108 @@ fn preset_patterns_are_read_with_their_colors_and_unknown_ones_are_reported() ->
     assert_eq!(saved.text(SLIDE)?, parts.text(SLIDE)?);
     Ok(())
 }
+
+#[test]
+fn a_text_box_keeps_the_outline_that_its_file_defines() -> Result<()> {
+    let point = |x: &str, y: &str| format!(r#"<a:pt x="{x}" y="{y}"/>"#);
+    let custom = |operator: &str| {
+        format!(
+            r#"<a:custGeom><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst><a:gdLst><a:gd name="x1" fmla="{operator} w adj 100000"/></a:gdLst><a:ahLst/><a:cxnLst><a:cxn ang="0"><a:pos x="x1" y="t"/></a:cxn></a:cxnLst><a:rect l="x1" t="t" r="r" b="b"/><a:pathLst><a:path><a:moveTo>{}</a:moveTo><a:lnTo>{}</a:lnTo><a:arcTo wR="wd2" hR="hd2" stAng="0" swAng="cd4"/><a:close/></a:path><a:path w="2" h="2" fill="none" stroke="0"><a:moveTo>{}</a:moveTo><a:lnTo>{}</a:lnTo></a:path></a:pathLst></a:custGeom>"#,
+            point("x1", "t"),
+            point("r", "vc"),
+            point("0", "0"),
+            point("2", "1"),
+        )
+    };
+    let plain = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let shapes = shape(2, "", STYLE, "").replace(plain, &custom("*/"))
+        + &shape(3, "", STYLE, "").replace(plain, &custom("log"));
+    let parts = deck(&shapes)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let start = doc.snapshot()?;
+    let model = start.model();
+    let [first, second] = model.order() else {
+        panic!()
+    };
+    let form = model.effective_box(*first)?.style.form.unwrap();
+    let layout = form.layout([1_270_000, 635_000]).unwrap();
+    assert_eq!(layout.text, [317_500, 0, 1_270_000, 635_000]);
+    assert_eq!(layout.sites, [[317_500, 0]]);
+    let [body, line] = layout.parts.as_slice() else {
+        panic!()
+    };
+    assert!(body.stroked && !line.stroked && line.shade == eoc_model::FormShade::None);
+    use eoc_model::Segment::{Close, Cubic, Line, Move};
+    let [Move(a), Line(b), Cubic(.., c), Close] = body.path.segments[..] else {
+        panic!("{:?}", body.path)
+    };
+    assert_eq!(
+        [a, b, c],
+        [[317_500, 0], [1_270_000, 317_500], [635_000, 635_000]]
+    );
+    assert_eq!(
+        line.path.segments,
+        [Move([0, 0]), Line([1_270_000, 317_500])]
+    );
+    // An outline with a formula that is not known is reported, and the box keeps its frame.
+    assert_eq!(model.effective_box(*second)?.style.form, None);
+    let unread: Vec<_> = model
+        .diagnostics()
+        .map(|d| (d.kind, d.location.object()))
+        .collect();
+    assert_eq!(unread, [(DiagnosticKind::UnsupportedObject, Some(*second))]);
+    let saved = Parts::read(&package.encode(&start)?)?;
+    assert_eq!(saved.text(SLIDE)?, parts.text(SLIDE)?);
+    Ok(())
+}
+
+#[test]
+fn an_outline_can_be_given_taken_and_is_named_when_its_preset_is_not_drawn() -> Result<()> {
+    let plain = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let own = r#"<a:custGeom><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst><a:gdLst><a:gd name="x1" fmla="*/ w adj 100000"/></a:gdLst><a:ahLst/><a:cxnLst/><a:rect l="x1" t="t" r="r" b="b"/><a:pathLst><a:path w="0" h="9" fill="darkenLess" stroke="0"><a:moveTo><a:pt x="x1" y="0"/></a:moveTo><a:cubicBezTo><a:pt x="1" y="2"/><a:pt x="3" y="4"/><a:pt x="5" y="6"/></a:cubicBezTo><a:quadBezTo><a:pt x="7" y="8"/><a:pt x="r" y="9"/></a:quadBezTo><a:arcTo wR="wd2" hR="4" stAng="cd4" swAng="-5400000"/><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    let preset = |name: &str, adjust: &str| {
+        plain
+            .replace("\"rect\"", &format!("\"{name}\""))
+            .replace("<a:avLst/>", &format!("<a:avLst>{adjust}</a:avLst>"))
+    };
+    let round = preset("roundRect", r#"<a:gd name="adj" fmla="val 9"/>"#);
+    let parts = deck(
+        &(shape(2, "", STYLE, "").replace(plain, own)
+            + &shape(3, "", STYLE, "")
+            + &shape(4, "", STYLE, "").replace(plain, &round)
+            + &shape(5, "", STYLE, "").replace(plain, &preset("circularArrow", ""))
+            + &shape(6, "", STYLE, "").replace(plain, &preset("heart", ""))),
+    )?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let start = doc.snapshot()?;
+    let model = start.model();
+    let [first, second, third, arrow, heart] = model.order()[..] else {
+        panic!()
+    };
+    let issues: Vec<_> = model
+        .diagnostics()
+        .map(|d| (d.impact, d.location.object()))
+        .collect();
+    let named = |id| (eoc_model::Impact::PaintIncomplete, Some(id));
+    assert_eq!(issues, [named(third), named(arrow)]);
+    assert!(model.effective_box(third)?.style.form.is_some());
+    assert!(model.effective_box(arrow)?.style.form.is_none());
+    assert!(model.effective_box(heart)?.style.form.is_some());
+    let form = model.effective_box(first)?.style.form;
+    assert!(form.is_some());
+    let next = doc.edit(start.version(), |tx| {
+        for (id, form) in [(first, None), (second, form.clone())] {
+            let mut style = model.drawing_style(id)?.cloned().unwrap_or_default();
+            style.form = form;
+            tx.set_drawing_style(id, style)?;
+        }
+        Ok(())
+    })?;
+    let saved = package.encode(&next)?;
+    assert!(Parts::read(&saved)?.text(SLIDE)?.contains(&round));
+    let again = Package::open(&saved)?.1.snapshot()?;
+    let model = again.model();
+    assert_eq!(model.effective_box(model.order()[0])?.style.form, None);
+    assert_eq!(model.effective_box(model.order()[1])?.style.form, form);
+    Ok(())
+}

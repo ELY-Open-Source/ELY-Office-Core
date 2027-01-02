@@ -30,17 +30,23 @@ fn number(out: &mut Xml, value: Option<f64>) -> Result<()> {
     ))
 }
 
+enum Domain<'a> {
+    Names(&'a [Option<String>]),
+    Places(&'a [Option<f64>]),
+}
+
 // Category and scatter domains precede the series. A shared domain occupies one column.
 pub(super) fn write(out: &mut Xml, chart: &Chart, data: &ChartData) -> Result<()> {
     let mut seen = HashSet::new();
     let mut domains = Vec::new();
     for (series, column) in chart.series.iter().zip(&data.series) {
-        let numeric = series.kind == ChartKind::Scatter;
+        let places = column.category_numbers.as_deref();
+        let places = places.filter(|_| series.kind == ChartKind::Scatter);
         if let Some(range) = series.categories
-            && seen.insert((range, numeric))
+            && seen.insert((range, places.is_some()))
         {
-            let values = column.categories.as_deref().ok_or(Error::Unrepresentable)?;
-            domains.push((values, numeric));
+            let names = column.categories.as_deref().ok_or(Error::Unrepresentable)?;
+            domains.push(places.map_or(Domain::Names(names), Domain::Places));
         }
     }
     let n = data.series.len();
@@ -80,16 +86,10 @@ pub(super) fn write(out: &mut Xml, chart: &Chart, data: &ChartData) -> Result<()
     out.push("</table:table-row></table:table-header-rows><table:table-rows>")?;
     for row in 0..rows {
         out.push("<table:table-row>")?;
-        for &(domain, numeric) in &domains {
-            let value = domain.get(row).and_then(Option::as_deref);
-            if numeric {
-                let x = value
-                    .map(|s| s.trim().parse::<f64>())
-                    .transpose()
-                    .map_err(|_| Error::InvalidRange)?;
-                number(out, x)?;
-            } else {
-                string(out, value)?;
+        for domain in &domains {
+            match domain {
+                Domain::Names(names) => string(out, names.get(row).and_then(Option::as_deref))?,
+                Domain::Places(places) => number(out, places.get(row).copied().flatten())?,
             }
         }
         for column in &data.series {

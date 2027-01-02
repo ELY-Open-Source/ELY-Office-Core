@@ -50,6 +50,9 @@ fn collect(nodes: &[Node], children: &[Vec<usize>], list: &[usize]) -> Vec<Branc
 /// `levels` holds the names from the outermost column inwards. A blank name continues the group
 /// above it, and only neighbouring rows share a group.
 pub fn branches(levels: &[Vec<Option<String>>], values: &[Option<f64>]) -> Vec<Branch> {
+    if let [names] = levels {
+        return listed(names, values);
+    }
     let mut nodes: Vec<Node> = Vec::new();
     let mut path: Vec<Option<usize>> = vec![None; levels.len()];
     for (row, value) in values.iter().enumerate() {
@@ -86,6 +89,32 @@ pub fn branches(levels: &[Vec<Option<String>>], values: &[Option<f64>]) -> Vec<B
             });
         }
     }
+    tree(&nodes)
+}
+
+/// In a single column a row without a value is a group of the rows below it, up to the next one.
+fn listed(names: &[Option<String>], values: &[Option<f64>]) -> Vec<Branch> {
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut group = None;
+    for (name, value) in names.iter().zip(values) {
+        if value.is_none() {
+            if name.is_none() {
+                continue;
+            }
+            group = Some(nodes.len());
+        }
+        let parent = group.filter(|_| value.is_some());
+        nodes.push(Node {
+            name: name.clone().unwrap_or_default(),
+            level: usize::from(parent.is_some()),
+            own: value.unwrap_or(0.).max(0.),
+            parent,
+        });
+    }
+    tree(&nodes)
+}
+
+fn tree(nodes: &[Node]) -> Vec<Branch> {
     let mut roots = Vec::new();
     let mut children = vec![Vec::new(); nodes.len()];
     for (index, node) in nodes.iter().enumerate() {
@@ -94,5 +123,5 @@ pub fn branches(levels: &[Vec<Option<String>>], values: &[Option<f64>]) -> Vec<B
             None => roots.push(index),
         }
     }
-    collect(&nodes, &children, &roots)
+    collect(nodes, &children, &roots)
 }

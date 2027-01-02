@@ -4,8 +4,10 @@ use super::{
     Paragraph, Range, RubyBox, TextLayout, TextStyle, adjust, leaders::Leaders,
 };
 use super::{Caps, caps};
+use crate::Synthesis;
 use crate::breaks::{self, Hints, Unit};
 use crate::shape::{Request, Shaped};
+use crate::{Baseline, face::half_points};
 use std::sync::Arc;
 
 fn add(left: i64, right: i64) -> Result<i64, LayoutError> {
@@ -27,6 +29,8 @@ struct Hyphen {
 struct Measured {
     clusters: Vec<Cluster>,
     metrics: Vec<LineMetrics>,
+    /// The same of the text alone, as if nothing were raised. Zero for inline objects.
+    levels: Vec<LineMetrics>,
     hints: Vec<Hints>,
 }
 
@@ -72,6 +76,7 @@ fn measure(
         .try_reserve(count)
         .map_err(|_| LayoutError::ResourceLimit)?;
     let mut control_metrics: Option<(&Run<'_>, crate::shape::Metrics)> = None;
+    let word = p.word_metrics && !p.vertical;
     for run in runs {
         let rtl = run.level % 2 == 1;
         if let Some(object) = run.inline_box {
@@ -87,6 +92,7 @@ fn measure(
                 size_emu: add(object.ascent, object.descent)?,
                 x_size_emu: object.advance,
                 axes: Arc::default(),
+                synthesis: Synthesis::default(),
                 glyphs: Glyphs::default(),
                 rise_emu: 0,
                 plain_size_emu: run.style.size_emu,
@@ -97,6 +103,7 @@ fn measure(
                 descent: object.descent,
                 line_gap: 0,
             });
+            result.levels.push(LineMetrics::default());
             result.hints.push(Hints {
                 inline: true,
                 ..Hints::default()
@@ -107,6 +114,7 @@ fn measure(
             .info(run.font)?
             .resolve_axes(run.style.style, &run.style.axes)?
             .into();
+        let synthesis = fonts.info(run.font)?.lacks(run.style.style);
         let mut start = run.items.start;
         let data = &text[run.bytes.clone()];
         let shaped = if run.control {
@@ -124,6 +132,7 @@ fn measure(
             };
             Arc::from([Shaped {
                 metrics: metrics.line,
+                level: metrics.level,
                 bytes: 0..data.len(),
                 glyphs: Glyphs::default(),
                 advance: 0,
@@ -134,9 +143,20 @@ fn measure(
         } else {
             let first = hidden.partition_point(|&at| at <= run.bytes.start);
             let split = hidden.get(first).is_some_and(|&at| at < run.bytes.end);
-            let mut style = adjust::style(run.style, p, split);
+            let mut style = adjust::style(run.style, &run.script, p, split);
             if run.small {
-                style.to_mut().size_emu = (run.style.size_emu * 4 / 5).max(1);
+                let size = (run.style.size_emu * 4 / 5).max(1);
+                style.to_mut().size_emu = if word { half_points(size) } else { size };
+            }
+            let lowered = match style.baseline {
+                Baseline::Super => Some(false),
+                Baseline::Sub => Some(true),
+                Baseline::Normal | Baseline::Shifted(_) => None,
+            };
+            if let Some(lowered) = lowered.filter(|_| word && style.scripts.is_none())
+                && let Some(shift) = fonts.info(run.font)?.word_script(style.size_emu, lowered)?
+            {
+                style.to_mut().baseline = Baseline::Shifted(shift);
             }
             let shown = caps::shown(data, run.style);
             let shaped = fonts.shape(Request {
@@ -155,6 +175,17 @@ fn measure(
                 caps::restore(data, run.style, shaped, rtl)
             }
         };
+        // In Word a line keeps the height of the text before it became smaller.
+        let full = if word && (run.small || run.style.baseline != Baseline::Normal) {
+            let plain = TextStyle {
+                baseline: Baseline::Normal,
+                ..run.style.clone()
+            };
+            let metrics = fonts.run_metrics(run.font, &plain, false, &axes)?;
+            Some((metrics.line, metrics.y_size))
+        } else {
+            None
+        };
         for part in shaped.iter() {
             let bytes = run.bytes.start + part.bytes.start..run.bytes.start + part.bytes.end;
             let mut end = start;
@@ -170,7 +201,8 @@ fn measure(
             if let Some(issue) = run.issue {
                 report(issues, run, bytes.clone(), issue)
             }
-            if part.glyphs.iter().any(|g| g.id == 0)
+            if (part.glyphs.iter().any(|g| g.id == 0)
+                || fonts.has_picture(run.font, &part.glyphs)?)
                 && run.issue != Some(FontIssueKind::MissingGlyph)
             {
                 report(issues, run, bytes.clone(), FontIssueKind::MissingGlyph);
@@ -187,17 +219,24 @@ fn measure(
                 size_emu: part.size_emu,
                 x_size_emu: part.x_size_emu,
                 axes: axes.clone(),
+                synthesis,
                 glyphs: part.glyphs.clone(),
                 rise_emu: part.rise_emu,
                 plain_size_emu: run.style.size_emu,
                 small: run.small,
             };
-            let mut metrics = part.metrics;
-            adjust::printer(fonts, &mut cluster, &mut metrics, p)?;
+            let (mut metrics, size) = full.unwrap_or((part.metrics, part.size_emu));
+            adjust::printer(fonts, &mut cluster, &mut metrics, run.style, size, p)?;
             adjust::snap(fonts, &mut cluster, p)?;
             result
                 .hints
                 .push(adjust::apply(fonts, text, &mut cluster, run.style, p)?);
+            // What a printer or Word adds to the line counts for both.
+            result.levels.push(LineMetrics {
+                ascent: part.level.ascent + metrics.ascent - part.metrics.ascent,
+                descent: part.level.descent + metrics.descent - part.metrics.descent,
+                line_gap: metrics.line_gap,
+            });
             result.metrics.push(metrics);
             result.clusters.push(cluster);
             start = end;
@@ -206,6 +245,7 @@ fn measure(
             return Err(LayoutError::InvalidRange);
         }
     }
+    adjust::close_pairs(text, &mut result.clusters, &mut result.hints, p);
     Ok(result)
 }
 
@@ -289,7 +329,8 @@ fn blocks(
             mark.x_size_emu = part.x_size_emu;
             mark.printer_fallback = false;
             let mut metrics = part.metrics;
-            adjust::printer(fonts, &mut mark, &mut metrics, p)?;
+            let size = mark.size_emu;
+            adjust::printer(fonts, &mut mark, &mut metrics, run.style, size, p)?;
             Some(Box::new(Hyphen { mark, metrics }))
         } else {
             None
@@ -376,6 +417,7 @@ pub(super) fn compose(
     let Measured {
         mut clusters,
         mut metrics,
+        levels,
         mut hints,
     } = measured;
     for (i, block) in blocks.iter().enumerate() {
@@ -418,6 +460,7 @@ pub(super) fn compose(
             }
         }
         let mut natural = LineMetrics::default();
+        let mut plain = LineMetrics::default();
         let mut has_inline = false;
         if line_blocks.is_empty() && fonts.faces().next().is_some() {
             natural = fonts
@@ -441,8 +484,13 @@ pub(super) fn compose(
         for logical in order {
             let block = &mut line_blocks[logical];
             let width = line.advances[logical];
-            for value in &metrics[block.range.clone()] {
-                natural.include(*value);
+            for index in block.range.clone() {
+                let (mut value, mut level) = (metrics[index], levels[index]);
+                if clusters[index].bytes.end <= p.label_bytes {
+                    (value.descent, level.descent) = (0, 0);
+                }
+                natural.include(value);
+                plain.include(level);
             }
             let base = &mut clusters[block.range.clone()];
             let start = pen;
@@ -529,6 +577,7 @@ pub(super) fn compose(
         lines.push(LineBox {
             ascent,
             metrics: natural,
+            text_metrics: plain,
             hanging: line.hanging,
             bytes,
             graphemes,

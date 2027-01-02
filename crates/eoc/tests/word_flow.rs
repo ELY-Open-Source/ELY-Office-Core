@@ -54,8 +54,8 @@ fn levels() -> Arc<[ListLevel]> {
             start: 3,
             restart_after: None,
             suffix: ListSuffix::Tab,
-            indent: 720,
-            first_line: -360,
+            indent: Some(720),
+            first_line: Some(-360),
         },
         ListLevel {
             tab: None,
@@ -66,8 +66,8 @@ fn levels() -> Arc<[ListLevel]> {
             start: 1,
             restart_after: Some(1),
             suffix: ListSuffix::Space,
-            indent: 1440,
-            first_line: -360,
+            indent: Some(1440),
+            first_line: Some(-360),
         },
         ListLevel {
             tab: None,
@@ -78,8 +78,8 @@ fn levels() -> Arc<[ListLevel]> {
             start: 1,
             restart_after: Some(0),
             suffix: ListSuffix::Nothing,
-            indent: 2160,
-            first_line: -300,
+            indent: Some(2160),
+            first_line: Some(-300),
         },
     ]
     .into()
@@ -456,8 +456,8 @@ fn nonstandard_part_path_units_aliases_and_level_overrides_preserve_original_def
             Marker::Number(NumberFormat::UpperLetter)
         );
         assert_eq!(numbering.levels[1].pattern, "%1.%2)");
-        assert_eq!(numbering.levels[1].indent, 720);
-        assert_eq!(numbering.levels[1].first_line, -360);
+        assert_eq!(numbering.levels[1].indent, Some(720));
+        assert_eq!(numbering.levels[1].first_line, Some(-360));
         assert_eq!(numbering.restart, Some(11));
         let batch = session.prepare_load(key, 1)?.unwrap();
         session.publish_load(key, batch)?;
@@ -686,6 +686,63 @@ fn unsafe_changes_refuse_output_and_invalid_offsets_refuse_the_transaction() -> 
                 part(&input, MAIN)?
             );
         }
+    }
+    Ok(())
+}
+
+/// Word gives counts of characters precedence over twips, so a distance set in twips has to end them.
+#[test]
+fn indents_in_characters_are_kept_until_their_distance_is_changed() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let side = if class == Strict { "start" } else { "left" };
+        let body = format!(
+            r#"<p><pPr><ind q:firstLineChars="200" q:firstLine="480"/></pPr><r><t>1</t></r></p>
+            <p><pPr><ind q:{side}Chars="300" q:{side}="720" q:hangingChars="100" q:hanging="240"/></pPr><r><t>2</t></r></p>
+            <p><r><t>3</t></r></p>"#
+        );
+        let bytes = fixture(class, &body, DEFINITIONS)?;
+        let mut session = Session::default();
+        let key = session.open_bytes(&bytes)?;
+        let doc = session.document(key)?;
+        let first = doc.snapshot()?;
+        let counts = |snapshot: &Snapshot, at: usize| -> Result<_> {
+            let flow = &properties_at(snapshot, at)?.flow;
+            let counts = flow.character_indents;
+            Ok((
+                [counts.start, counts.end, counts.first_line],
+                [flow.start, flow.first_line],
+            ))
+        };
+        let original = ([None, None, Some(200)], [None, Some(480)]);
+        assert_eq!(counts(&first, 0)?, original);
+        let hanging = ([Some(300), None, Some(-100)], [Some(720), Some(-240)]);
+        assert_eq!(counts(&first, 1)?, hanging);
+        let order = first.model().order().to_vec();
+        let edited = doc.edit(first.version(), |tx| {
+            let mut own = tx.model().paragraph_properties(order[0])?.clone();
+            own.flow.keep_next = Some(true);
+            tx.set_paragraph_properties(order[0], own.clone())?;
+            own.flow.character_indents.start = Some(150);
+            tx.set_paragraph_properties(order[2], own)?;
+            let mut other = tx.model().paragraph_properties(order[1])?.clone();
+            other.flow.start = Some(100);
+            tx.set_paragraph_properties(order[1], other)
+        })?;
+        assert_eq!(counts(&edited, 0)?, original);
+        // A hanging count would go on deciding about the left side.
+        let twips = ([None; 3], [Some(100), Some(-240)]);
+        assert_eq!(counts(&edited, 1)?, twips);
+        let saved = session.encode(&edited, SaveTarget::NewFile)?;
+        let text = part(&saved, MAIN)?;
+        assert!(text.contains(r#"firstLineChars="200""#));
+        assert!(!text.contains("hangingChars"));
+        let mut copy = Session::default();
+        let id = copy.open_bytes(&saved)?;
+        let again = copy.document(id)?.snapshot()?;
+        assert_eq!(counts(&again, 0)?, original);
+        assert_eq!(counts(&again, 1)?, twips);
+        let added = ([Some(150), None, Some(200)], [None, Some(480)]);
+        assert_eq!(counts(&again, 2)?, added);
     }
     Ok(())
 }

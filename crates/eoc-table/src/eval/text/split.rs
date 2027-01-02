@@ -1,14 +1,16 @@
 //! TEXTBEFORE and TEXTAFTER.
-use super::{Engine, EvalError, Operand, Result, Value, invalid, scalar, upper};
+use eoc_model::halves;
+
+use super::{Culture, Engine, EvalError, Operand, Result, Value, invalid, scalar, upper};
 
 /// The places of a delimiter in a text, as first and last character.
 struct Delimiters {
-    texts: Vec<Vec<char>>,
+    texts: Vec<Vec<u32>>,
     folded: bool,
 }
 
 impl Delimiters {
-    fn at(&self, text: &[char]) -> Option<usize> {
+    fn at(&self, text: &[u32]) -> Option<usize> {
         self.texts
             .iter()
             .filter(|delimiter| text.starts_with(delimiter))
@@ -16,7 +18,7 @@ impl Delimiters {
             .max()
     }
 
-    fn before(&self, text: &[char]) -> Option<usize> {
+    fn before(&self, text: &[u32]) -> Option<usize> {
         self.texts
             .iter()
             .filter(|delimiter| text.ends_with(delimiter))
@@ -24,16 +26,17 @@ impl Delimiters {
             .max()
     }
 
-    fn prepare(&self, text: &str) -> Vec<char> {
+    fn prepare(&self, text: &str, culture: Culture) -> Vec<u32> {
         if self.folded {
-            text.chars().map(upper).collect()
+            let text: String = text.chars().map(upper).collect();
+            halves::letters(&text, culture.characters)
         } else {
-            text.chars().collect()
+            halves::letters(text, culture.characters)
         }
     }
 
     /// The nth place from the start, or from the end for a negative number.
-    fn nth(&self, text: &[char], instance: i64, ends: bool) -> Option<(usize, usize)> {
+    fn nth(&self, text: &[u32], instance: i64, ends: bool) -> Option<(usize, usize)> {
         let mut left = instance.unsigned_abs();
         if instance > 0 {
             let mut from = 0;
@@ -70,15 +73,17 @@ type Found<T> = std::result::Result<T, Value>;
 
 impl Engine<'_> {
     fn delimiters(&mut self, arg: Operand, folded: bool) -> Result<Found<Delimiters>> {
-        let mut texts = Vec::new();
+        let mut found = Delimiters {
+            texts: Vec::new(),
+            folded,
+        };
         for value in self.every_value(arg, true)? {
             match scalar::text(&value, self.culture) {
-                Ok(text) if folded => texts.push(text.chars().map(upper).collect()),
-                Ok(text) => texts.push(text.chars().collect()),
+                Ok(text) => found.texts.push(found.prepare(&text, self.culture)),
                 Err(error) => return Ok(Err(error)),
             }
         }
-        Ok(Ok(Delimiters { texts, folded }))
+        Ok(Ok(found))
     }
 
     /// An optional whole number or logical value.
@@ -92,11 +97,17 @@ impl Engine<'_> {
     pub(super) fn text_beside(&mut self, before: bool, args: Vec<Operand>) -> Result<Operand> {
         let culture = self.culture;
         let counted = !matches!(args.get(2), None | Some(Operand::Missing));
-        // An error among the single arguments comes before every complaint about them.
-        let wrong = args.iter().skip(1).take(4).find_map(|arg| match arg {
-            Operand::Scalar(error @ Value::Error(_)) => Some(error.clone()),
-            _ => None,
-        });
+        // The first argument that cannot be read counts, before any complaint about what was read.
+        let wrong = args
+            .iter()
+            .enumerate()
+            .skip(1)
+            .take(4)
+            .find_map(|(index, arg)| match arg {
+                Operand::Scalar(error @ Value::Error(_)) => Some(error.clone()),
+                Operand::Scalar(value) if index > 1 => scalar::numeric(value, culture).err(),
+                _ => None,
+            });
         let mut args = args.into_iter();
         let source = args.next().ok_or(EvalError::Limit)?;
         let delimiter = args.next().ok_or(EvalError::Limit)?;
@@ -136,7 +147,7 @@ impl Engine<'_> {
                     return Err(error.clone());
                 }
                 let instance = scalar::numeric(&values[1], culture)?.floor() as i64;
-                let original: Vec<char> = text.chars().collect();
+                let original = halves::letters(&text, culture.characters);
                 if instance == 0 {
                     return Err(invalid());
                 }
@@ -152,11 +163,11 @@ impl Engine<'_> {
                 let place = if original.is_empty() {
                     None
                 } else {
-                    delimiters.nth(&delimiters.prepare(&text), instance, ends)
+                    delimiters.nth(&delimiters.prepare(&text, culture), instance, ends)
                 };
                 Ok(match place {
-                    Some((at, _)) if before => Value::Text(original[..at].iter().collect()),
-                    Some((_, end)) => Value::Text(original[end..].iter().collect()),
+                    Some((at, _)) if before => Value::Text(halves::from_letters(&original[..at])),
+                    Some((_, end)) => Value::Text(halves::from_letters(&original[end..])),
                     None => Value::Text(scalar::text(&values[2], culture)?),
                 })
             };

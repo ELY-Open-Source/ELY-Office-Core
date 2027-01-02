@@ -76,6 +76,16 @@ impl<'a, 'i> Styles<'a, 'i> {
         self.theme.as_ref()
     }
 
+    /// Cell margins and indent of a table without a style.
+    pub fn defaults(&self, remaining: &mut usize) -> Result<(Margins, Option<i32>)> {
+        match self.resolve(None, 1, 1, remaining) {
+            Ok(rules) => Ok((rules.margins, rules.indent)),
+            // A faulty style stops the tables that use it, not a document without any.
+            Err(Error::InvalidPackage) => Ok(([None; 4], None)),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn resolve(
         &self,
         pr: Option<Node<'_, '_>>,

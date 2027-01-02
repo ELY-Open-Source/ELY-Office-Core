@@ -3,10 +3,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eoc_model::{
-    BinLimit, BinRule, Binning, CellAddress, CellRange, ChartShape, ChartText, DockAlign, Docking,
-    ExtendedAxis, ExtendedChart, ExtendedKind, ExtendedLabels, ExtendedLegend, ExtendedScale,
-    ExtendedSeries, ExtendedTitle, GroupLabels, LegendPosition, ModelError, Quartiles, Scalar,
-    TickMark,
+    BinLimit, BinRule, Binning, CellRange, ChartShape, ChartText, DockAlign, Docking, ExtendedAxis,
+    ExtendedChart, ExtendedKind, ExtendedLabels, ExtendedLegend, ExtendedScale, ExtendedSeries,
+    ExtendedTitle, GroupLabels, LegendPosition, ModelError, Quartiles, Scalar, TickMark,
 };
 use roxmltree::Node;
 
@@ -44,7 +43,7 @@ const SERIES: [&str; 10] = [
 
 /// The text that a linked name or title shows, or an error while it waits for a calculation.
 pub(crate) type Shown<'a> =
-    &'a dyn Fn(CellAddress) -> std::result::Result<Option<String>, ModelError>;
+    &'a dyn Fn(CellRange) -> std::result::Result<Option<String>, ModelError>;
 
 fn children<'a, 'i>(parent: Node<'a, 'i>, tag: &str) -> impl Iterator<Item = Node<'a, 'i>> {
     let tag = tag.to_owned();
@@ -114,12 +113,12 @@ impl Writer<'_> {
         escape(&reference(range, self.names.sheets, false)?)
     }
 
-    fn linked(&self, xml: &mut Xml, text: Option<&str>, cell: Option<CellAddress>) -> Result<()> {
+    fn linked(&self, xml: &mut Xml, text: Option<&str>, cells: Option<CellRange>) -> Result<()> {
         xml.add("<c:tx><c:txData>")?;
         let mut current = None;
-        if let Some(cell) = cell {
-            xml.add(&format!("<c:f>{}</c:f>", self.formula(cell.into())?))?;
-            current = (self.shown)(cell).ok().flatten();
+        if let Some(cells) = cells {
+            xml.add(&format!("<c:f>{}</c:f>", self.formula(cells)?))?;
+            current = (self.shown)(cells).ok().flatten();
         }
         if let Some(text) = current.as_deref().or(text) {
             xml.add(&format!("<c:v>{}</c:v>", escape(text)?))?;
@@ -127,22 +126,22 @@ impl Writer<'_> {
         xml.add("</c:txData></c:tx>")
     }
 
-    /// Whether the `tx` child still names the cell and holds its present text.
-    fn current(&self, parent: Option<Node<'_, '_>>, cell: CellAddress) -> bool {
+    /// Whether the `tx` child still names the cells and holds their present text.
+    fn current(&self, parent: Option<Node<'_, '_>>, cells: CellRange) -> bool {
         let text = |tag: &str| {
             let tx = children(parent?, "tx").next()?;
             let data = children(tx, "txData").next()?;
             children(data, tag).next()?.text()
         };
         let bound = text("f").and_then(|text| self.names.range(text).ok());
-        bound == Some(cell.into())
-            && (self.shown)(cell).map_or(true, |shown| shown.as_deref() == text("v"))
+        bound == Some(cells)
+            && (self.shown)(cells).map_or(true, |shown| shown.as_deref() == text("v"))
     }
 
     fn title(&self, xml: &mut Xml, title: &ExtendedTitle) -> Result<()> {
         xml.add(&format!("<c:title {}>", docking(title.docking)?))?;
         match (&title.text, title.cell) {
-            (_, Some(_)) => self.linked(xml, None, title.cell)?,
+            (_, Some(_)) => self.linked(xml, None, title.cell.map(CellRange::from))?,
             (Some(text), None) => {
                 xml.add("<c:tx>")?;
                 xml.centered(text, &title.font)?;
@@ -268,8 +267,8 @@ impl Writer<'_> {
         };
         let hidden = if series.hidden { r#" hidden="1""# } else { "" };
         xml.add(&format!(r#"<c:series layoutId="{layout}"{hidden}{owner}>"#))?;
-        if series.name_cell.is_some() || !series.name.is_empty() {
-            self.linked(xml, Some(&series.name), series.name_cell)?;
+        if series.name_cells.is_some() || !series.name.is_empty() {
+            self.linked(xml, Some(&series.name), series.name_cells)?;
         }
         xml.shape(&series.shape)?;
         for (index, shape) in &series.points {
@@ -304,10 +303,11 @@ impl Writer<'_> {
                 series.values,
             ),
         ];
+        let direction = if series.across { r#" dir="row""# } else { "" };
         for (tag, kind, range) in dimensions {
             if let Some(range) = range {
                 xml.add(&format!(
-                    r#"<c:{tag} type="{kind}"><c:f>{}</c:f></c:{tag}>"#,
+                    r#"<c:{tag} type="{kind}"><c:f{direction}>{}</c:f></c:{tag}>"#,
                     self.formula(range)?
                 ))?;
             }
@@ -544,14 +544,14 @@ impl Writer<'_> {
         node: Node<'_, '_>,
         [old, new]: [&ExtendedSeries; 2],
     ) -> Result<()> {
-        let named = match new.name_cell {
-            Some(cell) => !self.current(Some(node), cell),
-            None => (&old.name, old.name_cell) != (&new.name, None),
+        let named = match new.name_cells {
+            Some(cells) => !self.current(Some(node), cells),
+            None => (&old.name, old.name_cells) != (&new.name, None),
         };
         if named {
-            let piece = self.piece(|xml| match (new.name_cell, new.name.is_empty()) {
+            let piece = self.piece(|xml| match (new.name_cells, new.name.is_empty()) {
                 (None, true) => Ok(()),
-                (cell, _) => self.linked(xml, Some(&new.name), cell),
+                (cells, _) => self.linked(xml, Some(&new.name), cells),
             })?;
             patch.set(node, &SERIES, "tx", &[], piece)?;
         }
@@ -640,7 +640,9 @@ pub(crate) fn patch_extended(
     };
     let stored = children(chart, "title").next();
     let linked = after.title.as_ref().and_then(|title| title.cell);
-    if before.title != after.title || linked.is_some_and(|cell| !writer.current(stored, cell)) {
+    if before.title != after.title
+        || linked.is_some_and(|cell| !writer.current(stored, cell.into()))
+    {
         let piece = match &after.title {
             Some(title) => writer.piece(|xml| writer.title(xml, title))?,
             None => None,

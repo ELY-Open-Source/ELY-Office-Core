@@ -3,6 +3,7 @@ mod copy;
 mod differential;
 mod native;
 mod read;
+mod spark;
 mod write;
 
 use crate::{Error, Result, xml};
@@ -178,17 +179,6 @@ fn verified<'a, 'i>(
         return Err(Error::Unrepresentable);
     }
     Ok(source)
-}
-
-pub(super) fn sections(
-    model: &Model,
-    id: ObjectId,
-    sheet: Node<'_, '_>,
-) -> Result<Vec<Range<usize>>> {
-    if !present(sheet) {
-        return Ok(Vec::new());
-    }
-    Ok(verified(model, id, sheet, None)?.sections)
 }
 
 pub(super) fn renamed(before: &Model, after: &Model, table: &Table) -> bool {

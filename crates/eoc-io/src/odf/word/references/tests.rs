@@ -1,6 +1,6 @@
 mod numbers;
 
-use eoc_model::{Capability, Object, ParagraphProperties};
+use eoc_model::{Capability, EditTarget, Object, ParagraphProperties};
 
 use super::*;
 use crate::{FileFormat, OdfVersion, Package};
@@ -157,8 +157,8 @@ fn an_imported_caption_and_its_reference_keep_their_native_identity_across_batch
             ]
         );
         let changed = doc.edit(full.version(), |tx| {
-            tx.replace(seq, Object::Paragraph("形式12".into()))?;
-            tx.replace(link, Object::Paragraph("2123".into()))
+            tx.replace_utf8(EditTarget::Object(seq), &[(6..7, "12")])?;
+            tx.replace_utf8(EditTarget::Object(link), &[(1..2, "12")])
         })?;
         let (copy, reopened) = Package::open(&pkg.encode(&changed)?)?;
         let after = reopened.snapshot()?;
@@ -390,5 +390,64 @@ fn reuse_a_native_reference_mark_and_one_declaration_for_reset_and_current_field
             .references,
         fields
     );
+    Ok(())
+}
+
+#[test]
+fn text_typed_beside_a_mark_stays_out_of_it_in_every_profile() -> Result<()> {
+    let link = format!(
+        r##"<text:a xmlns:x="{XLINK}" x:type="simple" x:href="#K"><text:span>B</text:span></text:a>"##
+    );
+    let page = r#"<text:page-number text:select-page="current">1</text:page-number>"#;
+    let (open, close) = (
+        r#"<text:bookmark-start text:name="K"/>"#,
+        r#"<text:bookmark-end text:name="K"/>"#,
+    );
+    let wrapped = "<text:span>x</text:span>";
+    for version in VERSIONS {
+        for (left, typed, right, at) in [
+            (format!("A{link}"), "x", String::new(), 2),
+            (format!("A{link}"), "x", "C".into(), 2),
+            (String::new(), "x", format!("{link}C"), 0),
+            (format!("A{page}"), "x", "C".into(), 2),
+            (format!("A{open}"), "x", format!("B{close}C"), 1),
+            (format!("A{open}B{close}"), "x", "C".into(), 2),
+            (
+                format!("<text:span>A{open}B</text:span>{close}"),
+                wrapped,
+                "C".into(),
+                2,
+            ),
+            (format!("A{open}{link}{close}"), "x", "C".into(), 2),
+        ] {
+            let body = format!("<text:p>{left}{right}</text:p>");
+            let input = parts(version, &body)?;
+            let (package, doc) = Package::open(&input.encode()?)?;
+            let base = doc.snapshot()?;
+            let id = base.model().order()[0];
+            let edited = doc.edit(base.version(), |tx| {
+                tx.replace_utf8(EditTarget::Object(id), &[(at..at, "x")])
+            })?;
+            let (copy, reopened) = Package::open(&package.encode(&edited)?)?;
+            let expected = format!("<text:p>{left}{typed}{right}</text:p>");
+            assert_eq!(
+                copy.parts.text(CONTENT)?,
+                input.text(CONTENT)?.replace(&body, &expected)
+            );
+            let again = reopened.snapshot()?;
+            let new = again.model().order()[0];
+            assert_eq!(
+                paragraph(again.model(), new)?,
+                paragraph(edited.model(), id)?
+            );
+            assert_eq!(
+                again.model().paragraph_properties(new)?.references,
+                edited.model().paragraph_properties(id)?.references
+            );
+            let undone = doc.undo(edited.version())?;
+            let (restored, _) = Package::open(&package.encode(&undone)?)?;
+            assert_eq!(restored.parts.text(CONTENT)?, input.text(CONTENT)?);
+        }
+    }
     Ok(())
 }

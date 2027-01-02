@@ -262,6 +262,19 @@ pub(crate) fn write<'a, 'i, 'm>(
     let xml = body.document().input_text();
     let ranges = ranges(body)?;
     let odf = body.has_tag_name((OFFICE, "text"));
+    let kept: BTreeSet<_> = target.units.iter().copied().collect();
+    let mut nodes = nodes.collect::<Vec<_>>().into_iter();
+    let spans: Vec<_> = (original.units.iter().zip(nodes.as_slice()))
+        .map(|(id, source)| (source.node.range(), kept.contains(id)))
+        .collect();
+    // A range that loses every block it touches goes with them.
+    let goes = |range: &Range<usize>| {
+        let first = spans.partition_point(|(span, _)| span.end <= range.start);
+        let inside = || (spans[first..].iter()).take_while(|(span, _)| span.start < range.end);
+        inside().all(|(_, kept)| !kept)
+            && (inside().next()).is_some_and(|(span, _)| span.start <= range.start)
+            && (inside().last()).is_some_and(|(span, _)| span.end >= range.end)
+    };
     let mut sources = BTreeMap::new();
     let mut previous_end = None;
     let mut group = 0;
@@ -272,7 +285,7 @@ pub(crate) fn write<'a, 'i, 'm>(
         let crossed = ranges[index..]
             .iter()
             .take_while(|r| r.start < span.end)
-            .any(|r| r.start < span.start || r.end > span.end);
+            .any(|r| (r.start < span.start || r.end > span.end) && !goes(r));
         // New text may stand before a paragraph unless a range that began earlier goes on there.
         let open = !odf
             && source.node.parent_element() == Some(body)
@@ -304,7 +317,6 @@ pub(crate) fn write<'a, 'i, 'm>(
         remaining = remaining.checked_sub(result.len()).ok_or(Error::Limit)?;
         Ok(result)
     };
-    let kept: BTreeSet<_> = target.units.iter().copied().collect();
     let mut next = target.units.iter().copied().peekable();
     let mut emitter = Emitter::default();
     for &id in original.units {
@@ -322,9 +334,13 @@ pub(crate) fn write<'a, 'i, 'm>(
             continue;
         }
         while let Some(new) = next.next_if(|new| !sources.contains_key(new)) {
+            // Word also lets a table stand between two entries of a contents list.
             let listed = slot.entry.is_some()
-                && matches!(after.object(new)?, Object::Paragraph(_))
-                && after.paragraph_properties(new)?.continues_contents;
+                && match after.object(new)? {
+                    Object::Table(_) => true,
+                    Object::Paragraph(_) => after.paragraph_properties(new)?.continues_contents,
+                    _ => false,
+                };
             if slot.fixed && !listed && !open {
                 return Err(Error::Unrepresentable);
             }

@@ -19,6 +19,14 @@ impl Model {
         properties.section.as_deref()
     }
 
+    /// The settings of the page that hold for the text at this position of the body.
+    pub fn section_at(&self, index: usize) -> Option<&Section> {
+        (0..=index)
+            .rev()
+            .filter_map(|i| self.body_paragraph(i))
+            .find_map(|id| self.section(id))
+    }
+
     pub(crate) fn body_paragraph(&self, index: usize) -> Option<ObjectId> {
         let id = *self.order.get(index)?;
         matches!(self.objects[&id].object.as_ref(), Object::Paragraph(_)).then_some(id)

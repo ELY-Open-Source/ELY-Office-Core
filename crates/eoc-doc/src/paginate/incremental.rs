@@ -208,8 +208,7 @@ impl Layout {
             {
                 pager.enter_section(ids[next])?;
             }
-            let balanced = pager.layout.columns.len() > 1
-                && !pager.model.word_settings().enabled("noColumnBalance");
+            let balanced = pager.levels_columns(ids.get(range.end).copied())?;
             let id = ids[next];
             if balanced && self.group.is_none() {
                 self.group = Some(Tail {

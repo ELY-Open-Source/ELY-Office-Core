@@ -308,11 +308,11 @@ fn a_manual_break_moves_with_its_text_and_retains_the_paragraph_format() -> Resu
         alignment: None,
         tab: None,
         format: Format::default(),
-        indent: 120,
-        first_line: -60,
+        indent: Some(120),
+        first_line: Some(-60),
     };
     let second = eoc_model::ListLevel {
-        indent: 240,
+        indent: Some(240),
         pattern: "%2".into(),
         ..first.clone()
     };

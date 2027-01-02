@@ -183,8 +183,8 @@ fn level(node: Node<'_, '_>, w: &str, position: u8) -> Result<ListLevel> {
         alignment,
         tab,
         format,
-        indent: flow.start.unwrap_or_default(),
-        first_line: flow.first_line.unwrap_or_default(),
+        indent: flow.start,
+        first_line: flow.first_line,
     })
 }
 
@@ -365,7 +365,8 @@ impl<'a, 'i> Catalog<'a, 'i> {
             .map_err(|e| *e)
     }
 
-    // ECMA-376-1 §§17.3.1.19 and 17.9.24: ilvl in a paragraph style is ignored.
+    // ECMA-376-1 §§17.3.1.19 and 17.9.24 ignore ilvl in a paragraph style. Word 16 uses it when no level
+    // links to the style.
     pub fn style(&mut self, node: Node<'_, '_>, style: &str) -> Result<Option<(Key, Numbering)>> {
         let w = self.w;
         let Some(id) = number(node, w, "numId")?.filter(|&v| v != 0) else {
@@ -392,9 +393,12 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 }
             }
         }
-        let level = matching.unwrap_or(0);
+        let level = match matching {
+            Some(level) => level,
+            None => index(number(node, w, "ilvl")?.unwrap_or_default())?,
+        };
         if usize::from(level) >= source.levels.len() {
-            return Err(Error::InvalidPackage);
+            return Err(Error::Unsupported);
         }
         // A style is reused by every paragraph. Its override is the instance's initial count.
         if source.starts.iter().any(Option::is_some) {

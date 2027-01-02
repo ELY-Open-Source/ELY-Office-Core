@@ -427,6 +427,7 @@ pub(crate) fn encode(
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<PdfFile> {
     let mut out = Writer::new(cancelled)?;
+    out.pictures_as = options.pictures;
     let base = options.language(source.snapshot.model())?;
     let mut book = Book::new(&mut out)?;
     let tags = Tags::new(&mut out, Tree::new())?;

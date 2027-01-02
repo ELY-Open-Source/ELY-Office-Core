@@ -4,7 +4,7 @@ use eoc_model::{
     CellVertical, Snapshot, Table,
 };
 use eoc_render::LineRules;
-use eoc_text::LineBox;
+use eoc_text::{LineBox, is_leftward_letter};
 
 use super::{CELL_INSET, LinePlace};
 use crate::format::ValueKind;
@@ -12,17 +12,42 @@ use crate::workbook::last_value;
 
 const DEGREE: i32 = 60_000;
 
+/// What lies beside the text of a cell. Margins follow the font, so shaping the text states them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Margins {
+    pub left: i64,
+    pub right: i64,
+    /// How far centered text lies to the right of the middle.
+    pub center: i64,
+    /// Width of the indent, for the alignments that have one.
+    pub indent: i64,
+}
+
+impl Margins {
+    /// Those of a cell whose text has not been shaped yet.
+    pub fn plain(alignment: &CellAlignment) -> Self {
+        Self {
+            left: CELL_INSET,
+            right: CELL_INSET,
+            center: 0,
+            indent: i64::from(alignment.indent_emu),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TextFrame {
     /// Unscaled width and height of the cell or merged range.
     pub size: [i64; 2],
-    pub direction: CellDirection,
+    /// `None` leaves the order to the text.
+    pub direction: Option<CellDirection>,
     pub kind: ValueKind,
+    /// What `stands_right` says of the text. It matters only without an alignment.
+    pub right: bool,
     pub alignment: CellAlignment,
     /// Taken by an icon before the text.
     pub lead: i64,
-    /// Left and right margin. They follow the font, so shaping the text states them.
-    pub insets: [i64; 2],
+    pub margins: Margins,
     /// Set where the fonts of the row decide the baseline.
     pub line: Option<LinePlace>,
 }
@@ -37,11 +62,28 @@ pub struct Placement {
     pub percent: u16,
 }
 
+/// Whether Excel puts a text without an alignment at the right edge. The reading order of the cell and
+/// the direction of the sheet do not matter.
+pub fn stands_right(text: &str) -> bool {
+    let rest = text.trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit());
+    rest.starts_with(is_leftward_letter)
+}
+
+/// Whether the lines of a cell run from right to left. Without an order of its own the first character
+/// decides for all of them.
+pub(crate) fn reads_leftward(direction: Option<CellDirection>, text: &str) -> bool {
+    match direction {
+        Some(CellDirection::RightToLeft) => true,
+        Some(CellDirection::LeftToRight) => false,
+        _ => text.trim_start_matches(' ').starts_with(is_leftward_letter),
+    }
+}
+
 impl TextFrame {
     fn quarter(&self) -> bool {
         matches!(
             self.direction,
-            CellDirection::TopToBottom | CellDirection::BottomToTop
+            Some(CellDirection::TopToBottom | CellDirection::BottomToTop)
         )
     }
 
@@ -51,7 +93,7 @@ impl TextFrame {
         let insets = if self.quarter() {
             2 * CELL_INSET
         } else {
-            self.insets[0] + self.insets[1]
+            self.margins.left + self.margins.right
         };
         (along - insets - self.indent() - self.lead).max(0)
     }
@@ -59,7 +101,7 @@ impl TextFrame {
     fn indent(&self) -> i64 {
         match self.alignment.horizontal {
             CellHorizontal::Left | CellHorizontal::Right | CellHorizontal::Distributed => {
-                i64::from(self.alignment.indent_emu)
+                self.margins.indent
             }
             _ => 0,
         }
@@ -72,7 +114,7 @@ impl TextFrame {
         if self.kind != ValueKind::Text || placement.angle != 0 {
             return None;
         }
-        let edges = [self.insets[0] - x, self.size[0] - self.insets[1] - x];
+        let edges = [self.margins.left - x, self.size[0] - self.margins.right - x];
         Some(edges.map(|edge| edge * 100 / i64::from(placement.percent.max(1))))
     }
 
@@ -100,10 +142,10 @@ impl TextFrame {
             CellHorizontal::Center | CellHorizontal::CenterAcross | CellHorizontal::Distributed => {
                 None
             }
-            CellHorizontal::General => match (self.direction, self.kind) {
-                (_, ValueKind::Boolean | ValueKind::Error) => None,
-                (_, ValueKind::Number) | (CellDirection::RightToLeft, _) => Some(true),
-                _ => Some(false),
+            CellHorizontal::General => match self.kind {
+                ValueKind::Boolean | ValueKind::Error => None,
+                ValueKind::Number => Some(true),
+                _ => Some(self.right),
             },
         }
     }
@@ -138,9 +180,8 @@ pub fn centered_columns(snapshot: &Snapshot, table: &Table, at: CellAddress, end
 
 /// Only the last of several lines carries an accounting underline.
 pub fn line_rules(space: Option<[i64; 2]>, last: bool) -> LineRules {
-    LineRules {
+    LineRules::Sheet {
         cell: space.map(|space| if last { space } else { [0; 2] }),
-        ..LineRules::SHEET
     }
 }
 
@@ -209,9 +250,9 @@ pub fn place(frame: &TextFrame, lines: &mut [LineBox], text: &str) -> Placement 
         CellVertical::Bottom => free.max(0),
     };
     let horizontal = |span: i64, advance: i64| match frame.leftward() {
-        Some(false) => frame.insets[0] + frame.indent() + frame.lead,
-        Some(true) => span - frame.insets[1] - frame.indent() - advance,
-        None => (span - advance) / 2,
+        Some(false) => frame.margins.left + frame.indent() + frame.lead,
+        Some(true) => span - frame.margins.right - frame.indent() - advance,
+        None => (span - advance) / 2 + frame.margins.center,
     };
     let baseline = |index: usize, gap: i64, lines: &[LineBox]| {
         scaled(lines[index].offset + lines[index].ascent) + gap * index as i64
@@ -225,7 +266,7 @@ pub fn place(frame: &TextFrame, lines: &mut [LineBox], text: &str) -> Placement 
         } else {
             0
         };
-        let up = frame.direction == CellDirection::BottomToTop;
+        let up = frame.direction == Some(CellDirection::BottomToTop);
         let placed = (0..lines.len()).map(|index| {
             let advance = scaled(lines[index].advance);
             let free = height - 2 * CELL_INSET - advance;

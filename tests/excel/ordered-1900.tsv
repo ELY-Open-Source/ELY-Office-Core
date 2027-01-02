@@ -1,0 +1,802 @@
+book	ordered-1900	1900	16.0.20625.0
+input	A1	n:3
+input	A2	n:-1.5
+input	A3	n:0
+input	A4	n:7
+input	A5	n:7
+input	A6	n:12.25
+input	A7	n:0.1
+input	A8	n:-4
+input	B1	n:5
+input	B2	t:5
+input	B3	t:abc
+input	B4	b:TRUE
+input	B6	f:=""
+input	B7	t:2.50
+input	B8	n:1
+input	C1	n:1
+input	C2	e:#N/A
+input	C3	n:2
+input	C4	e:#DIV/0!
+input	C5	t:x
+input	C6	b:FALSE
+input	C8	n:9
+input	D1	t:apple
+input	D2	t:Apple pie
+input	D3	t:banana
+input	D4	t:ap?le
+input	D5	t:a*b
+input	D6	f:=""
+input	D8	t:APPLE
+input	E1	n:1
+input	E2	n:2
+input	E3	n:3
+input	E4	n:5
+input	E5	n:5
+input	E6	n:8
+input	E7	n:13
+input	E8	n:21
+input	F1	n:21
+input	F2	n:13
+input	F3	n:8
+input	F4	n:5
+input	F5	n:5
+input	F6	n:3
+input	F7	n:2
+input	F8	n:1
+input	G1	n:44197
+input	G2	n:44228
+input	G3	n:44256.5
+input	G4	n:43831
+input	G5	n:60
+input	G6	n:59
+input	G7	n:61
+input	G8	n:45292
+input	H1	b:TRUE
+input	H2	b:FALSE
+input	H3	b:TRUE
+input	H4	b:FALSE
+input	H5	b:TRUE
+input	H6	b:TRUE
+input	H7	b:FALSE
+input	H8	b:FALSE
+input	J1	t:alpha
+input	J2	t:beta
+input	J3	t:delta
+input	J4	t:gamma
+input	J5	t:omega
+input	J6	t:pi
+input	J7	t:rho
+input	J8	t:sigma
+input	K1	n:-1000
+input	K2	n:200
+input	K3	n:300
+input	K4	n:400
+input	K5	n:500
+input	K6	n:0
+input	K7	n:-50
+input	K8	n:100
+input	L1	t:1
+input	L2	t:2
+input	L3	t:03
+input	L4	t:-4
+input	L5	t:1e2
+input	L6	t:12%
+input	L7	t:$5
+input	L8	t:1,234
+input	M1	n:1e+307
+input	M2	n:1e-307
+input	M3	n:123456789012345
+input	M4	n:0.30000000000000004
+input	M5	n:-0.5
+input	M6	n:2.5
+input	M7	n:1.005
+input	M8	n:1000000000000000.0
+input	N1	t:2021-01-01
+input	N2	t:1/2/2021
+input	N3	t:Jan 5, 2021
+input	N4	t:12:30
+input	N5	t:6:00 PM
+input	N6	t:2/29/1900
+input	N7	t:31/12/2020
+input	N8	t:1-Mar-21
+input	P1	n:1
+input	P2	n:2
+input	P3	n:4
+input	P4	n:0.5
+input	P5	n:1
+input	P7	t:k
+input	P8	n:3
+input	Q1	n:2
+input	Q2	n:-1
+input	Q3	n:1
+input	Q4	n:3
+input	Q5	n:2
+input	Q7	n:5
+input	Q8	b:TRUE
+input	R1	n:5
+input	R2	n:0
+input	R3	n:3
+input	R4	n:1
+input	R5	n:3
+input	R7	f:=""
+input	R8	t:4
+input	A20	t:Name
+input	B20	t:Dept
+input	C20	t:Age
+input	D20	t:Pay
+input	E20	t:Start
+input	A21	t:Ann
+input	B21	t:East
+input	C21	n:31
+input	D21	n:1200.5
+input	E21	n:44197
+input	A22	t:Bob
+input	B22	t:West
+input	C22	n:45
+input	D22	n:900
+input	E22	n:43831
+input	A23	t:Cid
+input	B23	t:East
+input	D23	n:1500
+input	E23	n:44228
+input	A24	t:Dee
+input	B24	t:north
+input	C24	n:28
+input	D24	t:n/a
+input	E24	n:45292
+input	A25	t:Ann
+input	B25	t:West
+input	C25	n:52
+input	D25	n:2100.25
+input	E25	n:44000
+input	A26	t:Eve
+input	B26	f:=""
+input	C26	n:39
+input	D26	n:0
+input	E26	n:44197
+input	A27	t:annie
+input	B27	t:East
+input	C27	n:45
+input	D27	n:-300
+input	A30	t:Name
+input	B30	t:Dept
+input	C30	t:Age
+input	D30	t:Age
+input	E30	t:Pay
+input	F30	t:Rule
+input	A31	t:Ann
+input	B31	t:East
+input	C31	t:>30
+input	D31	t:<50
+input	E31	t:>1000
+input	A32	f:="=Ann"
+input	B32	t:West
+input	C32	f:=""
+input	E32	t:<=0
+input	A33	t:A*
+input	B33	t:<>East
+input	C33	n:45
+input	A35	t:?ob
+input	B35	t:=
+input	C35	t:<>
+input	D35	t:>=45
+input	E35	t:n/a
+input	F35	b:TRUE
+function	PIVOTBY
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,2,0)	4x4	t:	t:p	t:q	t:r	t:a	n:2	t:	t:	t:b	t:	n:18	t:	t:c	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,0,2)	4x4	t:	t:p	t:r	t:q	t:a	n:2	t:	t:	t:b	t:	t:	n:18	t:c	t:	n:2	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,0,-2)	4x4	t:	t:q	t:p	t:r	t:a	t:	n:2	t:	t:b	n:18	t:	t:	t:c	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,0,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,-3,0)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,1,0)	4x4	t:	t:p	t:q	t:r	t:a	n:2	t:	t:	t:b	t:	n:18	t:	t:c	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,-1,0)	4x4	t:	t:p	t:q	t:r	t:c	t:	t:	n:2	t:b	t:	n:18	t:	t:a	n:2	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,2,1)	4x5	t:	t:p	t:q	t:r	t:Total	t:a	n:2	t:	t:	n:2	t:c	t:	t:	n:2	n:2	t:b	t:	n:18	t:	n:18
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,1,2)	4x5	t:	t:p	t:r	t:q	t:Total	t:a	n:2	t:	t:	n:2	t:b	t:	t:	n:18	n:18	t:c	t:	n:2	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,1,-2)	4x5	t:	t:q	t:p	t:r	t:Total	t:a	t:	n:2	t:	n:2	t:b	n:18	t:	t:	n:18	t:c	t:	t:	n:2	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,1,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,1,-3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,1,1)	4x5	t:	t:p	t:q	t:r	t:Total	t:a	n:2	t:	t:	n:2	t:b	t:	n:18	t:	n:18	t:c	t:	t:	n:2	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,-1,1)	4x5	t:	t:p	t:q	t:r	t:Total	t:c	t:	t:	n:2	n:2	t:b	t:	n:18	t:	n:18	t:a	n:2	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,2,0)	5x4	t:	t:p	t:q	t:r	t:a	n:2	t:	t:	t:b	t:	n:18	t:	t:c	t:	t:	n:2	t:Total	n:2	n:18	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,-2,0)	5x4	t:	t:p	t:q	t:r	t:a	n:2	t:	t:	t:b	t:	n:18	t:	t:c	t:	t:	n:2	t:Total	n:2	n:18	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,,0,-2)	5x4	t:	t:q	t:p	t:r	t:a	t:	n:2	t:	t:b	n:18	t:	t:	t:c	t:	t:	n:2	t:Total	n:18	n:2	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,,0,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,,0,-3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,1,0)	5x4	t:	t:p	t:q	t:r	t:a	n:2	t:	t:	t:b	t:	n:18	t:	t:c	t:	t:	n:2	t:Total	n:2	n:18	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,-1,0)	5x4	t:	t:p	t:q	t:r	t:c	t:	t:	n:2	t:b	t:	n:18	t:	t:a	n:2	t:	t:	t:Total	n:2	n:18	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,2,1)	5x5	t:	t:p	t:q	t:r	t:Total	t:a	n:2	t:	t:	n:2	t:c	t:	t:	n:2	n:2	t:b	t:	n:18	t:	n:18	t:Total	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,-2,1)	5x5	t:	t:p	t:q	t:r	t:Total	t:b	t:	n:18	t:	n:18	t:a	n:2	t:	t:	n:2	t:c	t:	t:	n:2	n:2	t:Total	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,,1,-2)	5x5	t:	t:q	t:p	t:r	t:Total	t:a	t:	n:2	t:	n:2	t:b	n:18	t:	t:	n:18	t:c	t:	t:	n:2	n:2	t:Total	n:18	n:2	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,,1,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,,1,1)	5x5	t:	t:p	t:q	t:r	t:Total	t:a	n:2	t:	t:	n:2	t:b	t:	n:18	t:	n:18	t:c	t:	t:	n:2	n:2	t:Total	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,,1,-1)	5x5	t:	t:r	t:q	t:p	t:Total	t:a	t:	t:	n:2	n:2	t:b	t:	n:18	t:	n:18	t:c	n:2	t:	t:	n:2	t:Total	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,2,0)	5x4	t:	t:p	t:q	t:r	t:Total	n:2	n:18	n:2	t:a	n:2	t:	t:	t:b	t:	n:18	t:	t:c	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,-2,0)	5x4	t:	t:p	t:q	t:r	t:Total	n:2	n:18	n:2	t:a	n:2	t:	t:	t:b	t:	n:18	t:	t:c	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,3,0)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,-3,0)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,,0,-3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,,0,1)	5x4	t:	t:p	t:q	t:r	t:Total	n:2	n:18	n:2	t:a	n:2	t:	t:	t:b	t:	n:18	t:	t:c	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,,0,-1)	5x4	t:	t:r	t:q	t:p	t:Total	n:2	n:18	n:2	t:a	t:	t:	n:2	t:b	t:	n:18	t:	t:c	n:2	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,2,-1)	4x5	t:	t:Total	t:p	t:q	t:r	t:a	n:2	n:2	t:	t:	t:c	n:2	t:	t:	n:2	t:b	n:18	t:	n:18	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,-2,-1)	4x5	t:	t:Total	t:p	t:q	t:r	t:b	n:18	t:	n:18	t:	t:a	n:2	n:2	t:	t:	t:c	n:2	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,3,-1)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,-3,-1)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,-1,-3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,-1,1)	4x5	t:	t:Total	t:p	t:q	t:r	t:a	n:2	n:2	t:	t:	t:b	n:18	t:	n:18	t:	t:c	n:2	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,,-1,-1)	4x5	t:	t:Total	t:r	t:q	t:p	t:a	n:2	t:	t:	n:2	t:b	n:18	t:	n:18	t:	t:c	n:2	n:2	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,,-1,2)	5x5	t:	t:Total	t:p	t:r	t:q	t:Total	n:22	n:2	n:2	n:18	t:a	n:2	n:2	t:	t:	t:b	n:18	t:	t:	n:18	t:c	n:2	t:	n:2	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,-2,-1)	5x5	t:	t:Total	t:p	t:q	t:r	t:Total	n:22	n:2	n:18	n:2	t:b	n:18	t:	n:18	t:	t:a	n:2	n:2	t:	t:	t:c	n:2	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,3,-1)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,1,-1)	5x5	t:	t:Total	t:p	t:q	t:r	t:Total	n:22	n:2	n:18	n:2	t:a	n:2	n:2	t:	t:	t:b	n:18	t:	n:18	t:	t:c	n:2	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,-1,-1)	5x5	t:	t:Total	t:p	t:q	t:r	t:Total	n:22	n:2	n:18	n:2	t:c	n:2	t:	t:	n:2	t:b	n:18	t:	n:18	t:	t:a	n:2	n:2	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,-1,,-1,-1)	5x5	t:	t:Total	t:r	t:q	t:p	t:Total	n:22	n:2	n:18	n:2	t:a	n:2	t:	t:	n:2	t:b	n:18	t:	n:18	t:	t:c	n:2	n:2	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,,,2)	5x5	t:	t:p	t:r	t:q	t:Total	t:a	n:2	t:	t:	n:2	t:b	t:	t:	n:18	n:18	t:c	t:	n:2	t:	n:2	t:Total	n:2	n:2	n:18	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,,,-2)	5x5	t:	t:q	t:p	t:r	t:Total	t:a	t:	n:2	t:	n:2	t:b	n:18	t:	t:	n:18	t:c	t:	t:	n:2	n:2	t:Total	n:18	n:2	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,,,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,-3,)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,1,)	5x5	t:	t:p	t:q	t:r	t:Total	t:a	n:2	t:	t:	n:2	t:b	t:	n:18	t:	n:18	t:c	t:	t:	n:2	n:2	t:Total	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,-1,)	5x5	t:	t:p	t:q	t:r	t:Total	t:c	t:	t:	n:2	n:2	t:b	t:	n:18	t:	n:18	t:a	n:2	t:	t:	n:2	t:Total	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,,,-1)	5x5	t:	t:r	t:q	t:p	t:Total	t:a	t:	t:	n:2	n:2	t:b	t:	n:18	t:	n:18	t:c	n:2	t:	t:	n:2	t:Total	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,0,,0,2)	4x7	t:	t:p	t:p	t:r	t:r	t:q	t:q	t:a	n:2	n:12	t:	t:	t:	t:	t:b	t:	t:	t:	t:	n:18	n:10	t:c	t:	t:	n:2	n:4	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,0,,0,-2)	4x7	t:	t:q	t:q	t:p	t:p	t:r	t:r	t:a	t:	t:	n:2	n:12	t:	t:	t:b	n:18	n:10	t:	t:	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,0,,0,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,0,,0,-3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,0,,0,1)	4x7	t:	t:p	t:p	t:q	t:q	t:r	t:r	t:a	n:2	n:12	t:	t:	t:	t:	t:b	t:	t:	n:18	n:10	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,0,,0,-1)	4x7	t:	t:r	t:r	t:q	t:q	t:p	t:p	t:a	t:	t:	t:	t:	n:2	n:12	t:b	t:	t:	n:18	n:10	t:	t:	t:c	n:2	n:4	t:	t:	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,1,2,0)	5x7	t:	t:p	t:p	t:q	t:q	t:r	t:r	t:a	n:2	n:12	t:	t:	t:	t:	t:b	t:	t:	n:18	n:10	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4	t:Total	n:2	n:12	n:18	n:10	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,1,,0,2)	5x7	t:	t:p	t:p	t:r	t:r	t:q	t:q	t:a	n:2	n:12	t:	t:	t:	t:	t:b	t:	t:	t:	t:	n:18	n:10	t:c	t:	t:	n:2	n:4	t:	t:	t:Total	n:2	n:12	n:2	n:4	n:18	n:10
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,1,,0,-2)	5x7	t:	t:q	t:q	t:p	t:p	t:r	t:r	t:a	t:	t:	n:2	n:12	t:	t:	t:b	n:18	n:10	t:	t:	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4	t:Total	n:18	n:10	n:2	n:12	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,1,,0,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,1,,0,1)	5x7	t:	t:p	t:p	t:q	t:q	t:r	t:r	t:a	n:2	n:12	t:	t:	t:	t:	t:b	t:	t:	n:18	n:10	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4	t:Total	n:2	n:12	n:18	n:10	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,1,-1,0)	5x7	t:	t:p	t:p	t:q	t:q	t:r	t:r	t:c	t:	t:	t:	t:	n:2	n:4	t:b	t:	t:	n:18	n:10	t:	t:	t:a	n:2	n:12	t:	t:	t:	t:	t:Total	n:2	n:12	n:18	n:10	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,-1,2,0)	5x7	t:	t:p	t:p	t:q	t:q	t:r	t:r	t:Total	n:2	n:12	n:18	n:10	n:2	n:4	t:a	n:2	n:12	t:	t:	t:	t:	t:b	t:	t:	n:18	n:10	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,-1,-2,0)	5x7	t:	t:p	t:p	t:q	t:q	t:r	t:r	t:Total	n:2	n:12	n:18	n:10	n:2	n:4	t:a	n:2	n:12	t:	t:	t:	t:	t:b	t:	t:	n:18	n:10	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,-1,,0,-2)	5x7	t:	t:q	t:q	t:p	t:p	t:r	t:r	t:Total	n:18	n:10	n:2	n:12	n:2	n:4	t:a	t:	t:	n:2	n:12	t:	t:	t:b	n:18	n:10	t:	t:	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,-1,,0,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,-1,,0,1)	5x7	t:	t:p	t:p	t:q	t:q	t:r	t:r	t:Total	n:2	n:12	n:18	n:10	n:2	n:4	t:a	n:2	n:12	t:	t:	t:	t:	t:b	t:	t:	n:18	n:10	t:	t:	t:c	t:	t:	t:	t:	n:2	n:4
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,-1,,0,-1)	5x7	t:	t:r	t:r	t:q	t:q	t:p	t:p	t:Total	n:2	n:4	n:18	n:10	n:2	n:12	t:a	t:	t:	t:	t:	n:2	n:12	t:b	t:	t:	n:18	n:10	t:	t:	t:c	n:2	n:4	t:	t:	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9,5;1,6;2,4;1,6;9,5},SUM,0,0,,-1,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,0,,0,3)	5x5	t:	t:p	t:p	t:q	t:r	t:	n:1	n:2	n:1	n:2	t:a	n:1	n:1	t:	t:	t:b	t:	t:	n:18	t:	t:c	t:	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,0,,0,-3)	5x5	t:	t:p	t:p	t:q	t:r	t:	n:1	n:2	n:1	n:2	t:a	n:1	n:1	t:	t:	t:b	t:	t:	n:18	t:	t:c	t:	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,0,,0,{-1;2})	5x5	t:	t:r	t:q	t:p	t:p	t:	n:2	n:1	n:1	n:2	t:a	t:	t:	n:1	n:1	t:b	t:	n:18	t:	t:	t:c	n:2	t:	t:	t:
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,{-1;2},0)	5x5	t:	t:	t:p	t:q	t:r	t:r	n:2	t:	t:	n:2	t:q	n:1	t:	n:18	t:	t:p	n:1	n:1	t:	t:	t:p	n:2	n:1	t:	t:
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,3,1)	5x6	t:	t:	t:p	t:q	t:r	t:Total	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:1	t:	t:	n:1	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:18	t:	n:18
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,-3,1)	5x6	t:	t:	t:p	t:q	t:r	t:Total	t:q	n:1	t:	n:18	t:	n:18	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:1	t:	t:	n:1	t:r	n:2	t:	t:	n:2	n:2
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,{-1;2},1)	5x6	t:	t:	t:p	t:q	t:r	t:Total	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:18	t:	n:18	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:1	t:	t:	n:1
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,0,-2,1)	5x6	t:	t:	t:p	t:q	t:r	t:Total	t:p	n:2	n:1	t:	t:	n:1	t:p	n:1	n:1	t:	t:	n:1	t:q	n:1	t:	n:18	t:	n:18	t:r	n:2	t:	t:	n:2	n:2
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,3,0)	6x5	t:	t:	t:p	t:q	t:r	t:p	n:1	n:1	t:	t:	t:p	n:2	n:1	t:	t:	t:q	n:1	t:	n:18	t:	t:r	n:2	t:	t:	n:2	t:Total	t:	n:2	n:18	n:2
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,-3,0)	6x5	t:	t:	t:p	t:q	t:r	t:p	n:1	n:1	t:	t:	t:p	n:2	n:1	t:	t:	t:q	n:1	t:	n:18	t:	t:r	n:2	t:	t:	n:2	t:Total	t:	n:2	n:18	n:2
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,{-1;2},0)	6x5	t:	t:	t:p	t:q	t:r	t:r	n:2	t:	t:	n:2	t:q	n:1	t:	n:18	t:	t:p	n:1	n:1	t:	t:	t:p	n:2	n:1	t:	t:	t:Total	t:	n:2	n:18	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,1,,1,3)	6x6	t:	t:p	t:p	t:q	t:r	t:Total	t:	n:1	n:2	n:1	n:2	t:	t:a	n:1	n:1	t:	t:	n:2	t:b	t:	t:	n:18	t:	n:18	t:c	t:	t:	t:	n:2	n:2	t:Total	n:1	n:1	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,1,,1,-3)	6x6	t:	t:p	t:p	t:q	t:r	t:Total	t:	n:1	n:2	n:1	n:2	t:	t:a	n:1	n:1	t:	t:	n:2	t:b	t:	t:	n:18	t:	n:18	t:c	t:	t:	t:	n:2	n:2	t:Total	n:1	n:1	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,1,,1,{-1;2})	6x6	t:	t:r	t:q	t:p	t:p	t:Total	t:	n:2	n:1	n:1	n:2	t:	t:a	t:	t:	n:1	n:1	n:2	t:b	t:	n:18	t:	t:	n:18	t:c	n:2	t:	t:	t:	n:2	t:Total	n:2	n:18	n:1	n:1	n:22
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,1,{-1;2},1)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:18	t:	n:18	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:1	t:	t:	n:1	t:Total	t:	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,0,,,{-1;2})	5x6	t:	t:r	t:q	t:p	t:p	t:Total	t:	n:2	n:1	n:1	n:2	t:	t:a	t:	t:	n:1	n:1	n:2	t:b	t:	n:18	t:	t:	n:18	t:c	n:2	t:	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,0,,,-2)	5x6	t:	t:p	t:p	t:q	t:r	t:Total	t:	n:2	n:1	n:1	n:2	t:	t:a	n:1	n:1	t:	t:	n:2	t:b	t:	t:	n:18	t:	n:18	t:c	t:	t:	t:	n:2	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;9},SUM,0,1,,,{-1;2})	6x6	t:	t:r	t:q	t:p	t:p	t:Total	t:	n:2	n:1	n:1	n:2	t:	t:a	t:	t:	n:1	n:1	n:2	t:b	t:	n:18	t:	t:	n:18	t:c	n:2	t:	t:	t:	n:2	t:Total	n:2	n:18	n:1	n:1	n:22
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,{-1;2},1)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:18	t:	n:18	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:1	t:	t:	n:1	t:Total	t:	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;9},SUM,0,,-2,1)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:p	n:2	n:1	t:	t:	n:1	t:p	n:1	n:1	t:	t:	n:1	t:q	n:1	t:	n:18	t:	n:18	t:r	n:2	t:	t:	n:2	n:2	t:Total	t:	n:2	n:18	n:2	n:22
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,0,2,,0)	5x4	t:	t:p	t:q	t:r	t:a	n:1	t:	t:	t:b	t:	n:1	t:	t:c	t:	t:	n:1	t:Total	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,1,2,,0)	5x5	t:	t:p	t:q	t:r	t:Total	t:a	n:1	t:	t:	n:0.09523809523809523	t:b	t:	n:1	t:	n:0.8095238095238095	t:c	t:	t:	n:1	n:0.09523809523809523	t:Total	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,3,1,,,0)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:p	n:1	n:0.5	t:	t:	n:0.047619047619047616	t:p	n:2	n:0.5	t:	t:	n:0.047619047619047616	t:r	n:2	t:	t:	n:1	n:0.09523809523809523	t:q	n:1	t:	n:1	t:	n:0.8095238095238095	t:Total	t:	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,0,,,0)	5x4	t:	t:p	t:q	t:r	t:a	n:1	t:	t:	t:b	t:	n:1	t:	t:c	t:	t:	n:1	t:Total	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,1,,,0)	5x5	t:	t:p	t:q	t:r	t:Total	t:b	t:	n:1	t:	n:0.8095238095238095	t:a	n:1	t:	t:	n:0.09523809523809523	t:c	t:	t:	n:1	n:0.09523809523809523	t:Total	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-3,1,,,0)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:q	n:1	t:	n:1	t:	n:0.8095238095238095	t:p	n:1	n:0.5	t:	t:	n:0.047619047619047616	t:p	n:2	n:0.5	t:	t:	n:0.047619047619047616	t:r	n:2	t:	t:	n:1	n:0.09523809523809523	t:Total	t:	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;8},PERCENTOF,0,1,,1,-3,,0)	6x6	t:	t:p	t:p	t:q	t:r	t:Total	t:	n:1	n:2	n:1	n:2	t:	t:a	n:1	n:1	t:	t:	n:0.09523809523809523	t:b	t:	t:	n:1	t:	n:0.8095238095238095	t:c	t:	t:	t:	n:1	n:0.09523809523809523	t:Total	n:1	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,0,2,,1)	5x4	t:	t:p	t:r	t:q	t:a	n:1	t:	t:	t:b	t:	t:	n:1	t:c	t:	n:1	t:	t:Total	n:0.09523809523809523	n:0.09523809523809523	n:0.8095238095238095
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,1,2,,1)	5x5	t:	t:p	t:r	t:q	t:Total	t:a	n:1	t:	t:	n:1	t:b	t:	t:	n:1	n:1	t:c	t:	n:1	t:	n:1	t:Total	n:0.09523809523809523	n:0.09523809523809523	n:0.8095238095238095	n:1
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,3,1,,,1)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:1	t:	t:	n:1	t:q	n:1	t:	n:1	t:	n:1	t:r	n:2	t:	t:	n:1	n:1	t:Total	t:	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,0,,,1)	5x4	t:	t:p	t:q	t:r	t:a	n:1	t:	t:	t:b	t:	n:1	t:	t:c	t:	t:	n:1	t:Total	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,1,,,1)	5x5	t:	t:p	t:q	t:r	t:Total	t:a	n:1	t:	t:	n:1	t:b	t:	n:1	t:	n:1	t:c	t:	t:	n:1	n:1	t:Total	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-3,1,,,1)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:1	t:	t:	n:1	t:q	n:1	t:	n:1	t:	n:1	t:r	n:2	t:	t:	n:1	n:1	t:Total	t:	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;8},PERCENTOF,0,1,,1,-3,,1)	6x6	t:	t:p	t:p	t:q	t:r	t:Total	t:	n:1	n:2	n:1	n:2	t:	t:a	n:0.5	n:0.5	t:	t:	n:1	t:b	t:	t:	n:1	t:	n:1	t:c	t:	t:	t:	n:1	n:1	t:Total	n:0.047619047619047616	n:0.047619047619047616	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,0,2,,2)	5x4	t:	t:p	t:r	t:q	t:a	n:0.09523809523809523	t:	t:	t:b	t:	t:	n:0.8095238095238095	t:c	t:	n:0.09523809523809523	t:	t:Total	n:0.09523809523809523	n:0.09523809523809523	n:0.8095238095238095
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,1,2,,2)	5x5	t:	t:p	t:r	t:q	t:Total	t:a	n:0.09523809523809523	t:	t:	n:0.09523809523809523	t:b	t:	t:	n:0.8095238095238095	n:0.8095238095238095	t:c	t:	n:0.09523809523809523	t:	n:0.09523809523809523	t:Total	n:0.09523809523809523	n:0.09523809523809523	n:0.8095238095238095	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;8},PERCENTOF,0,1,,1,3,,2)	6x6	t:	t:p	t:p	t:q	t:r	t:Total	t:	n:1	n:2	n:1	n:2	t:	t:a	n:0.047619047619047616	n:0.047619047619047616	t:	t:	n:0.09523809523809523	t:b	t:	t:	n:0.8095238095238095	t:	n:0.8095238095238095	t:c	t:	t:	t:	n:0.09523809523809523	n:0.09523809523809523	t:Total	n:0.047619047619047616	n:0.047619047619047616	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,0,,,2)	5x4	t:	t:p	t:q	t:r	t:a	n:0.09523809523809523	t:	t:	t:b	t:	n:0.8095238095238095	t:	t:c	t:	t:	n:0.09523809523809523	t:Total	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,1,,,2)	5x5	t:	t:p	t:q	t:r	t:Total	t:b	t:	n:0.8095238095238095	t:	n:0.8095238095238095	t:a	n:0.09523809523809523	t:	t:	n:0.09523809523809523	t:c	t:	t:	n:0.09523809523809523	n:0.09523809523809523	t:Total	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-3,1,,,2)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:q	n:1	t:	n:0.8095238095238095	t:	n:0.8095238095238095	t:p	n:1	n:0.047619047619047616	t:	t:	n:0.047619047619047616	t:p	n:2	n:0.047619047619047616	t:	t:	n:0.047619047619047616	t:r	n:2	t:	t:	n:0.09523809523809523	n:0.09523809523809523	t:Total	t:	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,2,0,,,3)	5x4	t:	t:p	t:q	t:r	t:a	n:1	t:	t:	t:b	t:	n:1	t:	t:c	t:	t:	n:1	t:Total	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,0,2,,3)	5x4	t:	t:p	t:r	t:q	t:a	n:1	t:	t:	t:b	t:	t:	n:1	t:c	t:	n:1	t:	t:Total	n:0.09523809523809523	n:0.09523809523809523	n:0.8095238095238095
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,1,2,,3)	5x5	t:	t:p	t:r	t:q	t:Total	t:a	n:1	t:	t:	n:1	t:b	t:	t:	n:1	n:1	t:c	t:	n:1	t:	n:1	t:Total	n:0.09523809523809523	n:0.09523809523809523	n:0.8095238095238095	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;8},PERCENTOF,0,1,,1,3,,3)	6x6	t:	t:p	t:p	t:q	t:r	t:Total	t:	n:1	n:2	n:1	n:2	t:	t:a	n:0.5	n:0.5	t:	t:	n:1	t:b	t:	t:	n:1	t:	n:1	t:c	t:	t:	t:	n:1	n:1	t:Total	n:0.5	n:0.5	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,0,,,3)	5x4	t:	t:p	t:q	t:r	t:a	n:1	t:	t:	t:b	t:	n:1	t:	t:c	t:	t:	n:1	t:Total	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,1,,,3)	5x5	t:	t:p	t:q	t:r	t:Total	t:a	n:1	t:	t:	n:1	t:b	t:	n:1	t:	n:1	t:c	t:	t:	n:1	n:1	t:Total	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-3,1,,,3)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:1	t:	t:	n:1	t:q	n:1	t:	n:1	t:	n:1	t:r	n:2	t:	t:	n:1	n:1	t:Total	t:	n:0.09523809523809523	n:0.8095238095238095	n:0.09523809523809523	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,2,0,,,4)	5x4	t:	t:p	t:q	t:r	t:a	n:1	t:	t:	t:b	t:	n:1	t:	t:c	t:	t:	n:1	t:Total	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,0,2,,4)	5x4	t:	t:p	t:q	t:r	t:a	n:1	t:	t:	t:b	t:	n:1	t:	t:c	t:	t:	n:1	t:Total	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,1,2,,4)	5x5	t:	t:p	t:q	t:r	t:Total	t:a	n:1	t:	t:	n:0.09523809523809523	t:b	t:	n:1	t:	n:0.8095238095238095	t:c	t:	t:	n:1	n:0.09523809523809523	t:Total	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",1},{9;1;2;1;8},PERCENTOF,0,1,,1,3,,4)	6x6	t:	t:p	t:p	t:q	t:r	t:Total	t:	n:1	n:2	n:1	n:2	t:	t:a	n:1	n:1	t:	t:	n:0.09523809523809523	t:b	t:	t:	n:1	t:	n:0.8095238095238095	t:c	t:	t:	t:	n:1	n:0.09523809523809523	t:Total	n:1	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,,0,-2,,4)	5x4	t:	t:p	t:q	t:r	t:a	n:1	t:	t:	t:b	t:	n:1	t:	t:c	t:	t:	n:1	t:Total	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"c";"a";"b"},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-2,1,,,4)	5x5	t:	t:p	t:q	t:r	t:Total	t:b	t:	n:1	t:	n:0.8095238095238095	t:a	n:1	t:	t:	n:0.09523809523809523	t:c	t:	t:	n:1	n:0.09523809523809523	t:Total	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",1},{"q";"p";"r";"p";"q"},{9;1;2;1;8},PERCENTOF,0,1,-3,1,,,4)	6x6	t:	t:	t:p	t:q	t:r	t:Total	t:q	n:1	t:	n:1	t:	n:1	t:p	n:1	n:0.5	t:	t:	n:0.5	t:p	n:2	n:0.5	t:	t:	n:0.5	t:r	n:2	t:	t:	n:1	n:1	t:Total	t:	n:1	n:1	n:1	n:1
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,4,,4)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,4,,5)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},4,{1;2;3},SUM,0,0,0,0,0,,5)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},4,{1;2;3},SUM,0,0,0,0,0,,"x")	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},4,{1;2;3},SUM,0,0,0,0,0,,#N/A)	1x1	e:#N/A
+A	=PIVOTBY({1;2;1},4,{1;2;3},SUM,0,0,0,0,0,,1/0)	1x1	e:#DIV/0!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,5,,4)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,5,,5)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,5,,"x")	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},5,{1;2;3},SUM,0,0,0,0,0,,"x")	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},5,{1;2;3},SUM,0,0,0,0,0,,#N/A)	1x1	e:#N/A
+A	=PIVOTBY({1;2;1},5,{1;2;3},SUM,0,0,0,0,0,,1/0)	1x1	e:#DIV/0!
+A	=PIVOTBY({1;2;1},"x",{1;2;3},SUM,0,0,0,0,0,,4)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,"x",,5)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,"x",,"x")	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,"x",,#N/A)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,"x",,1/0)	1x1	e:#VALUE!
+A	=PIVOTBY({1;2;1},"x",{1;2;3},SUM,0,0,0,0,0,,1/0)	1x1	e:#DIV/0!
+A	=PIVOTBY({1;2;1},#N/A,{1;2;3},SUM,0,0,0,0,0,,4)	1x1	e:#N/A
+A	=PIVOTBY({1;2;1},#N/A,{1;2;3},SUM,0,0,0,0,0,,5)	1x1	e:#N/A
+A	=PIVOTBY({1;2;1},#N/A,{1;2;3},SUM,0,0,0,0,0,,"x")	1x1	e:#N/A
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,#N/A,,#N/A)	1x1	e:#N/A
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,#N/A,,1/0)	1x1	e:#N/A
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,1/0,,4)	1x1	e:#DIV/0!
+A	=PIVOTBY({1;2;1},1/0,{1;2;3},SUM,0,0,0,0,0,,4)	1x1	e:#DIV/0!
+A	=PIVOTBY({1;2;1},1/0,{1;2;3},SUM,0,0,0,0,0,,5)	1x1	e:#DIV/0!
+A	=PIVOTBY({1;2;1},1/0,{1;2;3},SUM,0,0,0,0,0,,"x")	1x1	e:#DIV/0!
+A	=PIVOTBY({1;2;1},1/0,{1;2;3},SUM,0,0,0,0,0,,#N/A)	1x1	e:#DIV/0!
+A	=PIVOTBY({1;2;1},{1;2;1},{1;2;3},SUM,0,1/0,,1/0)	1x1	e:#DIV/0!
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,0,3)	5x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:x	t:y	t:y	t:x	t:x	t:y	t:a	t:	n:5	n:4	n:1	t:	t:	t:b	t:	n:9	t:	n:6	n:3	t:	t:c	n:2	t:	t:	t:	t:	n:7
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,0,-3)	5x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:y	t:x	t:x	t:y	t:y	t:x	t:a	n:5	t:	n:1	n:4	t:	t:	t:b	n:9	t:	n:6	t:	t:	n:3	t:c	t:	n:2	t:	t:	n:7	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,0,{-1;2})	5x7	t:	n:3	n:3	n:2	n:2	n:1	n:1	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	t:	n:1	n:4	t:	n:5	t:b	n:3	t:	n:6	t:	t:	n:9	t:c	t:	n:7	t:	t:	n:2	t:
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,0,{-1;2},0)	7x5	t:	t:	t:a	t:b	t:c	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:1	n:6	t:	n:2	t:y	n:4	t:	t:	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:9	t:
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,0,{-1;-2},0)	7x5	t:	t:	t:a	t:b	t:c	n:3	t:y	t:	t:	n:7	n:3	t:x	t:	n:3	t:	n:2	t:y	n:4	t:	t:	n:2	t:x	n:1	n:6	t:	n:1	t:y	n:5	n:9	t:	n:1	t:x	t:	t:	n:2
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,0,2,0)	7x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:9	t:	n:2	t:x	n:1	n:6	t:	n:2	t:y	n:4	t:	t:	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,0,-2,0)	7x5	t:	t:	t:a	t:b	t:c	n:1	t:y	n:5	n:9	t:	n:1	t:x	t:	t:	n:2	n:2	t:y	n:4	t:	t:	n:2	t:x	n:1	n:6	t:	n:3	t:y	t:	t:	n:7	n:3	t:x	t:	n:3	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,0,1)	5x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:1	n:4	t:	t:	t:b	t:	n:9	n:6	t:	n:3	t:	t:c	n:2	t:	t:	t:	t:	n:7
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,0,-1)	5x7	t:	n:3	n:3	n:2	n:2	n:1	n:1	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	t:	n:1	n:4	t:	n:5	t:b	n:3	t:	n:6	t:	t:	n:9	t:c	t:	n:7	t:	t:	n:2	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,0,3)	6x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:x	t:y	t:y	t:x	t:x	t:y	t:a	t:	n:5	n:4	n:1	t:	t:	t:b	t:	n:9	t:	n:6	n:3	t:	t:c	n:2	t:	t:	t:	t:	n:7	t:Total	n:2	n:14	n:4	n:7	n:3	n:7
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,0,-3)	6x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:y	t:x	t:x	t:y	t:y	t:x	t:a	n:5	t:	n:1	n:4	t:	t:	t:b	n:9	t:	n:6	t:	t:	n:3	t:c	t:	n:2	t:	t:	n:7	t:	t:Total	n:14	n:2	n:7	n:4	n:7	n:3
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,0,-3,1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:y	n:5	n:9	t:	n:14	n:1	t:x	t:	t:	n:2	n:2	n:2	t:x	n:1	n:6	t:	n:7	n:2	t:y	n:4	t:	t:	n:4	n:3	t:y	t:	t:	n:7	n:7	n:3	t:x	t:	n:3	t:	n:3
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,0,{-1;2},1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:1	n:6	t:	n:7	n:2	t:y	n:4	t:	t:	n:4	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:9	t:	n:14
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,0,{-1;-2},1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:y	t:	t:	n:7	n:7	n:3	t:x	t:	n:3	t:	n:3	n:2	t:y	n:4	t:	t:	n:4	n:2	t:x	n:1	n:6	t:	n:7	n:1	t:y	n:5	n:9	t:	n:14	n:1	t:x	t:	t:	n:2	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,0,2)	6x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:1	n:4	t:	t:	t:b	t:	n:9	n:6	t:	n:3	t:	t:c	n:2	t:	t:	t:	t:	n:7	t:Total	n:2	n:14	n:7	n:4	n:3	n:7
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,0,-2)	6x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:y	t:x	t:y	t:x	t:y	t:x	t:a	n:5	t:	n:4	n:1	t:	t:	t:b	n:9	t:	t:	n:6	t:	n:3	t:c	t:	n:2	t:	t:	n:7	t:	t:Total	n:14	n:2	n:4	n:7	n:7	n:3
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,0,1)	6x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:1	n:4	t:	t:	t:b	t:	n:9	n:6	t:	n:3	t:	t:c	n:2	t:	t:	t:	t:	n:7	t:Total	n:2	n:14	n:7	n:4	n:3	n:7
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,0,-1)	6x7	t:	n:3	n:3	n:2	n:2	n:1	n:1	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	t:	n:1	n:4	t:	n:5	t:b	n:3	t:	n:6	t:	t:	n:9	t:c	t:	n:7	t:	t:	n:2	t:	t:Total	n:3	n:7	n:7	n:4	n:2	n:14
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,0,-1,1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:1	n:6	t:	n:7	n:2	t:y	n:4	t:	t:	n:4	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:9	t:	n:14
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,3,0)	7x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,-3,0)	7x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,{-1;2},0)	7x5	t:	t:	t:a	t:b	t:c	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,0,{-1;-2})	5x7	t:	n:3	n:3	n:2	n:2	n:1	n:1	t:	t:y	t:x	t:y	t:x	t:y	t:x	t:a	t:	t:	n:4	n:8	n:5	t:	t:b	t:	n:3	t:	n:6	n:1	t:	t:c	n:7	t:	t:	t:	t:	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,0,2)	5x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:8	n:4	t:	t:	t:b	t:	n:1	n:6	t:	n:3	t:	t:c	n:2	t:	t:	t:	t:	n:7
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,0,-2)	5x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:y	t:x	t:y	t:x	t:y	t:x	t:a	n:5	t:	n:4	n:8	t:	t:	t:b	n:1	t:	t:	n:6	t:	n:3	t:c	t:	n:2	t:	t:	n:7	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,0,1)	5x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:8	n:4	t:	t:	t:b	t:	n:1	n:6	t:	n:3	t:	t:c	n:2	t:	t:	t:	t:	n:7
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,1,0)	7x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,-1,0)	7x5	t:	t:	t:a	t:b	t:c	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,3,1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:1	t:	n:6	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:y	n:4	t:	t:	n:4	n:2	t:x	n:8	n:6	t:	n:14
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,0,-3)	6x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:y	t:x	t:x	t:y	t:y	t:x	t:a	n:5	t:	n:8	n:4	t:	t:	t:b	n:1	t:	n:6	t:	t:	n:3	t:c	t:	n:2	t:	t:	n:7	t:	t:Total	n:6	n:2	n:14	n:4	n:7	n:3
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,0,{-1;2})	6x7	t:	n:3	n:3	n:2	n:2	n:1	n:1	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	t:	n:8	n:4	t:	n:5	t:b	n:3	t:	n:6	t:	t:	n:1	t:c	t:	n:7	t:	t:	n:2	t:	t:Total	n:3	n:7	n:14	n:4	n:2	n:6
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,0,{-1;-2})	6x7	t:	n:3	n:3	n:2	n:2	n:1	n:1	t:	t:y	t:x	t:y	t:x	t:y	t:x	t:a	t:	t:	n:4	n:8	n:5	t:	t:b	t:	n:3	t:	n:6	n:1	t:	t:c	n:7	t:	t:	t:	t:	n:2	t:Total	n:7	n:3	n:4	n:14	n:6	n:2
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,0,2)	6x7	t:	n:1	n:1	n:2	n:2	n:3	n:3	t:	t:x	t:y	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:8	n:4	t:	t:	t:b	t:	n:1	n:6	t:	n:3	t:	t:c	n:2	t:	t:	t:	t:	n:7	t:Total	n:2	n:6	n:14	n:4	n:3	n:7
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,2,1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:1	t:	n:6	n:2	t:x	n:8	n:6	t:	n:14	n:2	t:y	n:4	t:	t:	n:4	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,-2,1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:y	n:5	n:1	t:	n:6	n:1	t:x	t:	t:	n:2	n:2	n:2	t:y	n:4	t:	t:	n:4	n:2	t:x	n:8	n:6	t:	n:14	n:3	t:y	t:	t:	n:7	n:7	n:3	t:x	t:	n:3	t:	n:3
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,1,1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:1	t:	n:6	n:2	t:x	n:8	n:6	t:	n:14	n:2	t:y	n:4	t:	t:	n:4	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7
+A	=PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,0,-1,1)	7x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:8	n:6	t:	n:14	n:2	t:y	n:4	t:	t:	n:4	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:1	t:	n:6
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q";"p";"r";"p";"q";"r";"p";"q"},{9,1;1,2;2,9;4,1;3,3;7,2;5,0;6,8},SUM,0,0,,0,2)	4x7	t:	t:r	t:r	t:p	t:p	t:q	t:q	t:a	t:	t:	n:10	n:3	t:	t:	t:b	t:	t:	t:	t:	n:18	n:12	t:c	n:9	n:11	t:	t:	t:	t:
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q";"p";"r";"p";"q";"r";"p";"q"},{9,1;1,2;2,9;4,1;3,3;7,2;5,0;6,8},SUM,0,1,,0,2)	5x7	t:	t:r	t:r	t:p	t:p	t:q	t:q	t:a	t:	t:	n:10	n:3	t:	t:	t:b	t:	t:	t:	t:	n:18	n:12	t:c	n:9	n:11	t:	t:	t:	t:	t:Total	n:9	n:11	n:10	n:3	n:18	n:12
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q";"p";"r";"p";"q";"r";"p";"q"},{9,1;1,2;2,9;4,1;3,3;7,2;5,0;6,8},SUM,0,0,,0,-2)	4x7	t:	t:q	t:q	t:p	t:p	t:r	t:r	t:a	t:	t:	n:10	n:3	t:	t:	t:b	n:18	n:12	t:	t:	t:	t:	t:c	t:	t:	t:	t:	n:9	n:11
+A	=PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q";"p";"r";"p";"q";"r";"p";"q"},{9,1;1,2;2,9;4,1;3,3;7,2;5,0;6,8},SUM,0,1,,0,-2)	5x7	t:	t:q	t:q	t:p	t:p	t:r	t:r	t:a	t:	t:	n:10	n:3	t:	t:	t:b	n:18	n:12	t:	t:	t:	t:	t:c	t:	t:	t:	t:	n:9	n:11	t:Total	n:18	n:12	n:10	n:3	n:9	n:11
+A	=PIVOTBY({"q";"p";"r";"p";"q";"r";"p";"q"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9,1;1,2;2,9;4,1;3,3;7,2;5,0;6,8},SUM,0,1,-2,0)	5x7	t:	t:a	t:a	t:b	t:b	t:c	t:c	t:p	n:10	n:3	t:	t:	t:	t:	t:q	t:	t:	n:18	n:12	t:	t:	t:r	t:	t:	t:	t:	n:9	n:11	t:Total	n:10	n:3	n:18	n:12	n:9	n:11
+A	=PIVOTBY({"q";"p";"r";"p";"q";"r";"p";"q"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9,1;1,2;2,9;4,1;3,3;7,2;5,0;6,8},SUM,0,0,3,0)	4x7	t:	t:a	t:a	t:b	t:b	t:c	t:c	t:p	n:10	n:3	t:	t:	t:	t:	t:q	t:	t:	n:18	n:12	t:	t:	t:r	t:	t:	t:	t:	n:9	n:11
+A	=PIVOTBY({"q";"p";"r";"p";"q";"r";"p";"q"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9,1;1,2;2,9;4,1;3,3;7,2;5,0;6,8},SUM,0,1,3,0)	5x7	t:	t:a	t:a	t:b	t:b	t:c	t:c	t:p	n:10	n:3	t:	t:	t:	t:	t:q	t:	t:	n:18	n:12	t:	t:	t:r	t:	t:	t:	t:	n:9	n:11	t:Total	n:10	n:3	n:18	n:12	n:9	n:11
+function	GROUPBY
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,ABS)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,ABS(vx)))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,vx))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,vx*2))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,INDEX(vx,1)))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	n:5	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,{5}))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,-vx))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,TAKE(vx,1)))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,UNIQUE(vx)))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,IF(TRUE,vx)))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,LEN(vx)))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,vx&"a"))	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LEN)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,TRANSPOSE)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,UNIQUE)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,ROWS)	4x2	n:1	n:2	n:2	n:2	n:3	n:1	t:Total	n:5
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,ISNUMBER)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,N)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,T)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,ARRAYTOTEXT)	4x2	n:1	t:1, 3	n:2	t:2, 5	n:3	t:5	t:Total	t:1, 2, 3, 5, 5
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,TOCOL)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,TAKE)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,AND)	4x2	n:1	b:TRUE	n:2	b:TRUE	n:3	b:TRUE	t:Total	b:TRUE
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,TYPE)	4x2	n:1	n:64	n:2	n:64	n:3	n:64	t:Total	n:64
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,ROW)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LARGE)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,MODE.SNGL)	4x2	n:1	e:#N/A	n:2	e:#N/A	n:3	e:#N/A	t:Total	n:5
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,STDEV.S)	4x2	n:1	n:1.4142135623730951	n:2	n:2.1213203435596424	n:3	e:#DIV/0!	t:Total	n:1.7888543819998315
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,ISBLANK)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,SQRT)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,TEXTJOIN)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,INDEX)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,EFFECT)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,PI)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,RAND)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,FACT)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,MEDIAN)	4x2	n:1	n:2	n:2	n:3.5	n:3	n:5	t:Total	n:3
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,NOT)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,ISERROR)	4x2	n:1	e:#VALUE!	n:2	e:#VALUE!	n:3	e:#VALUE!	t:Total	e:#VALUE!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,CONCAT)	4x2	n:1	t:13	n:2	t:25	n:3	t:5	t:Total	t:12355
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,LAMBDA(vy,1)))	4x2	n:1	e:#CALC!	n:2	e:#CALC!	n:3	e:#CALC!	t:Total	e:#CALC!
+A	=GROUPBY({1;2;1;3;2},D!E1:E5,LAMBDA(vx,SUM))	4x2	n:1	e:#CALC!	n:2	e:#CALC!	n:3	e:#CALC!	t:Total	e:#CALC!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,4,4)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},4,0,4)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1,4)	1x1	e:#VALUE!
+A	=GROUPBY(4,{1;2;3},4)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,4,5)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},4,0,5)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1,5)	1x1	e:#VALUE!
+A	=GROUPBY(4,{1;2;3},5)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,4,"x")	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},4,0,"x")	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1,"x")	1x1	e:#VALUE!
+A	=GROUPBY(4,{1;2;3},"x")	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,4,#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},4,0,#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1,#N/A)	1x1	e:#N/A
+A	=GROUPBY(4,{1;2;3},#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},SUM,4,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},4,0,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY(4,{1;2;3},1/0)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,5,4)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},5,0,4)	1x1	e:#VALUE!
+A	=GROUPBY(5,{1;2;3},4)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,5,5)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},5,0,5)	1x1	e:#VALUE!
+A	=GROUPBY(5,{1;2;3},5)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,5,"x")	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},5,0,"x")	1x1	e:#VALUE!
+A	=GROUPBY(5,{1;2;3},"x")	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,5,#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},5,0,#N/A)	1x1	e:#N/A
+A	=GROUPBY(5,{1;2;3},#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},SUM,5,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},5,0,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY(5,{1;2;3},1/0)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,"x",4)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},"x",0,4)	1x1	e:#VALUE!
+A	=GROUPBY("x",{1;2;3},4)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,"x",5)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},"x",0,5)	1x1	e:#VALUE!
+A	=GROUPBY("x",{1;2;3},5)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,"x","x")	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},"x",0,"x")	1x1	e:#VALUE!
+A	=GROUPBY("x",{1;2;3},"x")	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,"x",#N/A)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},"x",0,#N/A)	1x1	e:#N/A
+A	=GROUPBY("x",{1;2;3},#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},SUM,"x",1/0)	1x1	e:#VALUE!
+A	=GROUPBY({1;2;1},{1;2;3},"x",0,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY("x",{1;2;3},1/0)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,#N/A,4)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},#N/A,0,4)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,#N/A,4)	1x1	e:#N/A
+A	=GROUPBY(#N/A,{1;2;3},4)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},SUM,#N/A,5)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},#N/A,0,5)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,#N/A,5)	1x1	e:#N/A
+A	=GROUPBY(#N/A,{1;2;3},5)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},SUM,#N/A,"x")	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},#N/A,0,"x")	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,#N/A,"x")	1x1	e:#N/A
+A	=GROUPBY(#N/A,{1;2;3},"x")	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},SUM,#N/A,#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},#N/A,0,#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,#N/A,#N/A)	1x1	e:#N/A
+A	=GROUPBY(#N/A,{1;2;3},#N/A)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},SUM,#N/A,1/0)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},#N/A,0,1/0)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,#N/A,1/0)	1x1	e:#N/A
+A	=GROUPBY(#N/A,{1;2;3},1/0)	1x1	e:#N/A
+A	=GROUPBY({1;2;1},{1;2;3},SUM,1/0,4)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},1/0,0,4)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1/0,4)	1x1	e:#DIV/0!
+A	=GROUPBY(1/0,{1;2;3},4)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,1/0,5)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},1/0,0,5)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1/0,5)	1x1	e:#DIV/0!
+A	=GROUPBY(1/0,{1;2;3},5)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,1/0,"x")	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},1/0,0,"x")	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1/0,"x")	1x1	e:#DIV/0!
+A	=GROUPBY(1/0,{1;2;3},"x")	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,1/0,#N/A)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},1/0,0,#N/A)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1/0,#N/A)	1x1	e:#DIV/0!
+A	=GROUPBY(1/0,{1;2;3},#N/A)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},SUM,1/0,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2;3},1/0,0,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY({1;2;1},{1;2},SUM,0,0,1/0,1/0)	1x1	e:#DIV/0!
+A	=GROUPBY(1/0,{1;2;3},1/0)	1x1	e:#DIV/0!
+function	BYCOL
+A	=BYCOL({1,-2,3},ABS)	1x3	n:1	n:2	n:3
+A	=BYCOL({1,-2,3},LAMBDA(vx,ABS(vx)))	1x3	n:1	n:2	n:3
+A	=BYCOL({1,-2,3},LAMBDA(vx,vx))	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},LAMBDA(vx,vx*2))	1x3	n:2	n:-4	n:6
+A	=BYCOL({1,-2,3},LAMBDA(vx,INDEX(vx,1)))	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},LAMBDA(vx,{5}))	1x3	n:5	n:5	n:5
+A	=BYCOL({1,-2,3},LAMBDA(vx,-vx))	1x3	n:-1	n:2	n:-3
+A	=BYCOL({1,-2,3},LAMBDA(vx,TAKE(vx,1)))	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},LAMBDA(vx,UNIQUE(vx)))	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},LAMBDA(vx,IF(TRUE,vx)))	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},LAMBDA(vx,LEN(vx)))	1x3	n:1	n:2	n:1
+A	=BYCOL({1,-2,3},LAMBDA(vx,vx&"a"))	1x3	t:1a	t:-2a	t:3a
+A	=BYCOL({1,-2,3},LEN)	1x3	n:1	n:2	n:1
+A	=BYCOL({1,-2,3},TRANSPOSE)	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},UNIQUE)	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},ROWS)	1x3	n:1	n:1	n:1
+A	=BYCOL({1,-2,3},ISNUMBER)	1x3	b:TRUE	b:TRUE	b:TRUE
+A	=BYCOL({1,-2,3},N)	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},T)	1x3	t:	t:	t:
+A	=BYCOL({1,-2,3},ARRAYTOTEXT)	1x3	t:1	t:-2	t:3
+A	=BYCOL({1,-2,3},TOCOL)	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},TAKE)	1x1	e:#VALUE!
+A	=BYCOL({1,-2,3},AND)	1x3	b:TRUE	b:TRUE	b:TRUE
+A	=BYCOL({1,-2,3},TYPE)	1x3	n:64	n:64	n:64
+A	=BYCOL({1,-2,3},ROW)	1x3	e:#VALUE!	e:#VALUE!	e:#VALUE!
+A	=BYCOL({1,-2,3},LARGE)	1x1	e:#VALUE!
+A	=BYCOL({1,-2,3},MODE.SNGL)	1x3	e:#N/A	e:#N/A	e:#N/A
+A	=BYCOL({1,-2,3},STDEV.S)	1x3	e:#DIV/0!	e:#DIV/0!	e:#DIV/0!
+A	=BYCOL({1,-2,3},ISBLANK)	1x3	b:FALSE	b:FALSE	b:FALSE
+A	=BYCOL({1,-2,3},SQRT)	1x3	n:1	e:#NUM!	n:1.7320508075688772
+A	=BYCOL({1,-2,3},TEXTJOIN)	1x1	e:#VALUE!
+A	=BYCOL({1,-2,3},INDEX)	1x1	e:#VALUE!
+A	=BYCOL({1,-2,3},EFFECT)	1x1	e:#VALUE!
+A	=BYCOL({1,-2,3},PI)	1x1	e:#VALUE!
+A	=BYCOL({1,-2,3},RAND)	1x1	e:#VALUE!
+A	=BYCOL({1,-2,3},FACT)	1x3	n:1	e:#NUM!	n:6
+A	=BYCOL({1,-2,3},MEDIAN)	1x3	n:1	n:-2	n:3
+A	=BYCOL({1,-2,3},NOT)	1x3	b:FALSE	b:FALSE	b:FALSE
+A	=BYCOL({1,-2,3},ISERROR)	1x3	b:FALSE	b:FALSE	b:FALSE
+A	=BYCOL({1,-2,3},CONCAT)	1x3	t:1	t:-2	t:3
+A	=BYCOL({1,-2,3},LAMBDA(vx,LAMBDA(vy,1)))	1x3	e:#CALC!	e:#CALC!	e:#CALC!
+A	=BYCOL({1,-2,3},LAMBDA(vx,SUM))	1x3	e:#CALC!	e:#CALC!	e:#CALC!
+function	BYROW
+A	=BYROW({1;2;3},LAMBDA(vx,ABS(vx)))	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},LAMBDA(vx,vx*2))	3x1	n:2	n:4	n:6
+A	=BYROW({1;2;3},LAMBDA(vx,{5}))	3x1	n:5	n:5	n:5
+A	=BYROW({1;2;3},LAMBDA(vx,-vx))	3x1	n:-1	n:-2	n:-3
+A	=BYROW({1;2;3},LAMBDA(vx,TAKE(vx,1)))	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},LAMBDA(vx,UNIQUE(vx)))	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},LAMBDA(vx,IF(TRUE,vx)))	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},LAMBDA(vx,LEN(vx)))	3x1	n:1	n:1	n:1
+A	=BYROW({1;2;3},LAMBDA(vx,vx&"a"))	3x1	t:1a	t:2a	t:3a
+A	=BYROW({1;2;3},TRANSPOSE)	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},UNIQUE)	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},ROWS)	3x1	n:1	n:1	n:1
+A	=BYROW({1;2;3},ISNUMBER)	3x1	b:TRUE	b:TRUE	b:TRUE
+A	=BYROW({1;2;3},N)	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},T)	3x1	t:	t:	t:
+A	=BYROW({1;2;3},ARRAYTOTEXT)	3x1	t:1	t:2	t:3
+A	=BYROW({1;2;3},TOCOL)	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},TAKE)	1x1	e:#VALUE!
+A	=BYROW({1;2;3},AND)	3x1	b:TRUE	b:TRUE	b:TRUE
+A	=BYROW({1;2;3},TYPE)	3x1	n:64	n:64	n:64
+A	=BYROW({1;2;3},ROW)	3x1	e:#VALUE!	e:#VALUE!	e:#VALUE!
+A	=BYROW({1;2;3},LARGE)	1x1	e:#VALUE!
+A	=BYROW({1;2;3},MODE.SNGL)	3x1	e:#N/A	e:#N/A	e:#N/A
+A	=BYROW({1;2;3},STDEV.S)	3x1	e:#DIV/0!	e:#DIV/0!	e:#DIV/0!
+A	=BYROW({1;2;3},ISBLANK)	3x1	b:FALSE	b:FALSE	b:FALSE
+A	=BYROW({1;2;3},SQRT)	3x1	n:1	n:1.4142135623730951	n:1.7320508075688772
+A	=BYROW({1;2;3},TEXTJOIN)	1x1	e:#VALUE!
+A	=BYROW({1;2;3},INDEX)	1x1	e:#VALUE!
+A	=BYROW({1;2;3},EFFECT)	1x1	e:#VALUE!
+A	=BYROW({1;2;3},PI)	1x1	e:#VALUE!
+A	=BYROW({1;2;3},RAND)	1x1	e:#VALUE!
+A	=BYROW({1;2;3},FACT)	3x1	n:1	n:2	n:6
+A	=BYROW({1;2;3},MEDIAN)	3x1	n:1	n:2	n:3
+A	=BYROW({1;2;3},NOT)	3x1	b:FALSE	b:FALSE	b:FALSE
+A	=BYROW({1;2;3},ISERROR)	3x1	b:FALSE	b:FALSE	b:FALSE
+A	=BYROW({1;2;3},CONCAT)	3x1	t:1	t:2	t:3
+A	=BYROW({1;2;3},LAMBDA(vx,LAMBDA(vy,1)))	3x1	e:#CALC!	e:#CALC!	e:#CALC!
+A	=BYROW({1;2;3},LAMBDA(vx,SUM))	3x1	e:#CALC!	e:#CALC!	e:#CALC!
+function	DROP
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,1,3),0,-3)	5x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:3	n:2	n:1	t:a	n:1	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:3	n:6	n:9	t:c	t:	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,3,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:p	n:1	n:1	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:9	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,1,-3),0,-3)	5x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:3	n:2	n:1	n:1	n:2	n:3	t:a	n:5	n:4	n:1	t:	t:	t:	t:b	t:	t:	t:	n:9	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-3,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:p	n:1	n:1	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:9	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,1,{-1;2}),0,-3)	5x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:1	n:2	n:1	n:2	n:3	n:1	t:a	t:	t:	t:	t:	t:	n:1	t:b	t:	t:	n:9	n:6	n:3	t:	t:c	n:7	n:2	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,1,{-1;-2}),0,-3)	5x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:2	n:1	n:3	n:2	n:1	n:3	t:a	t:	t:	t:	t:	t:	n:5	t:b	t:	t:	n:3	n:6	n:9	t:	t:c	n:2	n:7	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,{-1;-2},0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:r	n:2	t:	t:	n:2	t:r	n:1	t:	t:	n:7	t:q	n:3	t:	n:3	t:	t:q	n:2	t:	n:6	t:	t:q	n:1	t:	n:9	t:	t:p	n:3	n:5	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,1,2),0,-3)	5x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:1	n:2	n:3	t:a	n:1	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:9	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,2,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:p	n:1	n:1	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:9	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,1,1),0,-3)	5x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:1	n:2	n:3	t:a	n:1	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:9	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,1,-1),0,-3)	5x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:1	n:2	n:1	n:2	n:3	n:1	t:a	t:	t:	t:	t:	t:	n:1	t:b	t:	t:	n:9	n:6	n:3	t:	t:c	n:7	n:2	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-1,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:r	n:1	t:	t:	n:7	t:r	n:2	t:	t:	n:2	t:q	n:1	t:	n:9	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:	t:p	n:1	n:1	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,1,3),0,-3)	6x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:3	n:2	n:1	t:a	n:1	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:3	n:6	n:9	t:c	t:	t:	t:	t:	t:	t:	t:Total	n:1	n:4	n:5	n:3	n:6	n:9
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,3,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:r	n:2	t:	t:	n:2	n:2	t:r	n:1	t:	t:	n:7	n:7	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:4	t:	t:	n:4	t:p	n:3	n:5	t:	t:	n:5	t:q	n:3	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,1,-3),0,-3)	6x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:3	n:2	n:1	n:1	n:2	n:3	t:a	n:5	n:4	n:1	t:	t:	t:	t:b	t:	t:	t:	n:9	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:	t:Total	n:5	n:4	n:1	n:9	n:6	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,1,{-1;2}),0,-3)	6x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:1	n:2	n:1	n:2	n:3	n:1	t:a	t:	t:	t:	t:	t:	n:1	t:b	t:	t:	n:9	n:6	n:3	t:	t:c	n:7	n:2	t:	t:	t:	t:	t:Total	n:7	n:2	n:9	n:6	n:3	n:1
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,{-1;2},1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:r	n:1	t:	t:	n:7	n:7	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:9	t:	n:9	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3	t:p	n:1	n:1	t:	t:	n:1
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,1,{-1;-2}),0,-3)	6x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:2	n:1	n:3	n:2	n:1	n:3	t:a	t:	t:	t:	t:	t:	n:5	t:b	t:	t:	n:3	n:6	n:9	t:	t:c	n:2	n:7	t:	t:	t:	t:	t:Total	n:2	n:7	n:3	n:6	n:9	n:5
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,{-1;-2},1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:r	n:2	t:	t:	n:2	n:2	t:r	n:1	t:	t:	n:7	n:7	t:q	n:3	t:	n:3	t:	n:3	t:q	n:2	t:	n:6	t:	n:6	t:q	n:1	t:	n:9	t:	n:9	t:p	n:3	n:5	t:	t:	n:5
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,1,2),0,-3)	6x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:1	n:2	n:3	t:a	n:1	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:9	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:	t:Total	n:1	n:4	n:5	n:9	n:6	n:3
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-2,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:p	n:3	n:5	t:	t:	n:5	t:p	n:2	n:4	t:	t:	n:4	t:p	n:1	n:1	t:	t:	n:1	t:q	n:3	t:	n:3	t:	n:3	t:q	n:2	t:	n:6	t:	n:6	t:q	n:1	t:	n:9	t:	n:9
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,1,1),0,-3)	6x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:1	n:2	n:3	t:a	n:1	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:9	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:	t:Total	n:1	n:4	n:5	n:9	n:6	n:3
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,1,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:4	t:	t:	n:4	t:p	n:3	n:5	t:	t:	n:5	t:q	n:1	t:	n:9	t:	n:9	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,1,-1),0,-3)	6x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:1	n:2	n:1	n:2	n:3	n:1	t:a	t:	t:	t:	t:	t:	n:1	t:b	t:	t:	n:9	n:6	n:3	t:	t:c	n:7	n:2	t:	t:	t:	t:	t:Total	n:7	n:2	n:9	n:6	n:3	n:1
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,3),0,-3)	5x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:3	n:2	t:a	n:10	n:1	n:4	n:5	t:	t:	t:b	n:18	t:	t:	t:	n:3	n:6	t:c	n:9	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,3,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	t:p	n:1	n:1	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:9	t:	t:q	n:2	t:	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,-3),0,-3)	5x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:3	n:2	n:1	n:1	n:2	t:a	n:10	n:5	n:4	n:1	t:	t:	t:b	n:18	t:	t:	t:	n:9	n:6	t:c	n:9	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,-3,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	t:p	n:1	n:1	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:9	t:	t:q	n:2	t:	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,{-1;2}),0,-3)	5x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:1	n:2	n:1	n:2	n:3	t:a	n:10	t:	t:	t:	t:	t:	t:b	n:18	t:	t:	n:9	n:6	n:3	t:c	n:9	n:7	n:2	t:	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,{-1;-2}),0,-3)	5x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:2	n:1	n:3	n:2	n:1	t:a	n:10	t:	t:	t:	t:	t:	t:b	n:18	t:	t:	n:3	n:6	n:9	t:c	n:9	n:2	n:7	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,{-1;-2},0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	t:r	n:2	t:	t:	n:2	t:r	n:1	t:	t:	n:7	t:q	n:3	t:	n:3	t:	t:q	n:2	t:	n:6	t:	t:q	n:1	t:	n:9	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,2),0,-3)	5x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:1	n:2	t:a	n:10	n:1	n:4	n:5	t:	t:	t:b	n:18	t:	t:	t:	n:9	n:6	t:c	n:9	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,2,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	t:p	n:1	n:1	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:9	t:	t:q	n:2	t:	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,1),0,-3)	5x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:1	n:2	t:a	n:10	n:1	n:4	n:5	t:	t:	t:b	n:18	t:	t:	t:	n:9	n:6	t:c	n:9	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,-1),0,-3)	5x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:1	n:2	n:1	n:2	n:3	t:a	n:10	t:	t:	t:	t:	t:	t:b	n:18	t:	t:	n:9	n:6	n:3	t:c	n:9	n:7	n:2	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,-1,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	t:r	n:1	t:	t:	n:7	t:r	n:2	t:	t:	n:2	t:q	n:1	t:	n:9	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,3),0,-3)	6x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:3	n:2	t:a	n:10	n:1	n:4	n:5	t:	t:	t:b	n:18	t:	t:	t:	n:3	n:6	t:c	n:9	t:	t:	t:	t:	t:	t:Total	n:37	n:1	n:4	n:5	n:3	n:6
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,3,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	t:r	n:2	t:	t:	n:2	n:2	t:r	n:1	t:	t:	n:7	n:7	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:4	t:	t:	n:4	t:p	n:3	n:5	t:	t:	n:5
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,-3),0,-3)	6x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:3	n:2	n:1	n:1	n:2	t:a	n:10	n:5	n:4	n:1	t:	t:	t:b	n:18	t:	t:	t:	n:9	n:6	t:c	n:9	t:	t:	t:	t:	t:	t:Total	n:37	n:5	n:4	n:1	n:9	n:6
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,{-1;2}),0,-3)	6x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:1	n:2	n:1	n:2	n:3	t:a	n:10	t:	t:	t:	t:	t:	t:b	n:18	t:	t:	n:9	n:6	n:3	t:c	n:9	n:7	n:2	t:	t:	t:	t:Total	n:37	n:7	n:2	n:9	n:6	n:3
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,{-1;2},1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	t:r	n:1	t:	t:	n:7	n:7	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:9	t:	n:9	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,{-1;-2}),0,-3)	6x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:2	n:1	n:3	n:2	n:1	t:a	n:10	t:	t:	t:	t:	t:	t:b	n:18	t:	t:	n:3	n:6	n:9	t:c	n:9	n:2	n:7	t:	t:	t:	t:Total	n:37	n:2	n:7	n:3	n:6	n:9
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,{-1;-2},1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	t:r	n:2	t:	t:	n:2	n:2	t:r	n:1	t:	t:	n:7	n:7	t:q	n:3	t:	n:3	t:	n:3	t:q	n:2	t:	n:6	t:	n:6	t:q	n:1	t:	n:9	t:	n:9
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,2,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:4	t:	t:	n:4	t:p	n:3	n:5	t:	t:	n:5	t:q	n:1	t:	n:9	t:	n:9	t:q	n:2	t:	n:6	t:	n:6
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,-2,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	t:p	n:3	n:5	t:	t:	n:5	t:p	n:2	n:4	t:	t:	n:4	t:p	n:1	n:1	t:	t:	n:1	t:q	n:3	t:	n:3	t:	n:3	t:q	n:2	t:	n:6	t:	n:6
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,1),0,-3)	6x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:1	n:2	t:a	n:10	n:1	n:4	n:5	t:	t:	t:b	n:18	t:	t:	t:	n:9	n:6	t:c	n:9	t:	t:	t:	t:	t:	t:Total	n:37	n:1	n:4	n:5	n:9	n:6
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,1,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	t:p	n:1	n:1	t:	t:	n:1	t:p	n:2	n:4	t:	t:	n:4	t:p	n:3	n:5	t:	t:	n:5	t:q	n:1	t:	n:9	t:	n:9	t:q	n:2	t:	n:6	t:	n:6
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,-1),0,-3)	6x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:1	n:2	n:1	n:2	n:3	t:a	n:10	t:	t:	t:	t:	t:	t:b	n:18	t:	t:	n:9	n:6	n:3	t:c	n:9	n:7	n:2	t:	t:	t:	t:Total	n:37	n:7	n:2	n:9	n:6	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,1,3),0,-3)	5x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:2	n:3	n:1	n:1	n:3	n:2	t:a	n:4	n:5	n:8	t:	t:	t:	t:b	t:	t:	t:	n:1	n:3	n:6	t:c	t:	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,3,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:p	n:1	n:8	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,1,-3),0,-3)	5x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:3	n:2	n:2	n:3	n:1	t:a	n:8	n:5	n:4	t:	t:	t:	t:b	t:	t:	t:	n:6	n:3	n:1	t:c	t:	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-3,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:p	n:1	n:8	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,1,{-1;2}),0,-3)	5x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:1	n:2	n:1	n:2	n:3	n:1	t:a	t:	t:	t:	t:	t:	n:8	t:b	t:	t:	n:1	n:6	n:3	t:	t:c	n:7	n:2	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,1,{-1;-2}),0,-3)	5x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:2	n:1	n:3	n:2	n:1	n:3	t:a	t:	t:	t:	t:	t:	n:5	t:b	t:	t:	n:3	n:6	n:1	t:	t:c	n:2	n:7	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,{-1;-2},0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:r	n:2	t:	t:	n:2	t:r	n:1	t:	t:	n:7	t:q	n:3	t:	n:3	t:	t:q	n:2	t:	n:6	t:	t:q	n:1	t:	n:1	t:	t:p	n:3	n:5	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,1,2),0,-3)	5x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:1	n:2	n:3	t:a	n:8	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:1	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,2,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:p	n:1	n:8	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,1,1),0,-3)	5x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:1	n:2	n:3	t:a	n:8	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:1	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,1,-1),0,-3)	5x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:1	n:2	n:1	n:2	n:3	n:1	t:a	t:	t:	t:	t:	t:	n:8	t:b	t:	t:	n:1	n:6	n:3	t:	t:c	n:7	n:2	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-1,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:r	n:1	t:	t:	n:7	t:r	n:2	t:	t:	n:2	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:	t:p	n:1	n:8	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,1,3),0,-3)	6x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:2	n:3	n:1	n:1	n:3	n:2	t:a	n:4	n:5	n:8	t:	t:	t:	t:b	t:	t:	t:	n:1	n:3	n:6	t:c	t:	t:	t:	t:	t:	t:	t:Total	n:4	n:5	n:8	n:1	n:3	n:6
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,3,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:r	n:2	t:	t:	n:2	n:2	t:r	n:1	t:	t:	n:7	n:7	t:q	n:1	t:	n:1	t:	n:1	t:q	n:3	t:	n:3	t:	n:3	t:q	n:2	t:	n:6	t:	n:6	t:p	n:2	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-3,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:p	n:1	n:8	t:	t:	n:8	t:p	n:3	n:5	t:	t:	n:5	t:p	n:2	n:4	t:	t:	n:4	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3	t:q	n:1	t:	n:1	t:	n:1
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,1,{-1;2}),0,-3)	6x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:1	n:2	n:1	n:2	n:3	n:1	t:a	t:	t:	t:	t:	t:	n:8	t:b	t:	t:	n:1	n:6	n:3	t:	t:c	n:7	n:2	t:	t:	t:	t:	t:Total	n:7	n:2	n:1	n:6	n:3	n:8
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,{-1;2},1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:r	n:1	t:	t:	n:7	n:7	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:1	t:	n:1	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3	t:p	n:1	n:8	t:	t:	n:8
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,1,{-1;-2}),0,-3)	6x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:2	n:1	n:3	n:2	n:1	n:3	t:a	t:	t:	t:	t:	t:	n:5	t:b	t:	t:	n:3	n:6	n:1	t:	t:c	n:2	n:7	t:	t:	t:	t:	t:Total	n:2	n:7	n:3	n:6	n:1	n:5
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,{-1;-2},1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:r	n:2	t:	t:	n:2	n:2	t:r	n:1	t:	t:	n:7	n:7	t:q	n:3	t:	n:3	t:	n:3	t:q	n:2	t:	n:6	t:	n:6	t:q	n:1	t:	n:1	t:	n:1	t:p	n:3	n:5	t:	t:	n:5
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,2,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:p	n:1	n:8	t:	t:	n:8	t:p	n:2	n:4	t:	t:	n:4	t:p	n:3	n:5	t:	t:	n:5	t:q	n:1	t:	n:1	t:	n:1	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,1,1),0,-3)	6x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:	n:1	n:2	n:3	n:1	n:2	n:3	t:a	n:8	n:4	n:5	t:	t:	t:	t:b	t:	t:	t:	n:1	n:6	n:3	t:c	t:	t:	t:	t:	t:	t:	t:Total	n:8	n:4	n:5	n:1	n:6	n:3
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,1,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:p	n:1	n:8	t:	t:	n:8	t:p	n:2	n:4	t:	t:	n:4	t:p	n:3	n:5	t:	t:	n:5	t:q	n:1	t:	n:1	t:	n:1	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,1,-1),0,-3)	6x7	t:	t:r	t:r	t:q	t:q	t:q	t:p	t:	n:1	n:2	n:1	n:2	n:3	n:1	t:a	t:	t:	t:	t:	t:	n:8	t:b	t:	t:	n:1	n:6	n:3	t:	t:c	n:7	n:2	t:	t:	t:	t:	t:Total	n:7	n:2	n:1	n:6	n:3	n:8
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-1,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:r	n:1	t:	t:	n:7	n:7	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:1	t:	n:1	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3	t:p	n:1	n:8	t:	t:	n:8
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,3,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	t:p	n:1	n:8	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,-3),0,-3)	5x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:3	n:2	n:2	n:3	t:a	n:17	n:8	n:5	n:4	t:	t:	t:b	n:10	t:	t:	t:	n:6	n:3	t:c	n:9	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,-3,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	t:p	n:1	n:8	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,{-1;2}),0,-3)	5x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:1	n:2	n:1	n:2	n:3	t:a	n:17	t:	t:	t:	t:	t:	t:b	n:10	t:	t:	n:1	n:6	n:3	t:c	n:9	n:7	n:2	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,{-1;2},0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	t:r	n:1	t:	t:	n:7	t:r	n:2	t:	t:	n:2	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,{-1;-2},0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	t:r	n:2	t:	t:	n:2	t:r	n:1	t:	t:	n:7	t:q	n:3	t:	n:3	t:	t:q	n:2	t:	n:6	t:	t:q	n:1	t:	n:1	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,2),0,-3)	5x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:1	n:2	t:a	n:17	n:8	n:4	n:5	t:	t:	t:b	n:10	t:	t:	t:	n:1	n:6	t:c	n:9	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,2,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	t:p	n:1	n:8	t:	t:	t:p	n:2	n:4	t:	t:	t:p	n:3	n:5	t:	t:	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,1),0,-3)	5x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:1	n:2	t:a	n:17	n:8	n:4	n:5	t:	t:	t:b	n:10	t:	t:	t:	n:1	n:6	t:c	n:9	t:	t:	t:	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,-1),0,-3)	5x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:1	n:2	n:1	n:2	n:3	t:a	n:17	t:	t:	t:	t:	t:	t:b	n:10	t:	t:	n:1	n:6	n:3	t:c	n:9	n:7	n:2	t:	t:	t:
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,-1,0),-3)	7x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	t:r	n:1	t:	t:	n:7	t:r	n:2	t:	t:	n:2	t:q	n:1	t:	n:1	t:	t:q	n:2	t:	n:6	t:	t:q	n:3	t:	n:3	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,3),0,-3)	6x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:2	n:3	n:1	n:1	n:3	t:a	n:17	n:4	n:5	n:8	t:	t:	t:b	n:10	t:	t:	t:	n:1	n:3	t:c	n:9	t:	t:	t:	t:	t:	t:Total	n:36	n:4	n:5	n:8	n:1	n:3
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,3,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	t:r	n:2	t:	t:	n:2	n:2	t:r	n:1	t:	t:	n:7	n:7	t:q	n:1	t:	n:1	t:	n:1	t:q	n:3	t:	n:3	t:	n:3	t:q	n:2	t:	n:6	t:	n:6
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,-3),0,-3)	6x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:3	n:2	n:2	n:3	t:a	n:17	n:8	n:5	n:4	t:	t:	t:b	n:10	t:	t:	t:	n:6	n:3	t:c	n:9	t:	t:	t:	t:	t:	t:Total	n:36	n:8	n:5	n:4	n:6	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,{-1;2}),0,-3)	6x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:1	n:2	n:1	n:2	n:3	t:a	n:17	t:	t:	t:	t:	t:	t:b	n:10	t:	t:	n:1	n:6	n:3	t:c	n:9	n:7	n:2	t:	t:	t:	t:Total	n:36	n:7	n:2	n:1	n:6	n:3
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,{-1;2},1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	t:r	n:1	t:	t:	n:7	n:7	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:1	t:	n:1	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,{-1;-2}),0,-3)	6x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:2	n:1	n:3	n:2	n:1	t:a	n:17	t:	t:	t:	t:	t:	t:b	n:10	t:	t:	n:3	n:6	n:1	t:c	n:9	n:2	n:7	t:	t:	t:	t:Total	n:36	n:2	n:7	n:3	n:6	n:1
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,{-1;-2},1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	t:r	n:2	t:	t:	n:2	n:2	t:r	n:1	t:	t:	n:7	n:7	t:q	n:3	t:	n:3	t:	n:3	t:q	n:2	t:	n:6	t:	n:6	t:q	n:1	t:	n:1	t:	n:1
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,2),0,-3)	6x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:1	n:2	t:a	n:17	n:8	n:4	n:5	t:	t:	t:b	n:10	t:	t:	t:	n:1	n:6	t:c	n:9	t:	t:	t:	t:	t:	t:Total	n:36	n:8	n:4	n:5	n:1	n:6
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,1),0,-3)	6x7	t:	t:Total	t:p	t:p	t:p	t:q	t:q	t:	t:	n:1	n:2	n:3	n:1	n:2	t:a	n:17	n:8	n:4	n:5	t:	t:	t:b	n:10	t:	t:	t:	n:1	n:6	t:c	n:9	t:	t:	t:	t:	t:	t:Total	n:36	n:8	n:4	n:5	n:1	n:6
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,1,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	t:p	n:1	n:8	t:	t:	n:8	t:p	n:2	n:4	t:	t:	n:4	t:p	n:3	n:5	t:	t:	n:5	t:q	n:1	t:	n:1	t:	n:1	t:q	n:2	t:	n:6	t:	n:6
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,-1),0,-3)	6x7	t:	t:Total	t:r	t:r	t:q	t:q	t:q	t:	t:	n:1	n:2	n:1	n:2	n:3	t:a	n:17	t:	t:	t:	t:	t:	t:b	n:10	t:	t:	n:1	n:6	n:3	t:c	n:9	n:7	n:2	t:	t:	t:	t:Total	n:36	n:7	n:2	n:1	n:6	n:3
+A	=DROP(PIVOTBY({"q",1;"p",1;"r",2;"p",2;"q",3;"r",1;"p",3;"q",2},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,-1,1),-3)	7x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	t:r	n:1	t:	t:	n:7	n:7	t:r	n:2	t:	t:	n:2	n:2	t:q	n:1	t:	n:1	t:	n:1	t:q	n:2	t:	n:6	t:	n:6	t:q	n:3	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,1,3),0,-3)	5x5	t:	n:1	n:1	n:2	n:2	t:	t:x	t:y	t:y	t:x	t:a	t:	n:5	n:4	n:1	t:b	t:	n:9	t:	n:6	t:c	n:2	t:	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,1,-3),0,-3)	5x5	t:	n:1	n:1	n:2	n:2	t:	t:y	t:x	t:x	t:y	t:a	n:5	t:	n:1	n:4	t:b	n:9	t:	n:6	t:	t:c	t:	n:2	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-3,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:9	t:	n:2	t:x	n:1	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,1,{-1;2}),0,-3)	5x5	t:	n:3	n:3	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	t:	n:1	n:4	t:b	n:3	t:	n:6	t:	t:c	t:	n:7	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,{-1;2},0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:1	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,{-1;-2},0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:3	t:y	t:	t:	n:7	n:3	t:x	t:	n:3	t:	n:2	t:y	n:4	t:	t:	n:2	t:x	n:1	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,1,2),0,-3)	5x5	t:	n:1	n:1	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:1	n:4	t:b	t:	n:9	n:6	t:	t:c	n:2	t:	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,2,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:9	t:	n:2	t:x	n:1	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,1,-2),0,-3)	5x5	t:	n:1	n:1	n:2	n:2	t:	t:y	t:x	t:y	t:x	t:a	n:5	t:	n:4	n:1	t:b	n:9	t:	t:	n:6	t:c	t:	n:2	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-2,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:y	n:5	n:9	t:	n:1	t:x	t:	t:	n:2	n:2	t:y	n:4	t:	t:	n:2	t:x	n:1	n:6	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,1,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:9	t:	n:2	t:x	n:1	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,1,-1),0,-3)	5x5	t:	n:3	n:3	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	t:	n:1	n:4	t:b	n:3	t:	n:6	t:	t:c	t:	n:7	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-1,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:1	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,1,3),0,-3)	6x5	t:	n:1	n:1	n:2	n:2	t:	t:x	t:y	t:y	t:x	t:a	t:	n:5	n:4	n:1	t:b	t:	n:9	t:	n:6	t:c	n:2	t:	t:	t:	t:Total	n:2	n:14	n:4	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,3,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:y	n:4	t:	t:	n:4	n:2	t:x	n:1	n:6	t:	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-3,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:y	n:5	n:9	t:	n:14	n:1	t:x	t:	t:	n:2	n:2	n:2	t:x	n:1	n:6	t:	n:7	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,1,{-1;2}),0,-3)	6x5	t:	n:3	n:3	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	t:	n:1	n:4	t:b	n:3	t:	n:6	t:	t:c	t:	n:7	t:	t:	t:Total	n:3	n:7	n:7	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,{-1;2},1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:1	n:6	t:	n:7	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,1,{-1;-2}),0,-3)	6x5	t:	n:3	n:3	n:2	n:2	t:	t:y	t:x	t:y	t:x	t:a	t:	t:	n:4	n:1	t:b	t:	n:3	t:	n:6	t:c	n:7	t:	t:	t:	t:Total	n:7	n:3	n:4	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,{-1;-2},1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:y	t:	t:	n:7	n:7	n:3	t:x	t:	n:3	t:	n:3	n:2	t:y	n:4	t:	t:	n:4	n:2	t:x	n:1	n:6	t:	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,2,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:9	t:	n:14	n:2	t:x	n:1	n:6	t:	n:7	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,1,-2),0,-3)	6x5	t:	n:1	n:1	n:2	n:2	t:	t:y	t:x	t:y	t:x	t:a	n:5	t:	n:4	n:1	t:b	n:9	t:	t:	n:6	t:c	t:	n:2	t:	t:	t:Total	n:14	n:2	n:4	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-2,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:y	n:5	n:9	t:	n:14	n:1	t:x	t:	t:	n:2	n:2	n:2	t:y	n:4	t:	t:	n:4	n:2	t:x	n:1	n:6	t:	n:7
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,1,1),0,-3)	6x5	t:	n:1	n:1	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:1	n:4	t:b	t:	n:9	n:6	t:	t:c	n:2	t:	t:	t:	t:Total	n:2	n:14	n:7	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,1,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:9	t:	n:14	n:2	t:x	n:1	n:6	t:	n:7	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,1,-1,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:1	n:6	t:	n:7	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,3),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:y	t:a	n:10	t:	n:5	n:4	t:b	n:18	t:	n:9	t:	t:c	n:9	n:2	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,3,0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:9	t:	n:2	t:x	n:1	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,-3),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:y	t:x	t:x	t:a	n:10	n:5	t:	n:1	t:b	n:18	n:9	t:	n:6	t:c	n:9	t:	n:2	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,{-1;2}),0,-3)	5x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:x	t:y	t:x	t:a	n:10	t:	t:	n:1	t:b	n:18	n:3	t:	n:6	t:c	n:9	t:	n:7	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,{-1;2},0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:1	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,{-1;-2}),0,-3)	5x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:y	t:x	t:y	t:a	n:10	t:	t:	n:4	t:b	n:18	t:	n:3	t:	t:c	n:9	n:7	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,{-1;-2},0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	n:3	t:y	t:	t:	n:7	n:3	t:x	t:	n:3	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,2),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:x	t:a	n:10	t:	n:5	n:1	t:b	n:18	t:	n:9	n:6	t:c	n:9	n:2	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,-2),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:y	t:x	t:y	t:a	n:10	n:5	t:	n:4	t:b	n:18	n:9	t:	t:	t:c	n:9	t:	n:2	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,-2,0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	n:1	t:y	n:5	n:9	t:	n:1	t:x	t:	t:	n:2	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,1),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:x	t:a	n:10	t:	n:5	n:1	t:b	n:18	t:	n:9	n:6	t:c	n:9	n:2	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,1,0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:10	n:18	n:9	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:9	t:	n:2	t:x	n:1	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,0,,-1,-1),0,-3)	5x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:x	t:y	t:x	t:a	n:10	t:	t:	n:1	t:b	n:18	n:3	t:	n:6	t:c	n:9	t:	n:7	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,3),0,-3)	6x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:y	t:a	n:10	t:	n:5	n:4	t:b	n:18	t:	n:9	t:	t:c	n:9	n:2	t:	t:	t:Total	n:37	n:2	n:14	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,3,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,-3),0,-3)	6x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:y	t:x	t:x	t:a	n:10	n:5	t:	n:1	t:b	n:18	n:9	t:	n:6	t:c	n:9	t:	n:2	t:	t:Total	n:37	n:14	n:2	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,-3,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	n:1	t:y	n:5	n:9	t:	n:14	n:1	t:x	t:	t:	n:2	n:2	n:2	t:x	n:1	n:6	t:	n:7
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,{-1;2}),0,-3)	6x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:x	t:y	t:x	t:a	n:10	t:	t:	n:1	t:b	n:18	n:3	t:	n:6	t:c	n:9	t:	n:7	t:	t:Total	n:37	n:3	n:7	n:7
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,{-1;-2}),0,-3)	6x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:y	t:x	t:y	t:a	n:10	t:	t:	n:4	t:b	n:18	t:	n:3	t:	t:c	n:9	n:7	t:	t:	t:Total	n:37	n:7	n:3	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,{-1;-2},1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	n:3	t:y	t:	t:	n:7	n:7	n:3	t:x	t:	n:3	t:	n:3	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,2),0,-3)	6x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:x	t:a	n:10	t:	n:5	n:1	t:b	n:18	t:	n:9	n:6	t:c	n:9	n:2	t:	t:	t:Total	n:37	n:2	n:14	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,2,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:9	t:	n:14	n:2	t:x	n:1	n:6	t:	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,-2,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	n:1	t:y	n:5	n:9	t:	n:14	n:1	t:x	t:	t:	n:2	n:2	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,1),0,-3)	6x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:x	t:a	n:10	t:	n:5	n:1	t:b	n:18	t:	n:9	n:6	t:c	n:9	n:2	t:	t:	t:Total	n:37	n:2	n:14	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,1,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:9	t:	n:14	n:2	t:x	n:1	n:6	t:	n:7
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{9;1;2;4;3;7;5;6},SUM,0,1,,-1,-1),0,-3)	6x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:x	t:y	t:x	t:a	n:10	t:	t:	n:1	t:b	n:18	n:3	t:	n:6	t:c	n:9	t:	n:7	t:	t:Total	n:37	n:3	n:7	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{9;1;2;4;3;7;5;6},SUM,0,-1,-1,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:10	n:18	n:9	n:37	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:1	n:6	t:	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,3,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,1,-3),0,-3)	5x5	t:	n:1	n:1	n:2	n:2	t:	t:y	t:x	t:x	t:y	t:a	n:5	t:	n:8	n:4	t:b	n:1	t:	n:6	t:	t:c	t:	n:2	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-3,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,1,{-1;2}),0,-3)	5x5	t:	n:3	n:3	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	t:	n:8	n:4	t:b	n:3	t:	n:6	t:	t:c	t:	n:7	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,{-1;2},0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,{-1;-2},0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:3	t:y	t:	t:	n:7	n:3	t:x	t:	n:3	t:	n:2	t:y	n:4	t:	t:	n:2	t:x	n:8	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,1,2),0,-3)	5x5	t:	n:1	n:1	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:8	n:4	t:b	t:	n:1	n:6	t:	t:c	n:2	t:	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,2,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,1,-2),0,-3)	5x5	t:	n:1	n:1	n:2	n:2	t:	t:y	t:x	t:y	t:x	t:a	n:5	t:	n:4	n:8	t:b	n:1	t:	t:	n:6	t:c	t:	n:2	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-2,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:y	n:5	n:1	t:	n:1	t:x	t:	t:	n:2	n:2	t:y	n:4	t:	t:	n:2	t:x	n:8	n:6	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,1,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,1,-1),0,-3)	5x5	t:	n:3	n:3	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	t:	n:8	n:4	t:b	n:3	t:	n:6	t:	t:c	t:	n:7	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-1,0),-3)	5x5	t:	t:	t:a	t:b	t:c	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:8	n:6	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,1,3),0,-3)	6x5	t:	n:1	n:1	n:2	n:2	t:	t:x	t:y	t:y	t:x	t:a	t:	n:5	n:4	n:8	t:b	t:	n:1	t:	n:6	t:c	n:2	t:	t:	t:	t:Total	n:2	n:6	n:4	n:14
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,1,-3),0,-3)	6x5	t:	n:1	n:1	n:2	n:2	t:	t:y	t:x	t:x	t:y	t:a	n:5	t:	n:8	n:4	t:b	n:1	t:	n:6	t:	t:c	t:	n:2	t:	t:	t:Total	n:6	n:2	n:14	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-3,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:2	t:x	n:8	n:6	t:	n:14	n:2	t:y	n:4	t:	t:	n:4	n:3	t:y	t:	t:	n:7	n:7	n:3	t:x	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,1,{-1;2}),0,-3)	6x5	t:	n:3	n:3	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	t:	n:8	n:4	t:b	n:3	t:	n:6	t:	t:c	t:	n:7	t:	t:	t:Total	n:3	n:7	n:14	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,{-1;2},1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:8	n:6	t:	n:14	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,1,{-1;-2}),0,-3)	6x5	t:	n:3	n:3	n:2	n:2	t:	t:y	t:x	t:y	t:x	t:a	t:	t:	n:4	n:8	t:b	t:	n:3	t:	n:6	t:c	n:7	t:	t:	t:	t:Total	n:7	n:3	n:4	n:14
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,1,2),0,-3)	6x5	t:	n:1	n:1	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:8	n:4	t:b	t:	n:1	n:6	t:	t:c	n:2	t:	t:	t:	t:Total	n:2	n:6	n:14	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,2,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:1	t:	n:6	n:2	t:x	n:8	n:6	t:	n:14	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,1,-2),0,-3)	6x5	t:	n:1	n:1	n:2	n:2	t:	t:y	t:x	t:y	t:x	t:a	n:5	t:	n:4	n:8	t:b	n:1	t:	t:	n:6	t:c	t:	n:2	t:	t:	t:Total	n:6	n:2	n:4	n:14
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-2,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:1	t:y	n:5	n:1	t:	n:6	n:1	t:x	t:	t:	n:2	n:2	n:2	t:y	n:4	t:	t:	n:4	n:2	t:x	n:8	n:6	t:	n:14
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,1,1),0,-3)	6x5	t:	n:1	n:1	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	n:5	n:8	n:4	t:b	t:	n:1	n:6	t:	t:c	n:2	t:	t:	t:	t:Total	n:2	n:6	n:14	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,1,-1),0,-3)	6x5	t:	n:3	n:3	n:2	n:2	t:	t:x	t:y	t:x	t:y	t:a	t:	t:	n:8	n:4	t:b	n:3	t:	n:6	t:	t:c	t:	n:7	t:	t:	t:Total	n:3	n:7	n:14	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,1,-1,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:8	n:6	t:	n:14	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,3),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:y	t:a	n:17	t:	n:5	n:4	t:b	n:10	t:	n:1	t:	t:c	n:9	n:2	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,3,0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,-3),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:y	t:x	t:x	t:a	n:17	n:5	t:	n:8	t:b	n:10	n:1	t:	n:6	t:c	n:9	t:	n:2	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,{-1;2}),0,-3)	5x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:x	t:y	t:x	t:a	n:17	t:	t:	n:8	t:b	n:10	n:3	t:	n:6	t:c	n:9	t:	n:7	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,{-1;2},0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:8	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,{-1;-2}),0,-3)	5x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:y	t:x	t:y	t:a	n:17	t:	t:	n:4	t:b	n:10	t:	n:3	t:	t:c	n:9	n:7	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,{-1;-2},0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	n:3	t:y	t:	t:	n:7	n:3	t:x	t:	n:3	t:	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,2,0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,-2),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:y	t:x	t:y	t:a	n:17	n:5	t:	n:4	t:b	n:10	n:1	t:	t:	t:c	n:9	t:	n:2	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,-2,0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	n:1	t:y	n:5	n:1	t:	n:1	t:x	t:	t:	n:2	n:2	t:y	n:4	t:	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,0,,-1,1),0,-3)	5x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:x	t:a	n:17	t:	n:5	n:8	t:b	n:10	t:	n:1	n:6	t:c	n:9	n:2	t:	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,1,0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	n:1	t:x	t:	t:	n:2	n:1	t:y	n:5	n:1	t:	n:2	t:x	n:8	n:6	t:
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,-1,0),-3)	5x5	t:	t:	t:a	t:b	t:c	t:Total	t:	n:17	n:10	n:9	n:3	t:x	t:	n:3	t:	n:3	t:y	t:	t:	n:7	n:2	t:x	n:8	n:6	t:
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,3),0,-3)	6x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:y	t:a	n:17	t:	n:5	n:4	t:b	n:10	t:	n:1	t:	t:c	n:9	n:2	t:	t:	t:Total	n:36	n:2	n:6	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,3,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:1	t:	n:6	n:3	t:x	t:	n:3	t:	n:3
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,-3),0,-3)	6x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:y	t:x	t:x	t:a	n:17	n:5	t:	n:8	t:b	n:10	n:1	t:	n:6	t:c	n:9	t:	n:2	t:	t:Total	n:36	n:6	n:2	n:14
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,-3,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	n:2	t:x	n:8	n:6	t:	n:14	n:2	t:y	n:4	t:	t:	n:4	n:3	t:y	t:	t:	n:7	n:7
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,{-1;2},1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	n:3	t:x	t:	n:3	t:	n:3	n:3	t:y	t:	t:	n:7	n:7	n:2	t:x	n:8	n:6	t:	n:14
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,{-1;-2}),0,-3)	6x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:y	t:x	t:y	t:a	n:17	t:	t:	n:4	t:b	n:10	t:	n:3	t:	t:c	n:9	n:7	t:	t:	t:Total	n:36	n:7	n:3	n:4
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,{-1;-2},1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	n:3	t:y	t:	t:	n:7	n:7	n:3	t:x	t:	n:3	t:	n:3	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,2),0,-3)	6x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:x	t:a	n:17	t:	n:5	n:8	t:b	n:10	t:	n:1	n:6	t:c	n:9	n:2	t:	t:	t:Total	n:36	n:2	n:6	n:14
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,2,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:1	t:	n:6	n:2	t:x	n:8	n:6	t:	n:14
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,-2,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	n:1	t:y	n:5	n:1	t:	n:6	n:1	t:x	t:	t:	n:2	n:2	n:2	t:y	n:4	t:	t:	n:4
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,1),0,-3)	6x5	t:	t:Total	n:1	n:1	n:2	t:	t:	t:x	t:y	t:x	t:a	n:17	t:	n:5	n:8	t:b	n:10	t:	n:1	n:6	t:c	n:9	n:2	t:	t:	t:Total	n:36	n:2	n:6	n:14
+A	=DROP(PIVOTBY({1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{"b";"a";"c";"a";"b";"c";"a";"b"},{1;8;2;4;3;7;5;6},SUM,0,-1,1,1),-3)	5x6	t:	t:	t:a	t:b	t:c	t:Total	t:Total	t:	n:17	n:10	n:9	n:36	n:1	t:x	t:	t:	n:2	n:2	n:1	t:y	n:5	n:1	t:	n:6	n:2	t:x	n:8	n:6	t:	n:14
+A	=DROP(PIVOTBY({"b";"a";"c";"a";"b";"c";"a";"b"},{1,"y";2,"x";1,"x";2,"y";3,"x";3,"y";1,"y";2,"x"},{1;8;2;4;3;7;5;6},SUM,0,1,,-1,-1),0,-3)	6x5	t:	t:Total	n:3	n:3	n:2	t:	t:	t:x	t:y	t:x	t:a	n:17	t:	t:	n:8	t:b	n:10	n:3	t:	n:6	t:c	n:9	t:	n:7	t:	t:Total	n:36	n:3	n:7	n:14

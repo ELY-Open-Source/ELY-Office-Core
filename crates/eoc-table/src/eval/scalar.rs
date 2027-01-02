@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use super::{Binary, Unary, Value};
 use crate::format::{Culture, FormatError, Locale, number_text, parse_number, text_number};
-use eoc_model::collation;
+use eoc_model::{collation, halves};
 
 pub(super) type Scalar<T> = std::result::Result<T, Value>;
 
@@ -153,10 +153,10 @@ pub(super) fn binary(op: Binary, a: &Value, b: &Value, terminal: bool, culture: 
 fn concatenate(a: &Value, b: &Value, culture: Culture) -> Scalar<Value> {
     let mut result = text(a, culture)?;
     result.push_str(&text(b, culture)?);
-    if result.encode_utf16().take(32_768).count() > 32_767 {
+    if halves::count(&result, false) > 32_767 {
         return Err(error("#VALUE!"));
     }
-    Ok(Value::Text(result))
+    Ok(Value::Text(halves::join(result)))
 }
 
 pub(super) fn power(x: f64, y: f64) -> Scalar<f64> {

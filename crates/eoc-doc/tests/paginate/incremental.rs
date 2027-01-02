@@ -173,17 +173,18 @@ fn environment_and_per_paragraph_hyphens_are_checked_separately() -> Result<()> 
 #[test]
 fn offscreen_failure_does_not_produce_a_final_layout_or_change_the_document() -> Result<()> {
     let (doc, ids) = report(81)?;
-    let mut f = Fonts::default();
-    f.add_embedded(empty_notdef().into())?;
+    let mut f = fonts();
     let mut p = Pagination::default();
     let opts = options();
     let first = doc.snapshot()?;
-    let snapshot = doc.edit(first.version(), |tx| {
-        tx.replace(ids[72], Object::Paragraph("\u{10ffff}".into()))
-    })?;
+    let drawing = Object::Drawing(Drawing {
+        shape: Shape::Rectangle,
+        ..picture()
+    });
+    let snapshot = doc.edit(first.version(), |tx| tx.replace(ids[72], drawing))?;
     assert_eq!(p.through(&snapshot, &mut f, &opts, 1)?.confirmed, 2);
     assert!(
-        matches!(p.finish(&snapshot,&mut f,&opts),Err(PaginationError::MissingGlyph{object,..}) if object==ids[72])
+        matches!(p.finish(&snapshot,&mut f,&opts),Err(PaginationError::Unsupported(object)) if object==ids[72])
     );
     assert_eq!(
         p.complete(&snapshot, &f, &opts),
@@ -191,11 +192,9 @@ fn offscreen_failure_does_not_produce_a_final_layout_or_change_the_document() ->
     );
     assert_eq!(doc.snapshot()?.version(), snapshot.version());
     let restored = doc.undo(snapshot.version())?;
-    let mut full = Fonts::default();
-    full.add_embedded(empty_notdef().into())?;
     assert_eq!(
         p.finish(&restored, &mut f, &opts)?,
-        paginate(&restored, &mut full, &opts)?
+        paginate(&restored, &mut fonts(), &opts)?
     );
     Ok(())
 }

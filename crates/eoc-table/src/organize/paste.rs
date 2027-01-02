@@ -1,4 +1,6 @@
 use super::*;
+use crate::rules::carry::{Carry, Way, follow};
+use crate::workbook::is_protected;
 use eoc_model::WorksheetGrid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +25,7 @@ pub(crate) fn copy_style(
     to: &mut Table,
     input: CellAddress,
     output: CellAddress,
+    takes_lock: bool,
 ) -> Result<()> {
     let (r, c) = (input.row, input.column);
     let (row, column) = (output.row, output.column);
@@ -36,12 +39,15 @@ pub(crate) fn copy_style(
         let defaults = WorksheetGrid::default();
         let source = from.grid().unwrap_or(&defaults);
         let grid = to.grid_mut();
-        grid.set_locked(row..row + 1, column..column + 1, source.is_locked(r, c))
-            .map_err(error)?;
+        if takes_lock {
+            grid.set_locked(row..row + 1, column..column + 1, source.is_locked(r, c))
+                .map_err(error)?;
+        }
         let concealed = source.is_concealed(r, c);
         grid.set_concealed(row..row + 1, column..column + 1, concealed)
             .map_err(error)?;
-        grid.set_direction(row..row + 1, column..column + 1, source.direction(r, c))
+        let direction = source.stated_direction(r, c);
+        grid.set_direction(row..row + 1, column..column + 1, direction)
             .map_err(error)?;
         grid.set_bold(row..row + 1, column..column + 1, source.is_bold(r, c))
             .map_err(error)?;
@@ -49,6 +55,22 @@ pub(crate) fn copy_style(
             .map_err(error)?;
         let look = source.look(r, c).cloned().map(std::sync::Arc::new);
         grid.set_look(row..row + 1, column..column + 1, look)
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
+/// Fonts of single characters, where the text arrived unchanged.
+pub(super) fn copy_runs(
+    from: &Table,
+    to: &mut Table,
+    input: CellAddress,
+    output: CellAddress,
+) -> Result<()> {
+    let runs = from.rich_text(input.row, input.column);
+    let text = |t: &Table, at: CellAddress| t.cell(at.row, at.column).map(|c| c.text.clone());
+    if text(from, input) == text(to, output) {
+        to.set_rich_text(output.row, output.column, runs.to_vec())
             .map_err(error)?;
     }
     Ok(())
@@ -76,6 +98,10 @@ pub fn paste_special(
         column_count: width,
     };
     let to = range_table(source, area)?;
+    let guarded = is_protected(source.model(), target.table);
+    if options.paste == Paste::Formats {
+        source.model().check_formats(target.table)?;
+    }
     let mut next = to.clone();
     if options.paste == Paste::ColumnWidths {
         if options.transpose || options.skip_blanks {
@@ -94,6 +120,7 @@ pub fn paste_special(
             let col = target.column + j;
             grid.columns.set_size(col..col + 1, size).map_err(error)?;
         }
+        crate::drawings::hold(to, &mut next)?;
     } else {
         check_limit(range, limit)?;
         for i in 0..range.row_count {
@@ -115,7 +142,7 @@ pub fn paste_special(
                 }
                 check_target(source, to, at)?;
                 if options.paste == Paste::Formats {
-                    copy_style(from, &mut next, input, at)?;
+                    copy_style(from, &mut next, input, at, !guarded)?;
                 } else {
                     let v = match options.paste {
                         Paste::Formulas | Paste::FormulasAndNumberFormats => match raw {
@@ -153,17 +180,31 @@ pub fn paste_special(
                             .map(str::to_owned),
                     )
                     .map_err(error)?;
-                    let runs = from.rich_text(input.row, input.column);
-                    let same = |t: &Table, at: CellAddress| {
-                        t.cell(at.row, at.column).map(|c| c.text.clone())
-                    };
-                    if !runs.is_empty() && same(from, input) == same(&next, at) {
-                        next.set_rich_text(at.row, at.column, runs.to_vec())
-                            .map_err(error)?;
-                    }
+                    copy_runs(from, &mut next, input, at)?;
                 }
             }
         }
+        if options.paste != Paste::Formats {
+            let pasted = crate::structured::Written::Pasted;
+            crate::structured::settle(source.model(), area, pasted, &mut next)?;
+        }
+    }
+    if options.paste == Paste::Formats {
+        let how = Carry {
+            from: range,
+            to: area,
+            way: if options.transpose {
+                Way::Transpose
+            } else {
+                Way::Paste
+            },
+            validations: false,
+            skip: options.skip_blanks,
+            local: true,
+        };
+        let sheets = [range.table, area.table];
+        let read = |text: &str| crate::remap::localised(source.model(), text, sheets).map(Some);
+        follow(&mut next, &from.annotations().rules, how, read)?;
     }
     doc.edit(source.version(), |tx| {
         tx.replace(target.table, Object::Table(next))

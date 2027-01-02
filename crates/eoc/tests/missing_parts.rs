@@ -7,13 +7,20 @@ use eoc_model::{
     Cell, CellAddress, CellValue, Comment, CommentTarget, DiagnosticKind, Document, HeaderRun,
     Location, Model, Object, ObjectId, Shape, SheetGraphic, Snapshot,
 };
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 type Parts = BTreeMap<String, Vec<u8>>;
 
 /// What Office shows of each file, and EOC where the two differ.
 const OFFICE: &str = include_str!("missing/office.tsv");
+const OPEN: &str = include_str!("missing/open.tsv");
 const TYPES: &str = "[Content_Types].xml";
+const MIME: &str = "mimetype";
+const OPEN_FILES: [(&str, &[u8]); 3] = [
+    ("book", include_bytes!("missing/book.ods")),
+    ("doc", include_bytes!("missing/doc.odt")),
+    ("deck", include_bytes!("missing/deck.odp")),
+];
 const FILES: [(&str, &str, &[u8]); 3] = [
     (
         "book",
@@ -46,9 +53,22 @@ fn unpack(bytes: &[u8]) -> Parts {
 
 fn pack(parts: &Parts) -> Vec<u8> {
     let mut out = ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, data) in parts {
-        out.start_file(name.as_str(), SimpleFileOptions::default())
-            .unwrap();
+    // OpenDocument wants its type first and not compressed.
+    let typed = parts.get_key_value(MIME);
+    for (name, data) in typed
+        .into_iter()
+        .chain(parts.iter().filter(|(name, _)| *name != MIME))
+    {
+        let method = if name == MIME {
+            CompressionMethod::Stored
+        } else {
+            CompressionMethod::Deflated
+        };
+        out.start_file(
+            name.as_str(),
+            SimpleFileOptions::default().compression_method(method),
+        )
+        .unwrap();
         out.write_all(data).unwrap();
     }
     out.finish().unwrap().into_inner()
@@ -57,6 +77,9 @@ fn pack(parts: &Parts) -> Vec<u8> {
 fn graphic(graphic: &SheetGraphic) -> &'static str {
     match graphic {
         SheetGraphic::Chart(_) | SheetGraphic::Extended(_) => "chart",
+        SheetGraphic::Control(_) => "control",
+        SheetGraphic::Slicer(_) => "slicer",
+        SheetGraphic::Timeline(_) => "timeline",
         SheetGraphic::Unsupported => "box",
         SheetGraphic::Shapes { items, .. } => match items.first().map(|(item, _)| &item.shape) {
             Some(Shape::Picture(_)) => "picture",
@@ -88,7 +111,7 @@ fn unread(model: &Model) -> impl Iterator<Item = &eoc_model::Diagnostic> {
     model.diagnostics().filter(|issue| {
         issue.kind == DiagnosticKind::UnsupportedObject
             && matches!(&issue.location, Location::Source { part, .. }
-                if &**part == "word/document.xml" || part.starts_with("ppt/slides/"))
+                if ["word/document.xml", "content.xml"].contains(&&**part) || part.starts_with("ppt/slides/"))
     })
 }
 
@@ -199,6 +222,20 @@ fn facts(file: &str, model: &Model) -> String {
     }
 }
 
+/// The parts in the report that lost their links, or that nothing leads to.
+fn lost(model: &Model) -> Vec<String> {
+    let mut found: Vec<_> = model
+        .diagnostics()
+        .filter(|issue| issue.kind == DiagnosticKind::BrokenLink)
+        .filter_map(|issue| match &issue.location {
+            Location::Source { part, .. } if !part.ends_with(".rels") => Some(part.to_string()),
+            _ => None,
+        })
+        .collect();
+    found.sort();
+    found
+}
+
 /// The names in the report, each with the relationship part that holds it.
 fn named(model: &Model, parts: &Parts) -> Vec<(String, String)> {
     let mut named: Vec<_> = model
@@ -206,6 +243,9 @@ fn named(model: &Model, parts: &Parts) -> Vec<(String, String)> {
         .filter(|issue| issue.kind == DiagnosticKind::BrokenLink)
         .filter_map(|issue| match &issue.location {
             Location::Source { part, bytes, .. } => {
+                if !part.ends_with(".rels") {
+                    return None;
+                }
                 let entry = std::str::from_utf8(&parts[&**part][bytes.clone()]).unwrap();
                 let target = entry.split("Target=\"").nth(1).unwrap();
                 let path = target.split('"').next().unwrap();
@@ -295,10 +335,10 @@ fn edit(document: &Document, before: &Snapshot) -> Option<Snapshot> {
     Some(after.unwrap())
 }
 
-#[test]
-fn a_missing_part_never_stops_the_rest_of_the_file() {
+/// What EOC has to show for each file and part: the same as Office, or the last column.
+fn answers(table: &'static str) -> BTreeMap<(&'static str, String), &'static str> {
     let mut rows = BTreeMap::new();
-    for line in OFFICE.lines().filter(|line| !line.starts_with('#')) {
+    for line in table.lines().filter(|line| !line.starts_with('#')) {
         let fields: Vec<_> = line.split('\t').collect();
         let &[file, gone, office, shown, ..] = fields.as_slice() else {
             panic!("{line}");
@@ -312,20 +352,37 @@ fn a_missing_part_never_stops_the_rest_of_the_file() {
         );
         rows.insert((file, gone.to_owned()), own.unwrap_or(shown));
     }
+    rows
+}
+
+#[test]
+fn a_missing_part_never_stops_the_rest_of_the_file() {
+    let mut rows = answers(OFFICE);
     let mut wrong = Vec::new();
     for (file, main, bytes) in FILES {
         let parts = unpack(bytes);
-        let names = parts
-            .keys()
-            .filter(|name| !name.ends_with(".rels") && *name != main && *name != TYPES);
+        let names = parts.keys().filter(|name| *name != main && *name != TYPES);
         for gone in std::iter::once("-").chain(names.map(String::as_str)) {
             let expected = rows.remove(&(file, gone.to_owned())).unwrap();
             let kept = without(&parts, gone);
+            if expected == "refused" {
+                let refused = Session::default().open_bytes(&pack(&kept)).unwrap_err();
+                assert_eq!(format!("{refused:?}"), "InvalidPackage", "{file} {gone}");
+                continue;
+            }
             for kept in [Some(kept.clone()), untyped(kept, gone)]
                 .into_iter()
                 .flatten()
             {
-                let (session, snapshot) = open(&pack(&kept), gone);
+                let mut session = Session::default();
+                let id = match session.open_bytes(&pack(&kept)) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        wrong.push(format!("{file}\t{gone}\t{error:?}"));
+                        continue;
+                    }
+                };
+                let snapshot = session.document(id).unwrap().snapshot().unwrap();
                 let shown = facts(file, snapshot.model());
                 if shown != expected {
                     wrong.push(format!("{file}\t{gone}\t{shown}"));
@@ -335,14 +392,76 @@ fn a_missing_part_never_stops_the_rest_of_the_file() {
                 } else {
                     owners(&kept, gone)
                 };
-                let found = named(snapshot.model(), &kept);
-                if found != missing {
-                    wrong.push(format!("{file}\t{gone}\t{found:?} instead of {missing:?}"));
+                if gone.ends_with(".rels") {
+                    if lost(snapshot.model()).is_empty() {
+                        wrong.push(format!("{file}\t{gone}\tnot named"));
+                    }
+                } else {
+                    let found = named(snapshot.model(), &kept);
+                    if found != missing {
+                        wrong.push(format!("{file}\t{gone}\t{found:?} instead of {missing:?}"));
+                    }
                 }
                 let saved = session.encode(&snapshot, SaveTarget::NewFile).unwrap();
                 if unpack(&saved) != kept {
                     wrong.push(format!("{file}\t{gone}\tsaved with changes"));
                 }
+            }
+        }
+    }
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_open_document_file_needs_only_its_content() {
+    let mut rows = answers(OPEN);
+    let mut wrong = Vec::new();
+    for (file, bytes) in OPEN_FILES {
+        let parts = unpack(bytes);
+        for gone in std::iter::once("-").chain(parts.keys().map(String::as_str)) {
+            let expected = rows.remove(&(file, gone.to_owned())).unwrap();
+            let kept = without(&parts, gone);
+            if expected == "refused" {
+                let refused = Session::default().open_bytes(&pack(&kept)).unwrap_err();
+                assert_eq!(format!("{refused:?}"), "InvalidPackage", "{file} {gone}");
+                continue;
+            }
+            let mut session = Session::default();
+            let id = match session.open_bytes(&pack(&kept)) {
+                Ok(id) => id,
+                Err(error) => {
+                    wrong.push(format!("{file}\t{gone}\t{error:?}"));
+                    continue;
+                }
+            };
+            let snapshot = session.document(id).unwrap().snapshot().unwrap();
+            let shown = facts(file, snapshot.model());
+            if shown != expected {
+                wrong.push(format!("{file}\t{gone}\t{shown}"));
+            }
+            let named = snapshot
+                .model()
+                .diagnostics()
+                .filter(|issue| issue.kind == DiagnosticKind::BrokenLink)
+                .filter(|issue| match &issue.location {
+                    Location::Source { part, bytes, .. } => {
+                        let text = std::str::from_utf8(&kept[&**part][bytes.clone()]).unwrap();
+                        text.contains(gone)
+                    }
+                    Location::Document => [MIME, "META-INF/manifest.xml"].contains(&gone),
+                    _ => false,
+                })
+                .count();
+            if named != usize::from(gone != "-") {
+                wrong.push(format!("{file}\t{gone}\tnamed {named} times"));
+            }
+            match session.encode(&snapshot, SaveTarget::NewFile) {
+                Ok(saved) if unpack(&saved) == kept => {}
+                other => wrong.push(format!(
+                    "{file}\t{gone}\tsaved {:?}",
+                    other.map(|_| "with changes")
+                )),
             }
         }
     }
@@ -414,6 +533,127 @@ fn an_edit_elsewhere_keeps_what_is_there() {
 }
 
 #[test]
+fn a_part_without_its_links_is_named_and_an_edit_leaves_it_so() {
+    let mut wrong = Vec::new();
+    for (file, _, bytes) in FILES {
+        let parts = unpack(bytes);
+        for gone in parts
+            .keys()
+            .filter(|name| name.ends_with(".rels") && *name != "_rels/.rels")
+        {
+            let kept = without(&parts, gone);
+            if let Err(error) = Session::default().open_bytes(&pack(&kept)) {
+                wrong.push(format!("{file}\t{gone}\t{error:?}"));
+                continue;
+            }
+            let (session, before) = open(&pack(&kept), gone);
+            let mut pages = Session::default();
+            let id = pages.open_first_bytes(&pack(&kept), 1).unwrap();
+            while let Some(batch) = pages.prepare_load(id, 1).unwrap() {
+                pages.publish_load(id, batch).unwrap();
+            }
+            let paged = pages.document(id).unwrap().snapshot().unwrap();
+            let whole = lost(before.model());
+            if lost(paged.model()) != whole {
+                wrong.push(format!(
+                    "{file}\t{gone}\tpage by page {:?}, whole {whole:?}",
+                    lost(paged.model())
+                ));
+            }
+            let document = session.document(before.version().document).unwrap();
+            let Some(after) = edit(document, &before) else {
+                wrong.push(format!("{file}\t{gone}\tnothing to edit, {whole:?}"));
+                continue;
+            };
+            match session.encode(&after, SaveTarget::NewFile) {
+                // Nobody knows which part holds which sheet, so an edit of one cannot be saved.
+                Err(eoc::FileError::Unrepresentable) if gone == "xl/_rels/workbook.xml.rels" => {}
+                Err(error) => wrong.push(format!("{file}\t{gone}\t{error:?}")),
+                Ok(saved) => {
+                    let written = unpack(&saved);
+                    let (_, next) = open(&saved, gone);
+                    let (left, right) = (facts(file, next.model()), facts(file, after.model()));
+                    if written.contains_key(gone) || lost(next.model()) != whole || left != right {
+                        wrong.push(format!(
+                            "{file}\t{gone}\twritten {} names {:?} of {whole:?}, {left} of {right}",
+                            written.contains_key(gone),
+                            lost(next.model())
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A slide may use a layout that its master page does not list. Each block of slides still has one design.
+#[test]
+fn slides_with_an_unlisted_layout_load_page_by_page() {
+    let mut parts = unpack(FILES[2].2);
+    let master = "ppt/slideMasters/slideMaster1.xml";
+    let text = String::from_utf8(parts[master].clone()).unwrap();
+    let links =
+        String::from_utf8(parts["ppt/slideMasters/_rels/slideMaster1.xml.rels"].clone()).unwrap();
+    let at = links.find("slideLayout6.xml").unwrap();
+    let entry = &links[links[..at].rfind('<').unwrap()..];
+    let id = entry
+        .split("Id=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let mark = text.find(&format!("r:id=\"{id}\"")).unwrap();
+    let start = text[..mark].rfind('<').unwrap();
+    let end = mark + text[mark..].find("/>").unwrap() + 2;
+    parts.insert(
+        master.into(),
+        [&text[..start], &text[end..]].concat().into_bytes(),
+    );
+    // Only the second slide uses the layout.
+    let slide = "ppt/slides/_rels/slide1.xml.rels";
+    let own = String::from_utf8(parts[slide].clone()).unwrap();
+    parts.insert(
+        slide.into(),
+        own.replace("slideLayout6", "slideLayout2").into_bytes(),
+    );
+    let bytes = pack(&parts);
+    let (_, whole) = open(&bytes, "whole");
+    let mut session = Session::default();
+    let id = session.open_first_bytes(&bytes, 1).unwrap();
+    while let Some(batch) = session.prepare_load(id, 1).unwrap() {
+        session.publish_load(id, batch).unwrap();
+    }
+    let paged = session.document(id).unwrap().snapshot().unwrap();
+    assert_eq!(facts("deck", paged.model()), facts("deck", whole.model()));
+    assert!(paged.model().slide_design() == whole.model().slide_design());
+}
+
+/// A report whose records are gone keeps its cells, and a refresh reads the sheet behind it again.
+#[test]
+fn a_pivot_without_its_records_can_be_refreshed() {
+    let gone = "xl/pivotCache/pivotCacheRecords1.xml";
+    let parts = unpack(FILES[0].2);
+    let (session, start) = open(&pack(&without(&parts, gone)), gone);
+    let document = session.document(start.version().document).unwrap();
+    let report = |state: &Snapshot| {
+        let Object::Table(table) = state.model().object(state.model().order()[1]).unwrap() else {
+            panic!("a sheet");
+        };
+        let cells: Vec<_> = table
+            .cells()
+            .map(|(at, cell)| (at, cell.text.clone()))
+            .collect();
+        (table.pivots()[0].layout.anchor, cells)
+    };
+    let (anchor, cells) = report(&start);
+    let fresh = eoc::table::pivot::refresh(document, &start, anchor).unwrap();
+    assert_eq!(report(&fresh).1, cells);
+    assert_eq!(facts("book", fresh.model()), facts("book", start.model()));
+}
+
+#[test]
 fn a_new_note_fills_the_place_of_the_missing_ones() {
     let gone = "xl/comments1.xml";
     let parts = unpack(FILES[0].2);
@@ -476,6 +716,55 @@ fn a_file_read_page_by_page_names_the_same_parts() {
                 named(whole.model(), &kept),
                 "{file} {gone}"
             );
+        }
+    }
+}
+
+/// Writes what EOC saves, once unchanged and once after an edit elsewhere, for bench/office/missing_parts.py.
+#[test]
+#[ignore = "writes files for a check with Microsoft Office into EOC_MISSING_OUTPUT"]
+fn write_the_saved_files() {
+    let root = std::path::PathBuf::from(std::env::var_os("EOC_MISSING_OUTPUT").unwrap());
+    for (file, main, bytes) in FILES {
+        let kind = match file {
+            "book" => "xlsx",
+            "doc" => "docx",
+            _ => "pptx",
+        };
+        let parts = unpack(bytes);
+        let names = parts
+            .keys()
+            .filter(|name| *name != "_rels/.rels" && *name != main && *name != TYPES);
+        for gone in std::iter::once("whole").chain(names.map(String::as_str)) {
+            let kept = pack(&without(&parts, gone));
+            if let Err(error) = Session::default().open_bytes(&kept) {
+                println!("NOT OPENED {file} {gone} {error:?}");
+                continue;
+            }
+            let (session, before) = open(&kept, gone);
+            let document = session.document(before.version().document).unwrap();
+            let after = edit(document, &before);
+            let label = gone.rsplit('/').next().unwrap().replace(['.', '-'], "_");
+            let prefix = if gone.starts_with("docProps/") {
+                "doc_"
+            } else {
+                ""
+            };
+            let states = [("same", Some(&before)), ("edited", after.as_ref())];
+            for (folder, state) in states {
+                let Some(state) = state else { continue };
+                let folder = root.join(folder).join("cut");
+                std::fs::create_dir_all(&folder).unwrap();
+                let saved = match session.encode(state, SaveTarget::NewFile) {
+                    Ok(saved) => saved,
+                    Err(error) => {
+                        println!("NOT SAVED {file} {gone} {error:?}");
+                        continue;
+                    }
+                };
+                let name = format!("{file}-{prefix}{label}.{kind}");
+                std::fs::write(folder.join(name), saved).unwrap();
+            }
         }
     }
 }

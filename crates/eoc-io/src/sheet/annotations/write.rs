@@ -189,7 +189,10 @@ fn scope(
     let Some((_, primary, _)) = parts
         .iter()
         .filter(|(_, rows, copy)| !copy && !rows.is_empty())
-        .min_by_key(|(_, rows, _)| !original_ranges(source, rows))
+        .min_by_key(|(rule, rows, _)| {
+            // Only a rule that the model knows can leave the others.
+            (!rule.settings.is_fixed(), !original_ranges(source, rows))
+        })
     else {
         return Ok(false);
     };

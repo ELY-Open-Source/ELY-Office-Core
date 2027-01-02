@@ -78,17 +78,23 @@ pub(crate) fn list(book: &Opc<'_>, sheet: &str) -> Result<Vec<PartsRef>> {
             .as_deref()
             .map(|r| book.related(&definition, r, RECORDS))
             .transpose()?;
-        if !book.parts.absent(&definition) && book.single_related(&definition, RECORDS)? != records
+        let lost = records
+            .as_ref()
+            .is_some_and(|records| book.parts.absent(records));
+        if !lost
+            && !book.parts.absent(&definition)
+            && book.single_related(&definition, RECORDS)? != records
         {
             return Err(Error::InvalidPackage);
         }
-        if let Some(records) = &records {
+        if let Some(records) = records.as_ref().filter(|_| !lost) {
             table::declared(book, records, RECORDS)?;
         }
         output.push(PartsRef {
             table: path,
             definition,
-            records,
+            // Excel opens a report whose records are gone, and so does a definition that names none.
+            records: records.filter(|_| !lost),
             cache_id,
             records_rel,
         });

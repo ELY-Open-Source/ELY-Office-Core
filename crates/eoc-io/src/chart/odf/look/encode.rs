@@ -1,18 +1,19 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    AxisLook, Blanks, Chart, ChartColor, ChartFill, ChartKind, ChartLine, ChartMarker,
+    AxisLook, BarShape, Blanks, Chart, ChartColor, ChartFill, ChartKind, ChartLine, ChartMarker,
     ChartNumberFormat, ChartShape, ChartText, ColorChange, ColorSource, Crossing, DataLabels,
-    LabelLook, LineDash, MarkerSymbol, PointLook, Series, Stacking, TickLabels, TickMark,
-    TitleLook, Trendline,
+    ErrorAmount, ErrorBars, ErrorSides, ErrorSource, LabelLook, LineDash, MarkerSymbol, ObjectId,
+    PointLook, Series, Stacking, TickLabels, TickMark, TitleLook, Trendline,
 };
 
 use super::{
     Kind, Look, POSITIONS, PROPERTIES, SEPARATOR, SYMBOLS, VALUE_FORMAT, label_format, prefix,
     stacking,
 };
-use crate::chart::odf::Plot;
-use crate::chart::odf::write::logical;
+use crate::chart::odf::write::{error_key, logical};
+use crate::chart::odf::{Plot, usual_view};
+use crate::chart::reference;
 use crate::odf::paragraph;
 use crate::xml::escape;
 use crate::{Error, OdfVersion, Result};
@@ -314,6 +315,54 @@ fn trend(kind: Trendline, series: &Series, version: OdfVersion) -> Result<Look> 
     Ok(look)
 }
 
+fn error_bars(source: &ErrorBars, sheets: &[(ObjectId, &str)]) -> Result<Look> {
+    // An indicator has no setting for the lines at its ends.
+    refuse(!source.capped)?;
+    let mut look = Look::new();
+    let category = match &source.amount {
+        ErrorAmount::Fixed(value) => {
+            chart(&mut look, "error-upper-limit", value.get());
+            chart(&mut look, "error-lower-limit", value.get());
+            "constant"
+        }
+        ErrorAmount::Percent(value) => {
+            chart(&mut look, "error-percentage", value.get());
+            "percentage"
+        }
+        ErrorAmount::Deviations(count) => {
+            refuse(count.get() != 1.)?;
+            "standard-deviation"
+        }
+        ErrorAmount::Standard => "standard-error",
+        ErrorAmount::Own { .. } => {
+            let names = ["error-upper-range", "error-lower-range"];
+            for (name, amounts) in names.into_iter().zip(source.sources()) {
+                match amounts {
+                    None => {}
+                    Some(ErrorSource::Cells(range)) => {
+                        chart(&mut look, name, reference(*range, sheets, true)?);
+                    }
+                    Some(ErrorSource::List(_)) => return Err(Error::Unrepresentable),
+                }
+            }
+            "cell-range"
+        }
+    };
+    chart(&mut look, "error-category", category);
+    chart(
+        &mut look,
+        "error-upper-indicator",
+        source.sides != ErrorSides::Minus,
+    );
+    chart(
+        &mut look,
+        "error-lower-indicator",
+        source.sides != ErrorSides::Plus,
+    );
+    line(&mut look, source.line.as_ref())?;
+    Ok(look)
+}
+
 fn plot_area(source: &Chart, plot: &Plot) -> Result<Look> {
     let mut look = Look::new();
     let settings = &source.look;
@@ -344,6 +393,12 @@ fn plot_area(source: &Chart, plot: &Plot) -> Result<Look> {
     }
     if source.series.iter().any(|s| s.look.connected) {
         chart(&mut look, "lines", true);
+    }
+    if let Some(view) = settings.view {
+        refuse(view != usual_view(view.rows))?;
+        chart(&mut look, "three-dimensional", true);
+        chart(&mut look, "deep", view.rows);
+        chart(&mut look, "right-angled-axes", true);
     }
     Ok(look)
 }
@@ -377,6 +432,7 @@ pub(in crate::chart::odf) fn styles(
     source: &Chart,
     plot: &Plot,
     version: OdfVersion,
+    sheets: &[(ObjectId, &str)],
 ) -> Result<BTreeMap<String, Look>> {
     let settings = &source.look;
     refuse(
@@ -385,7 +441,8 @@ pub(in crate::chart::odf) fn styles(
             || settings.dates_1904
             || settings.vary_colors.is_some()
             || settings.legend.overlay
-            || !settings.legend.hidden.is_empty(),
+            || !settings.legend.hidden.is_empty()
+            || settings.table.is_some(),
     )?;
     let mut all = BTreeMap::new();
     let mut extra = |name: String, look: Look| {
@@ -437,6 +494,18 @@ pub(in crate::chart::odf) fn styles(
             }
         }
     }
+    if let Some(own) = &settings.rows_axis {
+        let mut look = axis(&own.look, false)?;
+        chart(&mut look, "visible", !own.hidden);
+        chart(&mut look, "reverse-direction", own.reversed);
+        extra("Z".into(), look);
+        extra("TZ".into(), title(&own.look.title)?);
+        for (kind, grid) in [("GZ", &own.look.major_grid), ("MZ", &own.look.minor_grid)] {
+            let mut look = Look::new();
+            line(&mut look, grid.as_ref())?;
+            extra(kind.into(), look);
+        }
+    }
     all.insert("P".into(), plot_area(source, plot)?);
     for (index, series) in source.series.iter().enumerate() {
         let settings = &series.look;
@@ -451,7 +520,22 @@ pub(in crate::chart::odf) fn styles(
         if let Some(distance) = settings.explosion {
             chart(&mut look, "pie-offset", distance);
         }
+        if let Some(body) = settings.solid {
+            let name = match body {
+                BarShape::Box => "cuboid",
+                BarShape::Cylinder => "cylinder",
+                BarShape::Cone => "cone",
+                BarShape::Pyramid => "pyramid",
+                BarShape::ConeToMax | BarShape::PyramidToMax => {
+                    return Err(Error::Unrepresentable);
+                }
+            };
+            chart(&mut look, "solid-type", name);
+        }
         all.insert(format!("S{index}"), look);
+        for bars in &settings.errors {
+            all.insert(error_key(index, bars.across), error_bars(bars, sheets)?);
+        }
         let mut area = Look::new();
         shape(&mut area, &settings.labels.shape)?;
         if !area.is_empty() {

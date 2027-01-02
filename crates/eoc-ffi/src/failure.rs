@@ -4,11 +4,14 @@ use std::fmt::Debug;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use ::eoc_worker::KeepError;
 use eoc::model::{ModelError, ObjectId, TableError, memory::MemoryError};
+use eoc::recovery;
 use eoc::render::{ImageError, RenderError};
+use eoc::storage::{SaveError, TargetError};
 use eoc::table::calculation;
 use eoc::text::LayoutError;
-use eoc::{FileError, TypesetError};
+use eoc::{AutosaveError, FileError, TypesetError};
 
 use crate::abi::*;
 
@@ -350,6 +353,10 @@ impl From<FileError> for Failure {
             E::Unsupported | E::UnsupportedTransition(_) | E::UnsupportedAnimation(_) => {
                 EOC_UNSUPPORTED
             }
+            E::UnsupportedPermission { option, .. } => {
+                let key = format!("{}.{option}", key("file", &error));
+                return Self::new(EOC_LOSSY_SAVE, key);
+            }
             E::Unrepresentable | E::ConfirmationRequired => EOC_LOSSY_SAVE,
             E::Limit | E::ShowCommentLimit => EOC_RESOURCE_LIMIT,
             E::ReadOnly | E::NeedsNewFile => EOC_READ_ONLY,
@@ -417,6 +424,87 @@ impl From<::eoc_worker::Error> for Failure {
             E::Random(_) | E::InternalError => EOC_INTERNAL_ERROR,
         };
         Self::new(status, name)
+    }
+}
+
+impl From<TargetError> for Failure {
+    fn from(error: TargetError) -> Self {
+        let status = match error {
+            TargetError::Io(kind) => return std::io::Error::from(kind).into(),
+            TargetError::InvalidName | TargetError::NotAFile => EOC_INVALID_ARGUMENT,
+            TargetError::Exists => EOC_CONFLICT,
+            TargetError::CloudPlaceholder => EOC_UNSUPPORTED,
+        };
+        Self::new(status, key("target", &error))
+    }
+}
+
+impl From<SaveError> for Failure {
+    fn from(error: SaveError) -> Self {
+        let status = match &error {
+            SaveError::File(error) => return (*error).into(),
+            SaveError::Conflict(reason) => return Self::new(EOC_CONFLICT, key("conflict", reason)),
+            SaveError::Workbook(_) => EOC_CALCULATION_FAILED,
+            SaveError::AlreadyOpen(_) => EOC_CONFLICT,
+            SaveError::WrongTarget
+            | SaveError::WrongPurpose
+            | SaveError::ExtensionConflict { .. } => EOC_INVALID_ARGUMENT,
+            SaveError::Cancelled => EOC_CANCELLED,
+            SaveError::RandomUnavailable => EOC_INTERNAL_ERROR,
+        };
+        Self::new(status, key("save", &error))
+    }
+}
+
+impl From<recovery::Error> for Failure {
+    fn from(error: recovery::Error) -> Self {
+        use recovery::Error as E;
+        let status = match error {
+            E::File(error) => return error.into(),
+            E::Io { kind, .. } => return std::io::Error::from(kind).into(),
+            E::Unsaved { revision } => {
+                return Self::new(EOC_UNSAVED, "recovery.unsaved").versions(0, revision);
+            }
+            E::Unavailable(_) => EOC_PROTECTION_UNAVAILABLE,
+            E::Fault(_) | E::NothingToRecover => EOC_CORRUPT,
+            E::Cancelled => EOC_CANCELLED,
+            E::InUse => EOC_CONFLICT,
+            E::Superseded { .. } => EOC_STALE_REVISION,
+            E::Capacity { needed, limit } => {
+                return Self::new(EOC_RESOURCE_LIMIT, "recovery.capacity").versions(limit, needed);
+            }
+            E::WrongDocument | E::Closed | E::UnknownSave | E::InternalError => EOC_INTERNAL_ERROR,
+        };
+        Self::new(status, key("recovery", &error))
+    }
+}
+
+impl From<AutosaveError> for Failure {
+    fn from(error: AutosaveError) -> Self {
+        use AutosaveError as E;
+        let status = match &error {
+            E::Model(error) => return (*error).into(),
+            E::InvalidInterval => EOC_INVALID_ARGUMENT,
+            E::NotEligible(_) | E::Paused(_) => EOC_CONFLICT,
+            _ => EOC_INTERNAL_ERROR,
+        };
+        Self::new(status, key("autosave", &error))
+    }
+}
+
+impl From<KeepError> for Failure {
+    fn from(error: KeepError) -> Self {
+        match error {
+            KeepError::Worker(error) => error.into(),
+            KeepError::Target(error) => error.into(),
+            KeepError::Save(error) => error.into(),
+            KeepError::Recovery(error) => error.into(),
+            KeepError::Schedule(error) => error.into(),
+            KeepError::Io(kind) => std::io::Error::from(kind).into(),
+            KeepError::Unsettled(_) => Self::unknown("save.unsettled"),
+            KeepError::UnknownSave => Self::internal("save.unknown"),
+            refused @ KeepError::Refused(_) => ::eoc_worker::Error::from(refused).into(),
+        }
     }
 }
 

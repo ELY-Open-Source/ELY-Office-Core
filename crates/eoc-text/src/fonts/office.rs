@@ -50,6 +50,33 @@ fn hangul(c: char) -> bool {
     matches!(c, '\u{ac00}'..='\u{d7a3}')
 }
 
+/// Names of East Asian fonts for systems that lack them, as `name_key` writes them.
+pub(super) fn east_asian_name(key: &str) -> bool {
+    const LATIN_NAMES: [&str; 20] = [
+        "simsun",
+        "nsimsun",
+        "simhei",
+        "dengxian",
+        "dengxian light",
+        "kaiti",
+        "kaiti_gb2312",
+        "fangsong",
+        "fangsong_gb2312",
+        "microsoft yahei",
+        "microsoft jhenghei",
+        "pmingliu",
+        "mingliu",
+        "ms mincho",
+        "ms gothic",
+        "yu gothic",
+        "yu mincho",
+        "malgun gothic",
+        "batang",
+        "gulim",
+    ];
+    LATIN_NAMES.contains(&key) || key.chars().any(|c| cjk(c) || hangul(c))
+}
+
 impl OfficeFonts {
     /// Of several declarations of one name the first that says something counts.
     pub fn new(app: OfficeApp, declared: impl IntoIterator<Item = (String, DeclaredFont)>) -> Self {
@@ -82,6 +109,11 @@ impl OfficeFonts {
     /// Excel asks Windows for its fonts, and Windows also replaces installed ones that its list of
     /// substitutes names. Word and PowerPoint find installed fonts by themselves.
     pub(super) fn replaces_installed(&self) -> bool {
+        self.app == OfficeApp::Excel
+    }
+
+    /// Whether letters have the widths of a printer, not those of the grid of their font.
+    pub(super) fn measures_on_printer(&self) -> bool {
         self.app == OfficeApp::Excel
     }
 
@@ -231,6 +263,7 @@ impl OfficeFonts {
                     "kaiti_gb2312",
                     "malgun gothic",
                     "microsoft jhenghei",
+                    "ms gothic",
                 ];
                 if !word {
                     &["Noto Sans SC", "Microsoft YaHei", "SimSun"]
@@ -244,6 +277,10 @@ impl OfficeFonts {
             b"Thai" if self.app == OfficeApp::Excel => &["Tahoma", "Leelawadee UI"],
             b"Thai" => &["Leelawadee UI", "Tahoma"],
             b"Deva" => &["Nirmala UI"],
+            b"Java" => &["Javanese Text", "Leelawadee UI"],
+            b"Zsye" => &["Segoe UI Emoji", "Segoe UI Symbol"],
+            b"Zsym" => &["Segoe UI Symbol"],
+            b"Zmth" => &["Cambria Math", "Segoe UI Symbol"],
             b"Arab" | b"Hebr" => match kind {
                 FontKind::Serif => &["Times New Roman"],
                 FontKind::Fixed => &["Courier New"],

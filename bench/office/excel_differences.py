@@ -10,6 +10,9 @@ KINDS = [
     (r"ASIN", r"-0\.999999999\b", "Excel loses digits next to -1"),
     (r"IM(COSH|COT|CSC|CSCH|POWER|SEC|SECH|SINH|TAN)", r"", "Excel shows another 15th digit, from an order of operations that no tried formula gives"),
     (r"RATE", r"=RATE\(5,-300,1000,500,0\)", "Excel's search ends 4E-9 away from the true rate of zero"),
+    (r"FORECAST\.ETS", r"", "Not calculated: how Excel detects a season or goes on after a turn of the trend is not proven"),
+    (r"(CUBEVALUE|LAMBDA)", r"CUBEVALUE", "Not calculated: the function needs a connection"),
+    (r"(LAMBDA|[A-Z.]+)", r"VSTACK\(SUM,1\)", "An array keeps only the error that a function shows, not the function"),
 ]
 def noise(a, b):
     a, b = a.split(" "), b.split(" ")
@@ -39,7 +42,8 @@ for line in open(sys.argv[1], encoding="utf-8-sig"):
     left, ours = line.rstrip("\n").split("\t=>\t"); _, _, fn, formula, *excel = left.split("\t")
     if fn in ("EDATE", "IRR", "operator precedence"): continue
     excel, ours = " ".join(excel), ours.replace("\t", " ")
-    kind = next((why for f, a, why in KINDS if re.fullmatch(f + r"[A-Z0-9.]*", fn) and re.search(a, formula) and (fn not in ("LINEST", "LOGEST", "TREND", "GROWTH") or noise(excel, ours)) and (fn[:2] != "IM" or digits(excel, ours))), None)
+    kind = next((why for f, a, why in KINDS if re.fullmatch(f + r"[A-Z0-9.]*", fn) and re.search(a, formula) and (fn not in ("LINEST", "LOGEST", "TREND", "GROWTH") or noise(excel, ours)) and (fn[:2] != "IM" or digits(excel, ours))
+                 and (not why.startswith("Not calculated") or "Unsupported" in ours)), None)
     if kind: rows[formula] = (fn, formula, excel, ours, kind)
     else: other.append(line.rstrip("\n"))
 with open("tests/functions/excel-differences.tsv", "w", encoding="utf-8", newline="\n") as out:

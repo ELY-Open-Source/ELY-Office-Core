@@ -502,12 +502,15 @@ impl<'a> Session<'a> {
                 calculator.calculate_until(document, expected, Command::Save, context, &cancel)
             })
             .map_err(WorkbookSaveError::Calculation)?;
-        if !report.failures.is_empty() {
+        // Only the original is protected from results that are missing. A new file says that it needs a calculation.
+        let new = target == SaveTarget::NewFile;
+        if !new && !report.failures.is_empty() {
             return Err(WorkbookSaveError::Failed(report.failures));
         }
         let current = &report.snapshot;
         let settings = current.model().calculation_settings();
-        if let Some(cell) = current.pending_formulas().next()
+        let failed = |cell: &_| new && report.failures.contains_key(cell);
+        if let Some(cell) = current.pending_formulas().find(|cell| !failed(cell))
             && (settings.mode == Mode::Automatic
                 || settings.calc_on_save
                 || !current
@@ -517,7 +520,7 @@ impl<'a> Session<'a> {
         {
             return Err(WorkbookSaveError::RecalculateOrSaveAs(cell));
         }
-        let writing = target == SaveTarget::NewFile || document.needs_write(current)?;
+        let writing = new || document.needs_write(current)?;
         let plan = if writing {
             let stop = cancel.clone();
             let bytes = self.commit(expected.document, || {

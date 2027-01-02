@@ -57,6 +57,49 @@ impl WorksheetGrid {
             && self.looks == other.looks
     }
 
+    /// Whether nothing differs but the attributes of these cells. With `formats` the look of every cell may differ too,
+    /// but not its lock.
+    pub(crate) fn same_outside(&self, other: &Self, cells: &[(u32, u32)], formats: bool) -> bool {
+        let stripped = |grid: &Self| -> Result<Self, TableError> {
+            let mut grid = grid.clone();
+            if formats {
+                grid.wrapped = Regions::default();
+                grid.bold = Regions::default();
+                grid.directions = Regions::default();
+                grid.numbers = Regions::default();
+                grid.looks = Regions::default();
+            }
+            for &(row, column) in cells {
+                let (rows, columns) = (row..row + 1, column..column + 1);
+                grid.unlocked.set(rows.clone(), columns.clone(), None)?;
+                grid.concealed.set(rows.clone(), columns.clone(), None)?;
+                if !formats {
+                    grid.wrapped.set(rows.clone(), columns.clone(), None)?;
+                    grid.bold.set(rows.clone(), columns.clone(), None)?;
+                    grid.directions.set(rows.clone(), columns.clone(), None)?;
+                    grid.numbers.set(rows.clone(), columns.clone(), None)?;
+                    grid.looks.set(rows, columns, None)?;
+                }
+            }
+            Ok(grid)
+        };
+        let (Ok(a), Ok(b)) = (stripped(self), stripped(other)) else {
+            return false;
+        };
+        a.rows == b.rows
+            && a.columns == b.columns
+            && a.rtl == b.rtl
+            && a.anchor_borders == b.anchor_borders
+            && a.panes == b.panes
+            && a.unlocked.covers_same(&b.unlocked)
+            && a.concealed.covers_same(&b.concealed)
+            && a.wrapped.covers_same(&b.wrapped)
+            && a.bold.covers_same(&b.bold)
+            && a.directions.covers_same(&b.directions)
+            && a.numbers.covers_same(&b.numbers)
+            && a.looks.covers_same(&b.looks)
+    }
+
     pub fn panes(&self) -> GridPanes {
         self.panes
     }
@@ -158,23 +201,22 @@ impl WorksheetGrid {
     }
 
     pub fn direction(&self, row: u32, column: u32) -> CellDirection {
-        self.directions
-            .get(row, column)
-            .copied()
-            .unwrap_or_default()
+        self.stated_direction(row, column).unwrap_or_default()
     }
 
+    /// `None` leaves the order of a text to its first letter.
+    pub fn stated_direction(&self, row: u32, column: u32) -> Option<CellDirection> {
+        self.directions.get(row, column).copied()
+    }
+
+    /// `None` takes the statement away.
     pub fn set_direction(
         &mut self,
         rows: Range<u32>,
         columns: Range<u32>,
-        direction: CellDirection,
+        direction: impl Into<Option<CellDirection>>,
     ) -> Result<(), TableError> {
-        self.directions.set(
-            rows,
-            columns,
-            (direction != CellDirection::default()).then_some(direction),
-        )
+        self.directions.set(rows, columns, direction.into())
     }
 
     pub fn directions(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>, CellDirection)> + '_ {
@@ -329,6 +371,28 @@ impl WorksheetGrid {
         Ok(())
     }
 
+    /// Inserted tracks look like the one before them. A border stays only where the next track has the same one.
+    fn follow(&mut self, rows: bool, edit: Edit) -> Result<(), TableError> {
+        let tracks = if rows {
+            &mut self.rows
+        } else {
+            &mut self.columns
+        };
+        tracks.follow(edit)?;
+        self.looks.adjust(rows, edit, |look, behind| {
+            let other = behind.map(|look| look.borders).unwrap_or_default();
+            let borders = look.borders.shared(&other);
+            if borders == look.borders {
+                return Some(Arc::clone(look));
+            }
+            let look = CellLook {
+                borders,
+                ..(**look).clone()
+            };
+            (look != CellLook::default()).then(|| Arc::new(look))
+        })
+    }
+
     /// The owner validates the edit against the old dimensions before projecting the metadata.
     pub fn resized(
         &self,
@@ -366,6 +430,9 @@ impl WorksheetGrid {
             numbers: self.numbers.resized(rows, edit)?,
             looks: self.looks.resized(rows, edit)?,
         };
+        if insert && at > 0 {
+            next.follow(rows, edit)?;
+        }
         if let GridPanes::Frozen {
             rows: top,
             columns: left,

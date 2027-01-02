@@ -79,6 +79,7 @@ struct Proof {
 }
 
 fn pdf_positions(bytes: &[u8], pages: &[OutputPage]) -> bool {
+    let bytes = crate::plain::plain(bytes);
     let Some(body) = bytes.splitn(3, |&b| b == b'\n').nth(2) else {
         return false;
     };

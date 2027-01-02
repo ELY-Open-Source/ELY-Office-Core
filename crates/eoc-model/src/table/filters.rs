@@ -19,10 +19,32 @@ pub struct FilterCriterion {
     pub value: String,
 }
 
+/// A whole year, month, day, hour, minute or second.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DateSpan {
+    /// Year, month, day, hour, minute and second.
+    pub fields: [u16; 6],
+    /// How many of the fields count, from the year on.
+    pub depth: u8,
+}
+
+impl DateSpan {
+    pub fn contains(&self, moment: [u16; 6]) -> bool {
+        let depth = usize::from(self.depth).min(6);
+        self.fields[..depth] == moment[..depth]
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FilterCondition {
     Preserved,
     Values {
+        items: Vec<String>,
+        blank: bool,
+    },
+    /// Excel stores the chosen dates of a column as spans, and its other values as texts.
+    Dates {
+        spans: Vec<DateSpan>,
         items: Vec<String>,
         blank: bool,
     },
@@ -65,6 +87,8 @@ impl AutoFilter {
             if rule.column >= self.columns.end - self.columns.start
                 || !seen.insert(rule.column)
                 || matches!(&rule.condition, FilterCondition::Values{items,blank:false} if items.is_empty())
+                || matches!(&rule.condition, FilterCondition::Dates{spans,..}
+                    if spans.is_empty() || spans.iter().any(|span| !(1..=6).contains(&span.depth)))
             {
                 return Err(TableError::InvalidLayout);
             }

@@ -224,7 +224,7 @@ impl<'m> Pager<'m> {
                 let default = CellLayout::default();
                 let style = local.unwrap_or(&default);
                 let margins = if self.model.has_word_settings() {
-                    place::margins(layout, row, column)
+                    place::margins(layout, self.model.word_settings(), (row, column))
                 } else {
                     layout.cell_margins(row, column)
                 };
@@ -447,6 +447,8 @@ impl<'m> Pager<'m> {
         available: u32,
         basis: u32,
     ) -> Result<Grid> {
+        let layout = input.table.document_layout();
+        let right_to_left = layout.is_some_and(|layout| layout.right_to_left);
         let mut widths = input.widths(available, basis)?;
         if self.words() {
             widen(&mut widths, &input.cells)?;
@@ -481,14 +483,21 @@ impl<'m> Pager<'m> {
         for (n, entries) in input.cells.into_iter().enumerate() {
             let rule = layout.rows.get(&(n as u32)).copied().unwrap_or_default();
             let fixed = rule.exact && !self.options.show_full_content;
-            // An exact height contains the line above the row, a minimum does not.
-            let above = if fixed { 0 } else { gaps[n] };
+            // Word gives every cell of a row its largest margins. They come on top of a minimum
+            // height like the line above. An exact height contains both, but no lower margin.
+            let largest = |side: usize| {
+                let cells = entries.iter().filter(|_| self.words());
+                cells.map(|cell| cell.margins[side]).max().unwrap_or(0)
+            };
+            let (upper, lower) = (largest(0), largest(2));
+            let above = if fixed { 0 } else { gaps[n] + upper };
             let below = if n + 1 == count { closing } else { 0 };
+            let stated = rule.height.map(|height| emu(height) + above + lower);
             let mut row = Row {
-                height: rule.height.map(emu).unwrap_or(1) + above + below,
+                height: stated.unwrap_or(1 + gaps[n]) + below,
                 exact: fixed,
                 keep: rule.keep_together,
-                least: rule.height.map_or(0, emu),
+                least: rule.height.map_or(0, |height| emu(height) + upper + lower),
                 gap: gaps[n],
                 cells: Vec::with_capacity(entries.len()),
             };
@@ -499,8 +508,12 @@ impl<'m> Pager<'m> {
                     .get(&(n as u32, entry.column as u32))
                     .unwrap_or(&empty);
                 let [top, right, bottom, left] = entry.margins;
-                let top = plus(top, gaps[n])?;
-                let margin = bottom;
+                let top = plus(top.max(upper), gaps[n])?;
+                let margin = if entry.end == n + 1 {
+                    bottom.max(lower)
+                } else {
+                    bottom
+                };
                 let closing = if entry.end == count { closing } else { 0 };
                 let bottom = plus(margin, closing)?;
                 let inner = x[entry.stop] - x[entry.column] - left - right;
@@ -586,6 +599,7 @@ impl<'m> Pager<'m> {
             closing,
             word: self.words(),
             follows: false,
+            right_to_left,
         })
     }
 }

@@ -103,6 +103,11 @@ fn fill_handles_both_axes_whole_columns_and_rows_without_touching_literals() {
         "=$A:$B*$1:$2"
     );
     assert_eq!(shift("=A2", i64::MAX, i64::MIN).unwrap(), "=#REF!");
+    // Excel keeps the name of the sheet.
+    assert_eq!(
+        shift("='My S'!A1:B2+S!$A1", -1, 0).unwrap(),
+        "='My S'!#REF!+S!#REF!"
+    );
     assert_eq!(
         shift("=S!A1+S!#REF!+#N/A", 1, 2).unwrap(),
         "=S!C2+S!#REF!+#N/A"
@@ -284,7 +289,7 @@ fn defined_names_and_sheet_names_have_different_restrictions() {
     assert!(valid_sheet_name(&"A".repeat(31)));
     assert!(!valid_sheet_name(&"A".repeat(32)));
     for name in [
-        "", " ", "HISTORY", "'A", "A'", "A:B", "A[B]", "A\nB", "A/B", "A\\B", "A?", "A*",
+        "", "HISTORY", "'A", "A'", "A:B", "A[B]", "A\nB", "A/B", "A\\B", "A?", "A*",
     ] {
         assert!(!valid_sheet_name(name), "{name}");
     }

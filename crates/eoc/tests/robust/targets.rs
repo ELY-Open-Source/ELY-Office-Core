@@ -866,6 +866,46 @@ fn open_formula(case: &Case) -> Verdict {
     Ok(digest(a1.as_bytes()))
 }
 
+/// UTF-16 units as an old workbook can cut them, with many halves of characters.
+fn halves_case(rng: &mut Rng) -> Case {
+    let units = (0..rng.below(40)).map(|_| match rng.below(4) {
+        0 => rng.between(0xd800, 0xdbff) as u16,
+        1 => rng.between(0xdc00, 0xdfff) as u16,
+        2 => rng.between(0xfdc0, 0xffff) as u16,
+        _ => rng.between(0x20, 0x7e) as u16,
+    });
+    Case::valid(units.flat_map(u16::to_le_bytes).collect(), vec![])
+}
+
+fn halves(case: &Case) -> Verdict {
+    use eoc::model::halves;
+    let (pairs, _) = case.bytes.as_chunks();
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    for text in [halves::from_units(units), utf8(case)] {
+        let pieces = halves::pieces(&text);
+        let units: Vec<u16> = pieces
+            .iter()
+            .flat_map(|piece| match piece {
+                Ok(part) => part.encode_utf16().collect(),
+                Err(half) => vec![*half],
+            })
+            .collect();
+        assert!(halves::units(&text).eq(units.iter().copied()), "{text:?}");
+        assert!(
+            pieces
+                .windows(2)
+                .all(|pair| pair.iter().any(Result::is_err))
+        );
+        let joined = halves::join(text.clone());
+        assert_eq!(halves::join(joined.clone()), joined);
+        for outside in [halves::visible(&text), halves::without(&text)] {
+            let pieces = halves::pieces(&outside);
+            assert!(pieces.iter().all(Result::is_ok), "{text:?}");
+        }
+    }
+    Ok(digest(&case.bytes))
+}
+
 fn number_format(case: &Case) -> Verdict {
     use eoc::model::{
         CalculatedValue::{Boolean, Number, Text},
@@ -1249,6 +1289,85 @@ fn animated(case: &Case) -> Verdict {
     Ok(digest(format!("{value:?}").as_bytes()))
 }
 
+fn pivot_formula_case(rng: &mut Rng) -> Case {
+    let term = |rng: &mut Rng| {
+        rng.pick(&[
+            "Units",
+            "units",
+            "'Unit Cost'",
+            "'It''s'",
+            "Twice",
+            "2.5",
+            "MAX(Units,'Unit Cost')",
+            "IF(Units>3,\"Units\",1)",
+            "ROUND('It''s'/3,1)",
+        ])
+        .to_owned()
+    };
+    let mut text = term(rng);
+    for _ in 0..rng.below(5) {
+        let operator = rng.pick(&["+", "-", "*", "/", "^", "&", ">"]);
+        text = format!("({text}){operator}{}", term(rng));
+    }
+    Case::valid(text.into_bytes(), vec![])
+}
+
+/// The formula of a calculated field as a file holds it, in a report over three columns.
+fn pivot_formula(case: &Case) -> Verdict {
+    use eoc::model::{
+        CalculatedValue, CellAddress, CellRange, PivotCache, PivotField, PivotFormula,
+        PivotFunction, PivotLayout, PivotMeasure, PivotReport,
+    };
+    let names = ["Region", "Units", "Unit Cost", "It's"].map(String::from);
+    let rows = [("East", 4., 1.5, 0.), ("West", 2., -3., 7.)].map(|(region, a, b, c)| {
+        let numbers = [a, b, c].map(CalculatedValue::Number);
+        let mut row = vec![CalculatedValue::Text(region.into())];
+        row.extend(numbers);
+        row
+    });
+    let cache = PivotCache::new(names.to_vec(), rows).unwrap();
+    let workbook = eoc::table::workbook::new_workbook().unwrap();
+    let table = workbook.snapshot().unwrap().model().order()[0];
+    let source = CellRange {
+        table,
+        first_row: 0,
+        first_column: 0,
+        row_count: 3,
+        column_count: 4,
+    };
+    let anchor = CellAddress {
+        table,
+        row: 0,
+        column: 6,
+    };
+    let mut layout = PivotLayout::new("P", source, anchor);
+    layout.report = Some(PivotReport::default());
+    layout.rows.push(PivotField::new(0));
+    layout.calculated = [("Own", utf8(case)), ("Twice", "Own*2".into())]
+        .map(|(name, formula)| PivotFormula {
+            name: name.into(),
+            formula,
+        })
+        .to_vec();
+    for (field, caption) in [(4, "First"), (5, "Second")] {
+        let value = PivotMeasure::new(field, PivotFunction::Sum, caption);
+        layout.values.push(value);
+    }
+    let report = outcome(case, eoc::table::pivot::summarize(&layout, &cache))?;
+    let range = report.range;
+    let mut out = String::new();
+    for row in 0..range.row_count {
+        for column in 0..range.column_count {
+            let value = report.cell(row, column);
+            if let Some(CalculatedValue::Number(number)) = value {
+                assert!(number.is_finite());
+            }
+            out.push_str(&format!("{value:?} "));
+        }
+    }
+    Ok(digest(out.as_bytes()))
+}
+
 fn locale(case: &Case) -> Verdict {
     let text = utf8(case);
     let link = MediaSource::from_link(text.clone()).map(|source| format!("{source:?}"));
@@ -1376,7 +1495,9 @@ targets! {
     "merge-sheet": merge_book => merge_sheet,
     "formula": snippets::formula => formula,
     "open-formula": snippets::open_formula => open_formula,
+    "pivot-formula": pivot_formula_case => pivot_formula,
     "number-format": snippets::number_format => number_format,
+    "halves": halves_case => halves,
     "omml": omml_case => omml,
     "mathml": mathml_case => mathml,
     "chart-ooxml": snippets::chart => chart,

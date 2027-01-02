@@ -1,7 +1,7 @@
-use super::super::{PdfError, Result, Writer, real};
+use super::super::{Id, PdfError, Result, Writer, real};
 use eoc_model::EMU_PER_PT;
-use eoc_render::math::MathPath;
-use eoc_text::{Cluster, FontId};
+use eoc_render::{color_glyph, math::MathPath};
+use eoc_text::{Cluster, FontId, Ink};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 #[derive(Clone, Copy, Default)]
@@ -121,49 +121,75 @@ pub(super) fn formula_path(
     Ok(())
 }
 
-pub(super) fn check_glyph(
-    face: &Face<'_>,
-    font: FontId,
-    glyph: u16,
-    visible_notdef: bool,
-) -> Result<GlyphId> {
-    let id = GlyphId(glyph);
-    if (glyph == 0 && !visible_notdef)
-        || glyph >= face.number_of_glyphs()
-        || face.is_color_glyph(id)
-        || face.glyph_svg_image(id).is_some()
-    {
+pub(super) fn check_glyph(face: &Face<'_>, font: FontId, glyph: u16) -> Result<GlyphId> {
+    if glyph >= face.number_of_glyphs() {
         return Err(PdfError::UnsupportedGlyph { font, glyph });
     }
-    Ok(id)
+    Ok(GlyphId(glyph))
 }
 
-fn invisible(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'
-        )
+/// The program of one character, in thousandths of its type size.
+pub(super) struct Drawn {
+    pub(super) bounds: Bounds,
+    pub(super) width: String,
+    pub(super) ink: String,
+    pub(super) images: Vec<Id>,
+}
+
+/// A glyph in colour as a picture with 600 dots per inch of its type size, as Word prints it.
+fn picture(
+    out: &mut Writer<'_>,
+    face: &Face<'_>,
+    id: GlyphId,
+    size_emu: i64,
+    origin: Point,
+    bounds: &mut Bounds,
+) -> Result<Option<(Id, String)>> {
+    let em = (size_emu as f64 * 600.0 / 914_400.0).clamp(16.0, 1000.0);
+    let Some(glyph) = color_glyph(face, id, em as f32, [0; 3]) else {
+        return Ok(None);
+    };
+    let [width, height] = [glyph.pixmap.width(), glyph.pixmap.height()];
+    let pixels = glyph.pixmap.pixels().iter().flat_map(|pixel| {
+        let pixel = pixel.demultiply();
+        [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
+    });
+    let image = super::super::image::straight(out, [width, height], &pixels.collect::<Vec<u8>>())?;
+    let unit = 1000.0 / em;
+    let [x, y] = [
+        origin[0] + f64::from(glyph.left) * unit,
+        origin[1] + (f64::from(glyph.top) - f64::from(height)) * unit,
+    ];
+    let [wide, high] = [width, height].map(|side| f64::from(side) * unit);
+    bounds.include(Bounds([
+        x.floor() as i32,
+        y.floor() as i32,
+        (x + wide).ceil() as i32,
+        (y + high).ceil() as i32,
+    ]));
+    let [wide, high, x, y] = [wide, high, x, y].map(real);
+    let show = format!("q {wide} 0 0 {high} {x} {y} cm /I{image} Do Q\n");
+    Ok(Some((image, show)))
 }
 
 pub(super) fn character(
     out: &mut Writer<'_>,
     face: &Face<'_>,
     cluster: &Cluster,
-    text: &str,
-    visible_notdef: bool,
-) -> Result<(Bounds, String, String)> {
+    colors: bool,
+) -> Result<Drawn> {
     let mut path = Path {
         scale: [1000.0 / f64::from(face.units_per_em()); 2],
         ..Path::default()
     };
     let x_scale = 1000.0 / cluster.x_size_emu as f64;
     let y_scale = 1000.0 / cluster.size_emu as f64;
+    let mut images = Vec::new();
     let mut x = 0i64;
     let mut y = 0i64;
     for glyph in &cluster.glyphs {
         out.check()?;
-        let id = check_glyph(face, cluster.font, glyph.id, visible_notdef)?;
+        let id = check_glyph(face, cluster.font, glyph.id)?;
         let error = PdfError::UnsupportedGlyph {
             font: cluster.font,
             glyph: glyph.id,
@@ -177,16 +203,24 @@ pub(super) fn character(
                 * y_scale,
         ];
         let prior = path.data.len();
-        let found = face.outline_glyph(id, &mut path).is_some();
-        if path.invalid || found != (path.data.len() > prior) {
+        let shown = if colors {
+            let Path { origin, bounds, .. } = &mut path;
+            picture(out, face, id, cluster.size_emu, *origin, bounds)?
+        } else {
+            None
+        };
+        let ink = if let Some((image, show)) = shown {
+            images.push(image);
+            path.data.push_str(&show);
+            Ink::Blank
+        } else {
+            cluster.synthesis.draw(face, id, &mut path)
+        };
+        if path.invalid {
             return Err(error);
         }
-        if found {
+        if ink != Ink::Blank && path.data.len() > prior {
             path.data.push_str("f\n");
-        } else if face.glyph_raster_image(id, u16::MAX).is_some()
-            || (!text.chars().all(invisible) && face.glyph_index(' ') != Some(id))
-        {
-            return Err(error);
         }
         x = x
             .checked_add(glyph.x_advance)
@@ -195,12 +229,11 @@ pub(super) fn character(
             .checked_add(glyph.y_advance)
             .ok_or(PdfError::ResourceLimit)?;
     }
-    if path.data.is_empty() && !text.chars().all(invisible) {
-        return Err(PdfError::UnsupportedGlyph {
-            font: cluster.font,
-            glyph: 0,
-        });
-    }
     let width = real(cluster.advance as f64 * x_scale);
-    Ok((path.bounds, width, path.data))
+    Ok(Drawn {
+        bounds: path.bounds,
+        width,
+        ink: path.data,
+        images,
+    })
 }

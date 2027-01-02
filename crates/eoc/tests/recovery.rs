@@ -1,3 +1,5 @@
+#[path = "recovery/a39_contention.rs"]
+mod a39_contention;
 #[path = "recovery/common.rs"]
 mod common;
 #[path = "recovery/content.rs"]

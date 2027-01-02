@@ -232,7 +232,7 @@ impl Pager<'_> {
         let mut lines = self.shape(note, byte, grapheme, &p)?;
         for measured in &mut lines {
             let line = &mut measured.line;
-            let geometry = spacing::height(self.model, line.metrics, None, None, false)?;
+            let geometry = spacing::height(self.model, spacing::sizes(line), None, None, false)?;
             spacing::set_height(line, geometry);
         }
         Ok(lines)

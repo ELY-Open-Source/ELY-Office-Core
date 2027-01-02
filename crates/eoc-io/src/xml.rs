@@ -274,6 +274,8 @@ pub(crate) fn broken_fragment(fragment: &str, targets: &BTreeSet<&str>) -> bool 
 }
 
 pub(crate) fn escape(s: &str) -> Result<String> {
+    // Half a character has no form of its own in most files. Those that have one write it before.
+    let s = &*eoc_model::halves::visible(s);
     let mut out = String::new();
     out.try_reserve(s.len()).map_err(|_| Error::Limit)?;
     let mut next = stream::BLOCK;

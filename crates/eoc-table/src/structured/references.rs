@@ -1,6 +1,6 @@
 use super::*;
 use crate::formula::{Endpoint, Item, Reference, Structured, Target, quote_sheet};
-use eoc_model::DefinedName;
+use eoc_model::{DefinedName, SlicerSource};
 
 pub(super) fn escaped(name: &str) -> String {
     let mut text = String::new();
@@ -159,7 +159,7 @@ impl Revision<'_> {
                             if s.items == [Item::ThisRow] && site.is_none() {
                                 return Err(ModelError::InvalidFormula);
                             }
-                            s.area(self.original, self.owner, site)
+                            s.area(self.original, self.owner, site, r.taken)
                         }
                         _ => continue,
                     };
@@ -308,6 +308,18 @@ fn transform(
     Ok(())
 }
 
+/// A formula whose references to its own table name the table, for a cell outside of it.
+pub(crate) fn named(source: &str, table: &str) -> Result<String> {
+    let parsed = formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+    let mut text = source.to_owned();
+    for reference in parsed.references().iter().rev() {
+        if matches!(&reference.target, Target::Structured(own) if own.table.is_none()) {
+            text.insert_str(reference.target_bytes().start, table);
+        }
+    }
+    Ok(text)
+}
+
 pub(crate) fn map_templates(
     current: &Table,
     updated: &mut Option<Table>,
@@ -404,11 +416,26 @@ fn revise(tx: &mut Transaction<'_>, owner: ObjectId, id: u32, op: Change<'_>) ->
         _ => return Err(ModelError::InvalidLocation),
     }
     metadata(grid, definitions)?;
+    if let Change::Column(old, new) = op {
+        let column = original.column(old).ok_or(ModelError::InvalidLocation)?;
+        let column = original.columns[(column - original.first_column) as usize].id;
+        crate::slicers::rename(
+            model,
+            &mut plans,
+            &SlicerSource::Table { table: id, column },
+            old,
+            new,
+        )?;
+    }
+    let lost = crate::slicers::drop_orphans(model, &mut plans)?;
     for (sheet, changed) in plans {
         tx.replace(sheet, Object::Table(changed))?;
     }
     for name in names {
         tx.set_defined_name(name)?;
+    }
+    for name in lost {
+        tx.remove_defined_name(None, &name)?;
     }
     if let Some(kept) = kept {
         tx.set_kept_pivots(kept);

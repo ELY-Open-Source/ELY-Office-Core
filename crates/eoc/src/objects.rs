@@ -31,7 +31,12 @@ impl BoundSnapshot {
                 )
                 .pop()
             });
-        math::layout(
+        let layout = if model.equation_stands_alone(id)? {
+            math::display
+        } else {
+            math::layout
+        };
+        layout(
             equation,
             fonts,
             inherited.as_ref().map_or(style, |r| &r.style),

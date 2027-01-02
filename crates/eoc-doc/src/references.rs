@@ -215,6 +215,9 @@ pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> 
                 ReferenceKind::IndexEntry(name) => {
                     result.entries.entry(name.clone()).or_default().push(target);
                 }
+                // Only the file says what these are. Nothing refers to them or updates them.
+                ReferenceKind::Kept(_) => {}
+                ReferenceKind::Field(_) if reference.is_opaque() => {}
                 ReferenceKind::Field(body) => {
                     let id = FieldId { paragraph, index };
                     while parents

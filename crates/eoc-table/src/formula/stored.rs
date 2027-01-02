@@ -6,7 +6,10 @@ use std::sync::LazyLock;
 
 use eoc_model::{CellAddress, Model, ObjectId};
 
-use super::{Binary, ExpressionKind as Kind, Formula, NodeId, Reference, Target, Unary, parse};
+use super::reference::Taken;
+use super::{
+    Binary, Expression, ExpressionKind as Kind, Formula, NodeId, Reference, Target, Unary, parse,
+};
 
 /// Each argument of a function: L takes a single value, R a range and A an array. The last two letters repeat.
 static ARGUMENTS: LazyLock<HashMap<&str, &[u8]>> = LazyLock::new(|| {
@@ -79,6 +82,85 @@ struct Scan<'a> {
     /// The names of LET and LAMBDA, and whether they can stand for several values.
     names: Vec<(String, bool)>,
     depth: usize,
+    /// The formula is new in a table column and not yet cut down to its own row.
+    entered: bool,
+}
+
+/// The letter of an argument, where the last two repeat.
+fn role(roles: &[u8], index: usize) -> Option<u8> {
+    let count = roles.len();
+    let index = match count {
+        0 => return None,
+        _ if index < count => index,
+        1 => 0,
+        _ => count - 2 + (index - count) % 2,
+    };
+    Some(roles[index])
+}
+
+/// How a part of a formula is calculated.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Result,
+    /// An argument that takes a range.
+    Range,
+    /// A value below such an argument.
+    Value,
+    /// Below an argument that takes an array.
+    Array,
+}
+
+/// Tells the table columns without a row what the formula takes from them.
+pub(super) fn mark_columns(nodes: &[Expression], root: NodeId, references: &mut [Reference]) {
+    let column = |r: &Reference| matches!(&r.target, Target::Structured(s) if s.items.is_empty());
+    if !references.iter().any(column) {
+        return;
+    }
+    let mut open = vec![(root, Place::Result)];
+    while let Some((node, place)) = open.pop() {
+        let value = if place == Place::Range {
+            Place::Value
+        } else {
+            place
+        };
+        match &nodes[node].kind {
+            Kind::Reference(index) => {
+                references[*index].taken = match place {
+                    Place::Result => Taken::Own,
+                    Place::Value => Taken::Each,
+                    Place::Range | Place::Array => Taken::Whole,
+                };
+            }
+            Kind::Group(inner) => open.push((*inner, place)),
+            Kind::Unary {
+                operator: Unary::Plus | Unary::Minus | Unary::Percent,
+                operand,
+            } => open.push((*operand, value)),
+            Kind::Binary {
+                operator: Binary::Union | Binary::Range | Binary::Intersection,
+                ..
+            } => {}
+            Kind::Binary { left, right, .. } => {
+                open.extend([(*left, value), (*right, value)]);
+            }
+            Kind::Call { name, arguments } => {
+                let name = crate::eval::function_name(name);
+                let passes = matches!(name.as_str(), "IF" | "IFS" | "SWITCH" | "CHOOSE");
+                let roles = ARGUMENTS.get(name.as_str()).copied().unwrap_or_default();
+                for (index, &argument) in arguments.iter().enumerate() {
+                    let place = match role(roles, index) {
+                        _ if place == Place::Array => place,
+                        Some(b'L') => value,
+                        Some(b'R') if passes => place,
+                        Some(b'R') => Place::Range,
+                        _ => Place::Array,
+                    };
+                    open.push((argument, place));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn plain(name: &str) -> String {
@@ -115,7 +197,13 @@ impl Scan<'_> {
         }
         let Target::Cells { first, last } = &reference.target else {
             let (model, at) = self.place?;
-            let area = reference.structured_range(model, at)?;
+            let area = match &reference.target {
+                Target::Structured(part) if self.entered => {
+                    let (sheet, table) = reference.structured_source(model, at)?;
+                    part.area(table, sheet, Some(at), Taken::Whole)?
+                }
+                _ => reference.structured_range(model, at)?,
+            };
             return Some((area.row_count, area.column_count));
         };
         let last = last.as_ref().unwrap_or(first);
@@ -164,6 +252,7 @@ impl Scan<'_> {
                 .map(|(model, at)| (model, CellAddress { table: sheet, ..at })),
             names: Vec::new(),
             depth: self.depth + 1,
+            entered: self.entered,
         }
     }
 
@@ -307,20 +396,10 @@ impl Scan<'_> {
                 lifted,
             };
         };
-        let single = |index: usize| {
-            let count = roles.len();
-            let index = match count {
-                0 => return false,
-                _ if index < count => index,
-                1 => 0,
-                _ => count - 2 + (index - count) % 2,
-            };
-            roles[index] == b'L'
-        };
         let split = values
             .iter()
             .enumerate()
-            .any(|(index, value)| value.several && single(index));
+            .any(|(index, value)| value.several && role(roles, index) == Some(b'L'));
         let several = split
             || SEVERAL.contains(&name.as_str())
             || WRAPPED.contains(&name.as_str())
@@ -377,21 +456,28 @@ impl Scan<'_> {
 impl Formula {
     /// Whether Excel stores this formula of a cell as an array formula.
     pub fn stores_array(&self, model: &Model, at: CellAddress) -> bool {
-        let found = self.found(Some((model, at)));
+        let found = self.found(Some((model, at)), false);
+        found.several || found.lifted
+    }
+
+    /// The same for a new formula of a whole table column, which reads other columns in full.
+    pub(crate) fn enters_array(&self, model: &Model, at: CellAddress) -> bool {
+        let found = self.found(Some((model, at)), true);
         found.several || found.lifted
     }
 
     /// Whether the formula gives one value for certain, whatever the names in it stand for.
     pub fn gives_one_value(&self) -> bool {
-        !self.found(None).several
+        !self.found(None, false).several
     }
 
-    fn found(&self, place: Option<(&Model, CellAddress)>) -> Found {
+    fn found(&self, place: Option<(&Model, CellAddress)>, entered: bool) -> Found {
         let mut scan = Scan {
             formula: self,
             place,
             names: Vec::new(),
             depth: 0,
+            entered,
         };
         scan.visit(self.root())
     }

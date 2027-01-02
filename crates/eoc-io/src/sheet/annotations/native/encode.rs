@@ -25,7 +25,9 @@ fn properties(
 ) -> Result<Attributes> {
     let mut attrs = Attributes::new();
     match settings {
-        RuleSettings::Preserved(_) | RuleSettings::Drawn(_) => return Err(Error::Unrepresentable),
+        RuleSettings::Preserved { .. } | RuleSettings::Drawn(_) => {
+            return Err(Error::Unrepresentable);
+        }
         RuleSettings::Validation(rule) => {
             attrs.insert("type", name(&VALIDATIONS, rule.kind)?.to_owned());
             attrs.insert("operator", name(&OPERATORS, rule.operator)?.to_owned());
@@ -260,6 +262,17 @@ pub(in crate::sheet::annotations) fn update(
         return Ok(true);
     }
     let node = source.node;
+    if source.settings.is_fixed() {
+        let mut moved = source.settings.clone();
+        let place = new.settings.priority().ok_or(Error::Unrepresentable)?;
+        moved.set_priority(place);
+        let field = node
+            .attribute_node("priority")
+            .filter(|_| moved == new.settings)
+            .ok_or(Error::Unrepresentable)?;
+        edits.replace(field.range_value(), place.to_string());
+        return Ok(true);
+    }
     let ns = node.tag_name().namespace().ok_or(Error::InvalidXml)?;
     let old = properties(&source.settings, styles, ns == X14)?;
     let new_attrs = properties(&new.settings, styles, ns == X14)?;

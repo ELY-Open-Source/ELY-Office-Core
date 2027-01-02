@@ -1,3 +1,5 @@
+#[path = "support/plain.rs"]
+mod plain;
 use std::{collections::BTreeMap, fmt::Write, num::NonZeroU32, ops::Range};
 
 use eoc_doc::{
@@ -227,6 +229,7 @@ fn token<'a>(record: &'a str, key: &str) -> &'a str {
 
 // Follow the actual page tree and selected text operators, including the tab in the TOC.
 fn verify_pdf(bytes: &[u8], preview: &[OutputPage]) {
+    let bytes = plain::plain(bytes);
     assert!(bytes.starts_with(b"%PDF-1.7\n%"));
     let objects: BTreeMap<_, _> = std::str::from_utf8(&bytes[15..])
         .unwrap()

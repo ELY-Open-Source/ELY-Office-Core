@@ -9,34 +9,19 @@ use eoc_model::{Fill, Format, Model, ObjectId, Script, Snapshot};
 
 use crate::{FileFormat, Result, odf};
 
-const DOCX: &[FormatProperty] = &[Underline, Strike, Caps, SmallCaps, Baseline, AltLanguage];
-const PPTX: &[FormatProperty] = &[WidthPercent, Position, SnapToGrid, Hidden];
+const DOCX: &[FormatProperty] = &[Baseline, AltLanguage];
+const PPTX: &[FormatProperty] = &[WidthPercent, Position, SnapToGrid, Hidden, UnderlineColor];
 const ODT: &[FormatProperty] = &[
     Spacing,
     WidthPercent,
     Position,
     Kern,
     SnapToGrid,
-    Underline,
-    Strike,
-    Caps,
-    SmallCaps,
     Baseline,
     AltLanguage,
 ];
 /// The second language goes to the Asian or complex slot where it fits one.
-const ODP: &[FormatProperty] = &[
-    Spacing,
-    WidthPercent,
-    Position,
-    Kern,
-    SnapToGrid,
-    Underline,
-    Strike,
-    Caps,
-    SmallCaps,
-    Baseline,
-];
+const ODP: &[FormatProperty] = &[Spacing, WidthPercent, Position, Kern, SnapToGrid, Baseline];
 
 /// PowerPoint's own superscript and subscript, in 1/100000 of the size.
 const SUPERSCRIPT: i32 = 30_000;
@@ -250,7 +235,7 @@ fn on_paper([r, g, b, a]: [u8; 4]) -> [u8; 4] {
 pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(Snapshot, Losses)>> {
     let mut losses = Losses::new();
     let mut changed = false;
-    let output = source.preview_edit(|tx| {
+    let output = source.project(|tx| {
         tx.change_formats(holder(target, &mut changed, &mut losses))?;
         if matches!(target, FileFormat::Odp(_)) {
             tx.change_fills(|object, fill| {
@@ -266,6 +251,10 @@ pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(S
                     losses.insert((object, MixedFill));
                 }
             })?;
+            for id in tx.drop_forms() {
+                changed = true;
+                losses.insert((Some(id), Outline));
+            }
         }
         Ok(())
     })?;
@@ -360,7 +349,8 @@ mod tests {
             ..Format::default()
         };
         assert!(refuses(&rich, odp));
-        assert_eq!(hold(&mut rich, odp), [Baseline, Underline]);
+        assert_eq!(hold(&mut rich, odp), [Baseline]);
+        assert_eq!(rich.underline, Some(Line::Wavy));
         assert_eq!(rich.script, Some(Script::Superscript));
         // Stating that text is plain loses nothing.
         let mut plain = Format {

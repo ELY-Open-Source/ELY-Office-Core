@@ -174,6 +174,10 @@ impl<'a, 'i> Styles<'a, 'i> {
         Ok(faces)
     }
 
+    pub(super) fn default_asian(&self) -> Option<&str> {
+        self.defaults.asian.as_deref()
+    }
+
     /// Fonts of the default paragraph style over the document defaults.
     pub(super) fn default_fonts(&self, w: &str) -> Result<Option<WordFonts>> {
         let mut faces = self.defaults.clone();

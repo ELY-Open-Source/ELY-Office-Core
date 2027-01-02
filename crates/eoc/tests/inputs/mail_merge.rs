@@ -332,6 +332,7 @@ fn mappings_and_ranges_are_explicit_and_pdfs_share_the_preview_options() -> Resu
             RecordSelection::Current(2),
             &mut fonts,
             &options,
+            &Default::default(),
             &mut || false,
         )
         .unwrap();
@@ -340,7 +341,13 @@ fn mappings_and_ranges_are_explicit_and_pdfs_share_the_preview_options() -> Resu
     assert!(pdfs[0].bytes.starts_with(b"%PDF-"));
     assert!(pdfs[0].bytes.ends_with(b"%%EOF\n"));
     assert!(matches!(
-        job.pdfs(RecordSelection::All, &mut fonts, &options, &mut || true),
+        job.pdfs(
+            RecordSelection::All,
+            &mut fonts,
+            &options,
+            &Default::default(),
+            &mut || true
+        ),
         Err(MergeError::Cancelled)
     ));
     // OS/2.fsType 2 forbids embedding. Every record is still written and names the replacement.
@@ -352,7 +359,13 @@ fn mappings_and_ranges_are_explicit_and_pdfs_share_the_preview_options() -> Resu
     let mut options = options;
     options.default_style.families = vec!["Locked".into()];
     let pdfs = job
-        .pdfs(RecordSelection::All, &mut fonts, &options, &mut || false)
+        .pdfs(
+            RecordSelection::All,
+            &mut fonts,
+            &options,
+            &Default::default(),
+            &mut || false,
+        )
         .unwrap();
     assert_eq!(pdfs.len(), 3);
     for file in &pdfs {

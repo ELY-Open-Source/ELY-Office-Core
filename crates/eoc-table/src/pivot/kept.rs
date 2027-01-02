@@ -68,10 +68,18 @@ pub fn outdated(snapshot: &Snapshot) -> Result<Vec<Outdated>> {
 }
 
 /// Kept reports after rows or columns were inserted or deleted. None when nothing changes.
-/// An edit that they cannot follow is refused, so that none points at the wrong cells.
 pub(super) fn resized(
     model: &Model,
     edit: Edit,
+) -> std::result::Result<Option<Vec<KeptPivot>>, ModelError> {
+    projected(model, |area, source| edit.project(area, source))
+}
+
+/// Kept reports after their cells moved. `project` gets each area and whether it is a source. A
+/// change that they cannot follow is refused, so that none points at the wrong cells.
+pub(crate) fn projected(
+    model: &Model,
+    project: impl Fn(CellRange, bool) -> std::result::Result<CellRange, ModelError>,
 ) -> std::result::Result<Option<Vec<KeptPivot>>, ModelError> {
     let old = model.kept_pivots();
     let mut next = old.to_vec();
@@ -81,11 +89,11 @@ pub(super) fn resized(
             level: Capability::Preserve,
             reason: DiagnosticKind::UnsupportedObject,
         };
-        if edit.project(pivot.output, false) != Ok(pivot.output) {
+        if project(pivot.output, false) != Ok(pivot.output) {
             return Err(refused);
         }
         if pivot.source_name.is_none() {
-            pivot.source = edit.project(pivot.source, true).map_err(|_| refused)?;
+            pivot.source = project(pivot.source, true).map_err(|_| refused)?;
         }
     }
     Ok((next != old).then_some(next))

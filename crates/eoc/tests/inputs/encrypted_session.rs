@@ -6,17 +6,17 @@ use eoc::model::DocumentId;
 use eoc::{EditTarget, Encryption, Layout, SavePlan};
 use msoffice_crypto::{EncryptParams, encrypt_ooxml_with_params};
 
-const PASSWORD: &str = "test-only-SDK-文件🔏";
-const OTHER: &str = "test-only-SDK-other";
+pub(super) const PASSWORD: &str = "test-only-SDK-文件🔏";
+pub(super) const OTHER: &str = "test-only-SDK-other";
 
-fn profile(format: FileFormat) -> Encryption {
+pub(super) fn profile(format: FileFormat) -> Encryption {
     match format {
         Docx(_) | Xlsx(_) | Pptx(_) => Encryption::OfficeAgile,
         Odt(_) | Ods(_) | Odp(_) => Encryption::OpenDocument { can_save: true },
     }
 }
 
-fn encrypt(plain: &[u8], format: FileFormat, password: &str) -> Vec<u8> {
+pub(super) fn encrypt(plain: &[u8], format: FileFormat, password: &str) -> Vec<u8> {
     match profile(format) {
         Encryption::OfficeAgile => {
             let params = EncryptParams {

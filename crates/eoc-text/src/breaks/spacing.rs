@@ -58,6 +58,12 @@ pub(crate) struct Hints {
     pub kana: [i64; 2],
     pub language: EastAsian,
     pub inline: bool,
+    /// Takes part in closing up pairs of marks.
+    pub kerned: bool,
+    /// As wide as the font is high, before any spacing.
+    pub full: bool,
+    /// Has given its empty half to the next mark.
+    pub closed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,7 +115,7 @@ pub(super) fn gap(left: (char, Hints), right: (char, Hints), p: &Paragraph) -> i
 }
 
 pub(super) fn shrink(ch: char, hint: Hints, width: Width, advance: i64) -> [i64; 2] {
-    if hint.grid.is_some() {
+    if hint.grid.is_some() || hint.closed {
         return [0; 2];
     }
     if width == Width::Punctuation {

@@ -126,8 +126,8 @@ impl Model {
             let blank = next.story(part)?[0];
             let mut at = 0;
             for group in &groups[taken..taken + count] {
-                let place = Place::Cell {
-                    cell: part,
+                let place = Place::Story {
+                    story: part.into(),
                     index: at,
                 };
                 next.move_block(story[group.start], place)?;

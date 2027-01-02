@@ -108,6 +108,7 @@ pub const COMMANDS: &[Command] = &[
                 option("--confirm-loss", "PLAN", "cli.option.confirm_loss"),
                 option("--pages", "RANGES", "cli.option.pages"),
                 switch("--allow-omissions", "cli.option.allow_omissions"),
+                option("--pictures", "MODE", "cli.option.pictures"),
                 option("--sheet", "NAME", "cli.option.sheet"),
                 option("--formulas", "MODE", "cli.option.formulas"),
                 option("--prefix", "MODE", "cli.option.prefix"),

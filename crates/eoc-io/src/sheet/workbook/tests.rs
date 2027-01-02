@@ -118,7 +118,7 @@ fn stale_defined_names_cannot_be_captured_by_a_fresh_sheet() -> Result<()> {
 }
 
 #[test]
-fn copied_sheet_does_not_silently_drop_protection_or_extension_dependencies() -> Result<()> {
+fn a_copied_sheet_keeps_extensions_and_links_and_a_protected_one_is_not_copied() -> Result<()> {
     for suffix in [
         r#"<sheetProtection sheet="1" password="FFFF"/>"#,
         r#"<extLst><ext uri="urn:test"/></extLst>"#,
@@ -131,21 +131,20 @@ fn copied_sheet_does_not_silently_drop_protection_or_extension_dependencies() ->
                 .text(FIRST)?
                 .replace("</worksheet>", &format!("{suffix}</worksheet>")),
         )?;
-        let (_, doc) = Package::open(&input.encode()?)?;
-        let snapshot = doc.snapshot()?;
-        let model = snapshot.model();
-        assert_eq!(
-            check_sheet(
-                &Opc::open(&input)?,
-                FIRST,
-                &input,
-                false,
-                false,
-                model,
-                model.order()[0]
-            ),
-            Err(Error::Unrepresentable)
-        );
+        let (package, doc) = Package::open(&input.encode()?)?;
+        let start = doc.snapshot()?;
+        let first = start.model().order()[0];
+        let copied = doc.edit(start.version(), |tx| {
+            copy_sheet(tx, first, "Copy").map(drop)
+        });
+        if suffix.contains("Protection") {
+            assert!(matches!(copied, Err(ModelError::Restricted { .. })));
+            continue;
+        }
+        let output = Parts::read(&package.encode(&copied?)?)?;
+        for path in [FIRST, "xl/worksheets/sheet2.xml"] {
+            assert!(output.text(path)?.contains(suffix), "{path}");
+        }
     }
     Ok(())
 }

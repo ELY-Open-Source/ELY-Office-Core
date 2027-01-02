@@ -10,12 +10,12 @@ use eoc_model::{
 mod body;
 pub use body::{BodyPaste, paste_body};
 
-/// The place this many blocks further in the same body or cell.
+/// The place this many blocks further in the same story.
 pub(crate) fn behind(place: Place, count: usize) -> Place {
     match place {
         Place::Body(index) => Place::Body(index + count),
-        Place::Cell { cell, index } => Place::Cell {
-            cell,
+        Place::Story { story, index } => Place::Story {
+            story,
             index: index + count,
         },
         Place::ChartData(_) => place,

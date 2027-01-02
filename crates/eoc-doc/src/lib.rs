@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod compare;
+mod letters;
 mod lists;
 mod metrics;
 mod pages;
@@ -14,6 +15,7 @@ mod template;
 mod wrap;
 
 pub use compare::*;
+pub use letters::{LetterCase, change_case};
 pub use lists::{ListLabel, list_labels};
 pub use pages::{FieldError, PageContext, PageLayout, PageText, page_layout, page_text};
 pub use paginate::*;

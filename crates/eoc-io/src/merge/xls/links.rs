@@ -103,7 +103,7 @@ fn definition(data: &[u8]) -> Result<Definition<'_>> {
 }
 
 fn quoted(name: &str) -> String {
-    format!("'{}'!", name.replace('\'', "''"))
+    format!("{}!", eoc_table::formula::quote_sheet(name))
 }
 
 impl<'a> Links<'a> {

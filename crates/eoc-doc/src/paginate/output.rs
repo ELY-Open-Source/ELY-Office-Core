@@ -134,13 +134,27 @@ impl Pager<'_> {
         let clip = content.exact
             && (line.metrics.ascent > line.ascent
                 || line.metrics.descent > line.thickness - line.ascent);
+        let trailing_spaces = self.model.word_settings().enabled("ulTrailSpace");
+        let mut rules = eoc_render::text_rules(
+            self.fonts,
+            &line,
+            &content.formats,
+            eoc_render::LineRules::Word { trailing_spaces },
+        )
+        .map_err(|reason| PaginationError::Render {
+            object: content.object,
+            reason,
+        })?;
+        for rule in &mut rules {
+            rule.rgb = rule.rgb.or(Some(content.color));
+            self.charge(size_of_val(rule) + size_of_val(rule.corners.as_slice()))?;
+        }
         let mut clusters = std::mem::take(&mut line.clusters);
         if !clusters.is_sorted_by_key(|c| c.bytes.start) {
             clusters.sort_unstable_by_key(|c| c.bytes.start);
         }
         let mut groups: Vec<Group> = Vec::new();
         let mut cursor = line.bytes.start;
-        let mut notdef = None;
         for (index, cluster) in clusters.iter().enumerate() {
             if cluster.bytes.start != cursor {
                 return Err(PaginationError::InvalidGeometry);
@@ -174,7 +188,6 @@ impl Pager<'_> {
                 .filter(|p| p.display.start <= at && p.display.end >= cursor);
             let delta = piece.and_then(|p| p.source.map(|s| s as i64 - p.display.start as i64));
             if cluster.glyphs.iter().any(|g| g.id == 0) {
-                let key = (cluster.font, cluster.axes.clone());
                 let first = issues.partition_point(|issue| issue.bytes.end <= at);
                 let reported = issues[first..]
                     .iter()
@@ -184,10 +197,7 @@ impl Pager<'_> {
                             && issue.used == cluster.font
                             && issue.bytes.end >= cursor
                     });
-                if !reported
-                    || notdef.as_ref() != Some(&key)
-                        && !self.fonts.has_notdef(cluster.font, &cluster.axes)?
-                {
+                if !reported {
                     return Err(PaginationError::MissingGlyph {
                         object: content.object,
                         physical: self.pages[page].physical,
@@ -198,7 +208,6 @@ impl Pager<'_> {
                             .map(|d| (at as i64 + d) as usize..(cursor as i64 + d) as usize),
                     });
                 }
-                notdef = Some(key);
             }
             let mark = piece.and_then(|p| p.mark);
             let revision = piece.and_then(|p| p.revision).map(|(id, _)| id);
@@ -334,6 +343,11 @@ impl Pager<'_> {
                     cause: super::OverflowCause::ExactLine,
                 });
             }
+            // The first part of a line draws the lines of all.
+            let mut rules = std::mem::take(&mut rules);
+            for [x, _] in rules.iter_mut().flat_map(|rule| &mut rule.corners) {
+                *x -= left as f64;
+            }
             self.charge(size_of::<PrintedLine>() + size_of_val(issues.as_slice()))?;
             self.pages[page].lines.push(PrintedLine {
                 object: content.object,
@@ -351,6 +365,7 @@ impl Pager<'_> {
                 x: x + left,
                 baseline,
                 color,
+                rules: rules.into(),
             });
         }
         if body {

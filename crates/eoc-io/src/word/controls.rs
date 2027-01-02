@@ -96,6 +96,20 @@ pub(super) fn editable(content: Node<'_, '_>, p: Node<'_, '_>, w: &str) -> Resul
     Ok(!lock(pr, w)?.0 && ordinary(node, content, pr, w)?)
 }
 
+/// Controls in the text whose kind or content is not understood. They are only kept.
+pub(super) fn opaque<'a, 'i>(p: Node<'a, 'i>, w: &str) -> Result<Vec<Node<'a, 'i>>> {
+    let mut found = Vec::new();
+    for node in p.children().filter(|n| n.has_tag_name((w, "sdt"))) {
+        let pr = one(node, w, "sdtPr")?;
+        if let Some(content) = one(node, w, "sdtContent")?
+            && !ordinary(node, content, pr, w)?
+        {
+            found.push(node);
+        }
+    }
+    Ok(found)
+}
+
 fn entries<'a, 'i>(
     p: Node<'a, 'i>,
     segments: &[Segment<'_, '_>],

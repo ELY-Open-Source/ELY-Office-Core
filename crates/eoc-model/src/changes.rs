@@ -142,6 +142,7 @@ impl ChangeSet {
                 }
             }
         }
+        changes.invalidated.extend(after.changed_gaps(before));
         changes.theme = before.theme != after.theme;
         let mut style_update = changes.theme;
         for change in before.names.diff(&after.names) {

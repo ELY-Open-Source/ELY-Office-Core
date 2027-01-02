@@ -164,7 +164,7 @@ fn cross_sheet_copy_and_move_retain_array_bounds_and_distinguish_member_referenc
     assert_eq!(dest.formula_kind(5, 5), Some(&FormulaKind::Array));
     assert_eq!(
         dest.formula(4, 4),
-        Some("='Sheet1'!A3+'Sheet1'!$A3+'Sheet1'!A$1+'Sheet1'!$A$1")
+        Some("=Sheet1!A3+Sheet1!$A3+Sheet1!A$1+Sheet1!$A$1")
     );
     assert_eq!(dest.formula(0, 0), Some("='S 2'!$F6"));
 
@@ -217,7 +217,7 @@ fn shared_members_expand_before_copy_cut_and_interior_resize_while_an_override_s
     })?;
     assert_eq!(
         table(cut.model(), b)?.formula(8, 6),
-        Some("='Sheet1'!A5+'Sheet1'!$A5+'Sheet1'!A$1+'Sheet1'!$A$1+Sheet1!A5")
+        Some("=Sheet1!A5+Sheet1!$A5+Sheet1!A$1+Sheet1!$A$1+Sheet1!A5")
     );
     let old = table(cut.model(), a)?;
     assert!(old.formula_regions().is_empty());
@@ -297,13 +297,13 @@ fn dynamic_results_shrink_to_the_anchor_when_blocked_and_follow_an_anchor_only_m
     assert_eq!(old.formula(0, 7), Some("=SUM('S2'!B5#)"));
     let new = table(moved.model(), b)?;
     assert_eq!(new.formula_regions()[0].range(b), area(b, 4, 1, 1, 1));
-    assert_eq!(new.formula(4, 1), Some("=_xlfn.SEQUENCE(3,2,'Sheet1'!A2)"));
+    assert_eq!(new.formula(4, 1), Some("=_xlfn.SEQUENCE(3,2,Sheet1!A2)"));
     let shifted = doc.edit(moved.version(), |tx| {
         resize(tx, a, Axis::Rows, 1, 1, Resize::Insert)
     })?;
     let new = table(shifted.model(), b)?;
     assert_eq!(new.formula_kind(4, 1), Some(&FormulaKind::Dynamic));
-    assert_eq!(new.formula(4, 1), Some("=_xlfn.SEQUENCE(3,2,'Sheet1'!A3)"));
+    assert_eq!(new.formula(4, 1), Some("=_xlfn.SEQUENCE(3,2,Sheet1!A3)"));
     let result = calculate(&doc, &mut engine);
     assert_eq!(result.spill(at(b, 4, 1)), Some(area(b, 4, 1, 3, 2)));
     assert_eq!(
@@ -480,6 +480,45 @@ fn a_data_table_requires_the_template_and_local_inputs_in_the_draft_before_publi
     );
     let restored = doc.undo(again.version())?;
     assert_eq!(DataTable::from_sheet(restored.model(), dest), Ok(adjusted));
+    Ok(())
+}
+
+#[test]
+fn a_fill_to_the_left_or_up_leaves_its_source_as_it_was() -> Result<(), ModelError> {
+    let doc = new_workbook()?;
+    let initial = doc.snapshot()?;
+    let a = initial.model().order()[0];
+    let before = doc.edit(initial.version(), |tx| {
+        for (column, value) in [(5, 1.), (6, 2.), (7, 3.)] {
+            set_value(tx, at(a, 5, column), CellValue::Number(value))?;
+        }
+        set_value(tx, at(a, 6, 7), formula("=H6"))?;
+        set_array_formula(tx, area(a, 6, 5, 1, 2), "=F6:G6")
+    })?;
+    let source = area(a, 5, 5, 2, 3);
+    let filled = doc.edit(before.version(), |tx| {
+        fill(tx, source, area(a, 5, 1, 2, 7), 14)?;
+        fill(tx, area(a, 5, 1, 2, 7), area(a, 4, 1, 3, 7), 21)
+    })?;
+    let (old, new) = (table(before.model(), a)?, table(filled.model(), a)?);
+    for row in 5..7 {
+        for column in 5..8 {
+            assert_eq!(new.value(row, column), old.value(row, column));
+        }
+    }
+    let line = |row| -> Vec<_> { (1..8).map(|column| new.value(row, column)).collect() };
+    let n = CellValue::Number;
+    assert_eq!(line(5), [n(3.), n(1.), n(2.), n(3.), n(1.), n(2.), n(3.)]);
+    for (row, column, text) in [
+        (6, 1, "=B6"),
+        (6, 2, "=C6:D6"),
+        (4, 1, "=B4"),
+        (4, 2, "=C4:D4"),
+        (4, 7, "=H4"),
+    ] {
+        assert_eq!(new.formula(row, column), Some(text));
+    }
+    assert_eq!(new.formula_regions().len(), 4);
     Ok(())
 }
 

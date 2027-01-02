@@ -1,0 +1,157 @@
+//! Charts on slides in the terms of ODF, where a chart holds a plain table with a cell for every name.
+use std::collections::BTreeMap;
+
+use eoc_model::{
+    Cell, CellAddress, CellValue, Chart, ChartKind, Object, ObjectId, Snapshot, Table, TableError,
+};
+
+use super::{ConversionDifference, ConversionEffect, ConversionSubject};
+use crate::chart::plain;
+use crate::sheet::ROWS;
+use crate::slides::structured::sources;
+use crate::{Error, Result};
+
+#[derive(Default)]
+struct Plan {
+    charts: Vec<(ObjectId, Chart)>,
+    tables: BTreeMap<ObjectId, Table>,
+    losses: Vec<ConversionSubject>,
+}
+
+/// The cells without formats, sizes and settings of their worksheet.
+fn bare(table: &Table) -> Result<Table> {
+    let mut plain = Table::new(table.rows(), table.columns())?;
+    for ((row, column), cell) in table.cells() {
+        match table.value(row, column) {
+            CellValue::Blank => {}
+            value @ (CellValue::Number(_) | CellValue::Text(_)) => {
+                plain.set_value(row, column, value)?;
+            }
+            value => {
+                let cell = Cell {
+                    text: cell.text.clone(),
+                    ..Cell::default()
+                };
+                plain.set_typed(row, column, cell, value)?;
+            }
+        }
+    }
+    Ok(plain)
+}
+
+/// Writes a name below all other cells. None when the table is full.
+fn label(table: &mut Table, name: &str) -> std::result::Result<Option<u32>, TableError> {
+    let rows = table.rows();
+    let row = if rows < ROWS {
+        table.insert_rows(rows, 1)?;
+        rows
+    } else {
+        table
+            .cells()
+            .map(|((row, _), _)| row + 1)
+            .max()
+            .unwrap_or(0)
+    };
+    if row >= ROWS {
+        return Ok(None);
+    }
+    table.set_value(row, 0, CellValue::Text(name.to_owned()))?;
+    Ok(Some(row))
+}
+
+fn plan(state: &Snapshot) -> Result<Plan> {
+    let model = state.model();
+    let mut plan = Plan::default();
+    for &id in model.order() {
+        let Object::Chart(source) = model.object(id)? else {
+            continue;
+        };
+        let owners: Vec<_> = sources(source).into_iter().collect();
+        // The writer refuses a chart without confirmed values or with several tables, and says so.
+        let (Ok(data), &[owner]) = (state.chart_data(id), &owners[..]) else {
+            continue;
+        };
+        let mut chart = source.clone();
+        if chart.series.len() > 1 && chart.series.iter().all(|s| s.kind == ChartKind::Pie) {
+            chart.series.truncate(1);
+            plan.losses.push(ConversionSubject::HiddenSeries(id));
+        }
+        let Object::Table(stored) = model.object(owner)? else {
+            return Err(Error::Unrepresentable);
+        };
+        let mut table = match plan.tables.get(&owner) {
+            Some(table) => table.clone(),
+            None => {
+                let cells = bare(stored)?;
+                if cells != *stored {
+                    plan.losses.push(ConversionSubject::ChartWorkbook(id));
+                }
+                cells
+            }
+        };
+        let mut unnamed = false;
+        for (series, row) in chart.series.iter_mut().zip(data.series) {
+            if series.name_cell.is_some() {
+                series.name = row.name;
+            } else if !series.name.is_empty() {
+                match label(&mut table, &series.name)? {
+                    Some(row) => {
+                        series.name_cell = Some(CellAddress {
+                            table: owner,
+                            row,
+                            column: 0,
+                        });
+                    }
+                    None => {
+                        series.name.clear();
+                        unnamed = true;
+                    }
+                }
+            }
+        }
+        if unnamed {
+            plan.losses.push(ConversionSubject::SeriesNames(id));
+        }
+        // The written deck has no theme, so the colors that it gives the chart are settled here.
+        chart = plain(&chart, model.chart_theme(id)?.as_ref());
+        if table != *stored {
+            plan.tables.insert(owner, table);
+        }
+        if chart != *source {
+            plan.charts.push((id, chart));
+        }
+    }
+    Ok(plan)
+}
+
+pub(super) fn settle(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<Option<Snapshot>> {
+    let listed = plan(source)?;
+    differences.extend(
+        listed
+            .losses
+            .into_iter()
+            .map(|subject| ConversionDifference {
+                subject,
+                effect: ConversionEffect::Discard,
+            }),
+    );
+    let base = materialized.as_ref().unwrap_or(source);
+    let Plan { charts, tables, .. } = plan(base)?;
+    if charts.is_empty() && tables.is_empty() {
+        return Ok(materialized);
+    }
+    let output = base.preview_edit(|tx| {
+        for (id, table) in tables {
+            tx.replace(id, Object::Table(table))?;
+        }
+        for (id, chart) in charts {
+            tx.replace(id, Object::Chart(chart))?;
+        }
+        Ok(())
+    })?;
+    Ok(Some(output))
+}

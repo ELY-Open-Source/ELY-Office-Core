@@ -1,11 +1,13 @@
-use super::{child, children, number, print_names};
+use super::{Tabs, child, children, number, print_names};
 use crate::{
     Error, Parts, Result,
     conversion::Sheet,
+    opc::Opc,
     xml::{self, Edits},
 };
 use eoc_model::{
-    DefinedName, DiagnosticKind, Location, Model, ModelError, ObjectId, SheetProtection, Worksheet,
+    DefinedName, DiagnosticKind, Location, Model, ModelError, ObjectId, OtherTab, SheetProtection,
+    Tab, Worksheet,
 };
 use eoc_table::organize::{FILTER_DATABASE, filter_database};
 use roxmltree::Node;
@@ -71,7 +73,7 @@ pub(super) fn defined_names(
     model: &mut Model,
     start: usize,
     loaded: &[ObjectId],
-    total: usize,
+    (positions, total): (&[usize], usize),
     remaining: &mut usize,
 ) -> Result<()> {
     let Some(list) = child(root, "definedNames")? else {
@@ -85,9 +87,17 @@ pub(super) fn defined_names(
             .map(|i| i as usize);
         let sheet = match index {
             Some(i) if i >= total => return Err(Error::InvalidPackage),
-            Some(i) if i >= start && i - start < loaded.len() => Some(loaded[i - start]),
+            // Names of a tab without cells stay in the file.
+            Some(i) => match positions
+                .binary_search(&i)
+                .ok()
+                .and_then(|i| loaded.get(i.checked_sub(start)?))
+            {
+                Some(&id) => Some(id),
+                None => continue,
+            },
             None if start == 0 => None,
-            _ => continue,
+            None => continue,
         };
         let name = super::decode_name(node.attribute("name").ok_or(Error::InvalidXml)?)?;
         let expression = print_names::text(node, &name)?;
@@ -119,15 +129,47 @@ pub(super) fn names_changed(before: &Model, after: &Model) -> bool {
             before.defined_name_hidden(n.sheet, &n.name)
                 != after.defined_name_hidden(n.sheet, &n.name)
         })
-        || (before.order() != after.order() && after.defined_names().any(|n| n.sheet.is_some()))
+        || (!before.tabs().eq(after.tabs())
+            && (!after.other_tabs().is_empty() || after.defined_names().any(|n| n.sheet.is_some())))
 }
 
 fn index(model: &Model, id: ObjectId) -> Result<usize> {
     model
-        .order()
-        .iter()
-        .position(|key| *key == id)
+        .tab_index(id)
         .ok_or(Error::Model(ModelError::MissingObject(id)))
+}
+
+/// Records chart, dialog and macro sheets, and reports each of them as not shown.
+pub(super) fn other_tabs(book: &Opc<'_>, model: &mut Model, tabs: &Tabs<'_, '_>) -> Result<()> {
+    let mut sheets_before = 0;
+    for (node, kind, part) in &tabs.all {
+        let Some(kind) = *kind else {
+            sheets_before += 1;
+            continue;
+        };
+        let size = book.xml(part)?.len();
+        let location = Location::Source {
+            part: part.as_str().into(),
+            bytes: 0..size,
+            object: None,
+        };
+        model.report(DiagnosticKind::UnsupportedObject, location)?;
+        let spec = crate::conversion::sheets::xlsx_sheet(*node)?;
+        let tab = OtherTab {
+            name: spec.name,
+            visibility: spec.visibility,
+            kind,
+            part: part.clone(),
+            sheets_before,
+            drawings: Vec::new(),
+        };
+        // A second tab of the same name is only reported. The writer refuses to change such a list.
+        match model.record_tab(tab) {
+            Err(ModelError::NameConflict) => {}
+            result => result?,
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn definition(entry: &DefinedName, model: &Model, ns: &str) -> Result<String> {
@@ -175,6 +217,7 @@ pub(super) fn write_names(
     let root = xml.root_element();
     let ns = root.tag_name().namespace().ok_or(Error::InvalidXml)?;
     let list = child(root, "definedNames")?;
+    let old_tabs = before.tabs().collect::<Vec<_>>();
     let mut edits = Edits::default();
     let printed = print_names::generated(after, root)?;
     let mut pending: BTreeMap<_, _> = after
@@ -191,15 +234,24 @@ pub(super) fn write_names(
                 return Err(Error::Unrepresentable);
             }
             let scope = item.attribute("localSheetId").map(number).transpose()?;
-            let sheet = scope
-                .map(|n| {
-                    before
-                        .order()
-                        .get(n as usize)
-                        .copied()
-                        .ok_or(Error::InvalidXml)
-                })
-                .transpose()?;
+            let sheet = match scope.map(|n| old_tabs.get(n as usize)) {
+                None => None,
+                Some(Some(Tab::Sheet(id))) => Some(*id),
+                Some(Some(Tab::Other(tab))) => {
+                    let at = after
+                        .tabs()
+                        .position(|t| matches!(t, Tab::Other(new) if new.part == tab.part))
+                        .ok_or(Error::Unrepresentable)?;
+                    if Some(at) != scope.map(|n| n as usize) {
+                        let attr = item
+                            .attribute_node("localSheetId")
+                            .ok_or(Error::InvalidXml)?;
+                        edits.replace(attr.range_value(), at.to_string());
+                    }
+                    continue;
+                }
+                Some(None) => return Err(Error::InvalidXml),
+            };
             let name = super::decode_name(item.attribute("name").ok_or(Error::InvalidXml)?)?;
             let printing = print_names::owned(before, sheet, &name);
             let Some(new) = pending.remove(&(sheet, name.to_uppercase())) else {

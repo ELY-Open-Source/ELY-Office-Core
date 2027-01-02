@@ -14,6 +14,7 @@ mod equation;
 pub mod format;
 mod formatting;
 mod graphic;
+pub mod halves;
 pub mod memory;
 mod new_paragraph;
 mod notes;
@@ -21,6 +22,7 @@ mod numbers;
 mod object;
 mod paragraph;
 pub mod parallel;
+mod permits;
 mod picture;
 mod placement;
 pub mod quota;
@@ -60,7 +62,7 @@ pub use diagnostics::{
 pub use document::{
     Affinity, BatchEdit, CalculatedValue, Calculation, CalculationState, ChangeKind, ContentId,
     Document, DocumentId, EditTarget, LastResult, LinkedSheet, Loader, SaveState, SettledTable,
-    Settlement, Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version,
+    Settlement, Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version, clusters,
 };
 pub use equation::{Equation, MathOperator};
 pub use format::DateSystem;
@@ -78,7 +80,7 @@ pub use reference::*;
 pub use review::*;
 pub use settings::*;
 pub use slide::*;
-pub use story::{Place, Walk};
+pub use story::{Place, StoryId, Walk};
 pub use style::{
     Format, NamedStyle, Script, Strike, Style, StyleKind, Theme, ThemeColor, ThemeFont, Underline,
 };
@@ -240,6 +242,7 @@ struct Entry {
     slide: Option<SlideId>,
     slide_object: Option<Arc<SlideObjectSettings>>,
     box_design: Option<Arc<BoxDesign>>,
+    fitted: Option<Arc<slide::FittedText>>,
     slide_link: Option<SlideId>,
     show_action: Option<Arc<ShowAction>>,
     slide_frame: Option<SlideRect>,
@@ -258,6 +261,8 @@ pub struct Model {
     objects: OrdMap<ObjectId, Entry>,
     order: Vector<ObjectId>,
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
+    /// The scales that layouts of changed slide text found, for the file.
+    fits: slide::FoundFits,
     incoming: OrdSet<(ObjectId, ObjectId)>,
     /// The owner of every object that is not in the body order.
     owners: OrdMap<ObjectId, story::Owner>,
@@ -274,6 +279,7 @@ pub struct Model {
     character_widths: bool,
     plain_bold: bool,
     sheet_palette: Option<Arc<SheetPalette>>,
+    slicer_gaps: OrdMap<String, Arc<[PivotItem]>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     stale_caches: OrdSet<CellAddress>,
@@ -301,6 +307,7 @@ impl Model {
             && self.character_widths == other.character_widths
             && self.plain_bold == other.plain_bold
             && self.sheet_palette == other.sheet_palette
+            && self.slicer_gaps == other.slicer_gaps
             && self.external == other.external
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
@@ -313,6 +320,7 @@ impl Model {
             objects: self.objects.clone(),
             order: self.order.clone(),
             order_cache: Arc::clone(&self.order_cache),
+            fits: self.fits.clone(),
             incoming: self.incoming.clone(),
             owners: self.owners.clone(),
             chart_tables: self.chart_tables.clone(),
@@ -327,6 +335,7 @@ impl Model {
             character_widths: self.character_widths,
             plain_bold: self.plain_bold,
             sheet_palette: self.sheet_palette.clone(),
+            slicer_gaps: self.slicer_gaps.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             stale_caches: self.stale_caches.clone(),
@@ -419,6 +428,8 @@ impl Model {
             if (old..old + count).contains(&index) {
                 return Ok(());
             }
+            self.workbook.sheet_removed(old);
+            self.workbook.sheet_inserted(index);
             self.release_unread(id, old, false);
             self.leave_section(id, old + count)?;
             let order = self.edit_order();
@@ -560,6 +571,7 @@ impl Model {
     ) -> Result<ObjectId, ModelError> {
         let id = self.create(object, slide)?;
         self.edit_order().insert(position, id);
+        self.workbook.sheet_inserted(position);
         Ok(id)
     }
 
@@ -593,6 +605,7 @@ impl Model {
                 picture_layout: None,
                 picture_anchor: None,
                 picture_layer: None,
+                fitted: None,
             },
         );
         Ok(id)
@@ -646,10 +659,14 @@ impl Model {
             entry.object = Arc::new(Object::Table(next));
         }
         if let Object::Table(table) = entry.object.as_ref()
-            && !table.annotations().is_empty()
+            && !(table.annotations().is_empty()
+                && table.drawings().is_empty()
+                && table.links().is_empty())
         {
             let mut next = table.clone();
             next.rebind_annotations(id, copy);
+            next.rebind_drawings(id, copy);
+            next.rebind_links(id, copy);
             entry.object = Arc::new(Object::Table(next));
         }
         entry.source = Some(entry.source.unwrap_or(id));
@@ -672,6 +689,7 @@ impl Model {
         self.objects.insert(copy, entry);
         if listed {
             self.edit_order().insert(position, copy);
+            self.workbook.sheet_inserted(position);
         }
         self.copy_diagnostics(id, copy);
         self.workbook.duplicate_sheet(id, copy);
@@ -737,12 +755,18 @@ impl Model {
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
         let anchor = previous.picture_anchor;
+        // An equation keeps its place in the text while it changes.
+        let in_place = matches!(
+            (&*previous.object, &object),
+            (Object::Equation(_), Object::Equation(_))
+        );
         if let (Object::Paragraph(old), Object::Paragraph(new)) = (&*previous.object, &object) {
             let moved = self.rebased_pictures(id, old, &[text_change(old, new)])?;
             self.move_pictures(moved)?;
         }
         if let Some((owner, at)) = anchor
             && picture_wrap.is_none()
+            && !in_place
         {
             self.check_anchor_position(owner, at)?;
             self.incoming.remove(&(owner, id));
@@ -817,7 +841,10 @@ impl Model {
             (Some(old), Some(new)) if old != new => {
                 entry.runs = entry.runs.replaced(old.len());
                 if entry.formats.is_some() {
-                    formatting::rebase(&mut entry.formats, &[text_change(old, new)], old);
+                    let edits = [text_change(old, new)];
+                    let links = entry.properties.as_ref();
+                    let plain = links.map(|p| reference::plain(p, &edits));
+                    formatting::rebase(&mut entry.formats, &edits, old, &plain.unwrap_or_default());
                 }
                 slide::rebase_box(&mut entry.box_design, &[text_change(old, new)], old);
             }
@@ -836,11 +863,13 @@ impl Model {
         ) {
             entry.box_design = None;
         } else if let Some(design) = &mut entry.box_design
-            && design.inherit_frame
+            && (design.inherit_frame || design.frameless)
             && let (Object::Drawing(old), Object::Drawing(new)) = (&*entry.object, &object)
             && SlideRect::from(old) != SlideRect::from(new)
         {
-            Arc::make_mut(design).inherit_frame = false;
+            let design = Arc::make_mut(design);
+            design.inherit_frame = false;
+            design.frameless = false;
         }
         if !matches!(
             object,
@@ -858,7 +887,9 @@ impl Model {
         }
         if picture_wrap.is_none() {
             entry.picture_layout = None;
-            entry.picture_anchor = None;
+            if !in_place {
+                entry.picture_anchor = None;
+            }
         }
         if matches!(picture_wrap, None | Some(WrapMode::Inline)) {
             entry.picture_layer = None;
@@ -871,7 +902,7 @@ impl Model {
         entry.object = Arc::new(object);
         let tracked = entry.revisions.is_some();
         for (block, cell) in blocks {
-            self.owners.insert(block, story::Owner::Cell(cell));
+            self.owners.insert(block, story::Owner::Story(cell.into()));
         }
         if tracked {
             self.relink_changes(id)?;
@@ -916,6 +947,8 @@ impl Model {
     fn take_out(&mut self, id: ObjectId, index: usize) -> Result<Object, ModelError> {
         let object = self.detach(id)?;
         self.edit_order().remove(index);
+        self.workbook.sheet_removed(index);
+        self.workbook.release_drawings(id);
         self.release_unread(id, index, true);
         Ok(Arc::unwrap_or_clone(object))
     }

@@ -2,6 +2,7 @@
 
 python -B scripts/package.py build <new directory>     needs a clean checkout, or --commit for an exported tree
 python -B scripts/package.py verify <archive>
+python -B scripts/package.py clients                   only the C clients of verify, against a debug build
 """
 import argparse
 import gzip
@@ -41,6 +42,7 @@ EXAMPLES = {
     "document": ("order.docx", "saved.docx"), "workbook": ("region.xlsx", "saved.xlsx"),
     "presentation": ("order.pptx", "saved.pptx"),
 }
+TEXTS = {"document": ["R-18"], "workbook": ["25"], "presentation": ["R-18"]}
 SYSTEM_LIBRARIES = ("advapi32", "bcrypt", "dbghelp", "kernel32", "ntdll", "userenv", "ws2_32")
 C_RUNTIME = re.compile(r"(vcruntime|msvcp|msvcr|ucrtbase|concrt|api-ms-win-crt-)", re.I)
 # Settings of the caller that would change the build.
@@ -263,6 +265,15 @@ def copy_sources(folder):
         manifest.write_text(text, "utf-8", newline="\n")
 
 
+def copy_examples(folder):
+    (folder / "include").mkdir()
+    shutil.copyfile(ROOT / "crates/eoc-ffi/include/eoc.h", folder / "include/eoc.h")
+    shutil.copytree(ROOT / "crates/eoc-ffi/examples/c", folder / "examples/c", copy_function=shutil.copyfile)
+    (folder / "examples/files").mkdir()
+    for sample, _ in EXAMPLES.values():
+        shutil.copyfile(ROOT / "tests/fixtures/entries" / sample, folder / "examples/files" / sample)
+
+
 def stripped_bytes(paths):
     """The space that the files take on disk. Two names count once only when they are one file."""
     counted = []
@@ -290,12 +301,7 @@ def assemble(target, compiler, commit, stamp, output, work):
     if size > SPEC["size_limit"]:
         raise ValueError(("size", size, SPEC["size_limit"]))
     copy_sources(folder)
-    (folder / "include").mkdir()
-    shutil.copyfile(ROOT / "crates/eoc-ffi/include/eoc.h", folder / "include/eoc.h")
-    shutil.copytree(ROOT / "crates/eoc-ffi/examples/c", folder / "examples/c", copy_function=shutil.copyfile)
-    (folder / "examples/files").mkdir()
-    for sample, _ in EXAMPLES.values():
-        shutil.copyfile(ROOT / "tests/fixtures/entries" / sample, folder / "examples/files" / sample)
+    copy_examples(folder)
     shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
     binaries = [part for path in (*shipped, folder / LINK, static) for part in ("--binary", path)]
     run(sys.executable, "-B", ROOT / "scripts/licenses.py", "write", folder / "licenses", "--target", target["triple"],
@@ -440,6 +446,60 @@ def check_symbols(folder):
                 raise ValueError((path.name, builds))
 
 
+def reopen(folder, path, texts):
+    eoc = folder / LINKED
+    read(eoc, "validate", path, "--no-system-fonts")
+    listed = read(eoc, "inspect", path, "--text")
+    if not all(text in listed for text in texts):
+        raise ValueError((path.name, texts))
+
+
+def run_clients(folder, clients):
+    """Compile and run the C examples and the frozen clients against both libraries in the folder."""
+    env = visual_studio(clients) if WINDOWS else dict(os.environ)
+    font = ROOT / "tests/fixtures/fonts/Latn/font.ttf"
+    for linked in ("static", "dynamic"):
+        headers = [folder / "include", folder / "examples/c"]
+        printed = {}
+        for example, (sample, saved) in EXAMPLES.items():
+            program = compile_c(folder, folder / f"examples/c/{example}.c", headers, linked, clients, env)
+            output = clients / f"{linked}-{saved}"
+            more = [clients / f"{linked}.pam", font] if example == "presentation" else []
+            printed[example] = read(program, folder / "examples/files" / sample, output, *more)
+            reopen(folder, output, TEXTS[example])
+        program = compile_c(folder, folder / "examples/c/worker.c", headers, linked, clients, env)
+        printed["worker"] = read(program, folder / LINK, clients / f"{linked}-kept")
+        tests = ROOT / "crates/eoc-ffi/tests/c"
+        for frozen in SPEC["versions"]["c_abi_frozen"]:
+            header = tests / f"v{frozen.replace('.', '_')}"
+            printed[frozen] = read(compile_c(folder, tests / "old_client.c", [header], linked, clients, env))
+        if printed != {"document": "changed 1\n", "workbook": "C2 =A2*B2 50\n", "presentation": "shapes 2 hit 1\n",
+                       "worker": "revision 1 objects 2\n", **dict.fromkeys(SPEC["versions"]["c_abi_frozen"], "done\n")}:
+            raise ValueError((linked, printed))
+
+
+def check_clients():
+    """Run the clients against a debug build that is laid out like the archive."""
+    messages = read("cargo", "build", "--profile", "clients", "--frozen", "-p", "eoc-ffi", "-p", "eoc-cli",
+                    "--lib", "--bins", "--message-format=json-render-diagnostics", cwd=ROOT)
+    records = [record for record in map(json.loads, messages.splitlines()) if record["reason"] == "compiler-artifact"]
+    built = {Path(name).name: Path(name) for record in records if record["target"]["name"] in (PROGRAM, "eoc_ffi")
+             for name in record["filenames"]}
+    (ROOT / ".tools").mkdir(exist_ok=True)
+    with TemporaryDirectory(prefix=".clients-", dir=ROOT / ".tools") as name:
+        folder, clients = Path(name).resolve() / "archive", Path(name).resolve() / "clients"
+        for path in (folder / "bin", folder / "lib", clients):
+            path.mkdir(parents=True)
+        for file in (LINKED.name, *([DYNAMIC] if WINDOWS else [])):
+            shutil.copy(built[file], folder / "bin" / file)
+        (folder / LINK).hardlink_to(folder / LINKED)
+        for file in (STATIC, IMPORT if WINDOWS else DYNAMIC):
+            shutil.copy(built[file], folder / "lib" / file)
+        copy_examples(folder)
+        run_clients(folder, clients)
+    print("clients passed", flush=True)
+
+
 def verify(archive):
     """Use the archive as a developer would: compile and run its examples, then read back what they saved."""
     with TemporaryDirectory(prefix=".verify-", dir=archive.parent) as name:
@@ -459,37 +519,9 @@ def verify(archive):
             check_baseline(target, path)
         files, clients = folder / "examples/files", work / "clients"
         clients.mkdir()
-        eoc, worker = folder / LINKED, folder / LINK
-        if read(eoc, "--version") != f"eoc {record['version']}\n":
+        if read(folder / LINKED, "--version") != f"eoc {record['version']}\n":
             raise ValueError("version")
-
-        def reopen(path, texts):
-            read(eoc, "validate", path, "--no-system-fonts")
-            listed = read(eoc, "inspect", path, "--text")
-            if not all(text in listed for text in texts):
-                raise ValueError((path.name, texts))
-
-        texts = {"document": ["R-18"], "workbook": ["25"], "presentation": ["R-18"]}
-        env = visual_studio(work) if WINDOWS else dict(os.environ)
-        font = ROOT / "tests/fixtures/fonts/Latn/font.ttf"
-        for linked in ("static", "dynamic"):
-            headers = [folder / "include", folder / "examples/c"]
-            printed = {}
-            for example, (sample, saved) in EXAMPLES.items():
-                program = compile_c(folder, folder / f"examples/c/{example}.c", headers, linked, clients, env)
-                output = clients / f"{linked}-{saved}"
-                more = [clients / f"{linked}.pam", font] if example == "presentation" else []
-                printed[example] = read(program, files / sample, output, *more)
-                reopen(output, texts[example])
-            program = compile_c(folder, folder / "examples/c/worker.c", headers, linked, clients, env)
-            printed["worker"] = read(program, worker, clients / f"{linked}-kept")
-            tests = ROOT / "crates/eoc-ffi/tests/c"
-            for frozen in SPEC["versions"]["c_abi_frozen"]:
-                header = tests / f"v{frozen.replace('.', '_')}"
-                printed[frozen] = read(compile_c(folder, tests / "old_client.c", [header], linked, clients, env))
-            if printed != {"document": "changed 1\n", "workbook": "C2 =A2*B2 50\n", "presentation": "shapes 2 hit 1\n",
-                           "worker": "revision 1 objects 2\n", **dict.fromkeys(SPEC["versions"]["c_abi_frozen"], "done\n")}:
-                raise ValueError((linked, printed))
+        run_clients(folder, clients)
         rust = {key: value for key, value in os.environ.items() if not FOREIGN.match(key)}
         messages = read("cargo", "build", "--frozen", "-p", "eoc", "--examples", "--message-format=json-render-diagnostics",
                         cwd=folder / "rust", env=rust)
@@ -501,7 +533,7 @@ def verify(archive):
             program = clients / f"rust-{example}{SUFFIX}"
             shutil.copy(programs[example], program)
             print(read(program, files / sample, output, ROOT / "tests/fixtures/fonts"), end="", flush=True)
-            reopen(output / saved, texts[example])
+            reopen(folder, output / saved, TEXTS[example])
         print(json.dumps({"verified": archive.name, "target": target["triple"]}), flush=True)
 
 
@@ -514,7 +546,10 @@ def main():
     make.add_argument("--commit")
     check = commands.add_parser("verify")
     check.add_argument("archive", type=Path)
+    commands.add_parser("clients")
     options = parser.parse_args()
+    if options.command == "clients":
+        return check_clients()
     if options.command == "verify":
         return verify(options.archive.resolve(strict=True))
     commit, stamp = revision(options.commit)

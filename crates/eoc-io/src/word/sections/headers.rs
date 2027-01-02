@@ -10,7 +10,7 @@ use roxmltree::{Document, Node};
 
 use crate::opc::{self, Opc};
 use crate::word::unread::{Found, Recorder, scan};
-use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
+use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result, xml};
 
 #[derive(Clone, Copy)]
 pub(super) struct Slot {
@@ -231,8 +231,43 @@ struct Source {
     complex: bool,
 }
 
+/// What a header or footer of the source holds, with the style of each line.
+pub(crate) struct RunningText {
+    pub(crate) footer: bool,
+    pub(crate) runs: Vec<HeaderRun>,
+    pub(crate) styles: Vec<Option<String>>,
+}
+
+/// All headers and footers that the sections of a Word file name.
+pub(crate) fn texts(parts: &Parts) -> Result<Vec<RunningText>> {
+    let book = Opc::open(parts)?;
+    let document = xml::parse(book.xml(book.main)?)?;
+    let w = book.class.word();
+    let mut catalog = Catalog::new(&book)?;
+    for section in document
+        .descendants()
+        .filter(|n| n.has_tag_name((w, "sectPr")))
+    {
+        for slot in SLOTS {
+            if let Some(reference) = slot.reference(section, w)? {
+                catalog.get(&book, reference, slot)?;
+            }
+        }
+    }
+    Ok(catalog
+        .parts
+        .into_values()
+        .map(|part| RunningText {
+            footer: part.root == "ftr",
+            runs: part.runs,
+            styles: part.styles,
+        })
+        .collect())
+}
+
 struct Parsed {
     path: String,
+    styles: Vec<Option<String>>,
     unread: Vec<Found>,
     undrawn: Vec<std::ops::Range<usize>>,
     root: &'static str,
@@ -299,15 +334,18 @@ impl<'a> Catalog<'a> {
             .ok_or(Error::InvalidPackage)?;
         let path = book.related(book.main, id, slot.kind)?;
         if !self.parts.contains_key(&path) {
-            let kind = opc::declaration(self.types.root_element(), &path)?
-                .attribute("ContentType")
-                .ok_or(Error::InvalidPackage)?;
-            let required = format!(
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.{}+xml",
-                slot.kind
-            );
-            if kind != required {
-                return Err(Error::InvalidPackage);
+            // What stands in for a lost header has no entry in the list of types.
+            if !book.parts.absent(&path) {
+                let kind = opc::declaration(self.types.root_element(), &path)?
+                    .attribute("ContentType")
+                    .ok_or(Error::InvalidPackage)?;
+                let required = format!(
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.{}+xml",
+                    slot.kind
+                );
+                if kind != required {
+                    return Err(Error::InvalidPackage);
+                }
             }
             let doc = xml::parse(book.xml(&path)?)?;
             let parsed = parse(
@@ -650,6 +688,7 @@ fn parse(
         editable: root.attributes().len() == 0,
     };
     let mut paragraphs = 0;
+    let mut styles = Vec::new();
     for child in super::super::blocks(root, w) {
         parser.editable &= xml::parent(child) == Some(root);
         if child.has_tag_name((w, "p")) {
@@ -658,7 +697,21 @@ fn parse(
                 parser.editable = false;
             }
             paragraphs += 1;
+            let start = parser.runs.len();
             parser.paragraph(child, w)?;
+            let style = super::one(child, w, "pPr")?
+                .map(|properties| super::one(properties, w, "pStyle"))
+                .transpose()?
+                .flatten()
+                .and_then(|style| style.attribute((w, "val")));
+            let breaks: usize = parser.runs[start..]
+                .iter()
+                .map(|run| match run {
+                    HeaderRun::Text(text) => text.matches('\n').count(),
+                    HeaderRun::Field(_) => 0,
+                })
+                .sum();
+            styles.extend(std::iter::repeat_n(style.map(str::to_owned), breaks + 1));
         } else {
             parser.editable = false;
         }
@@ -681,6 +734,7 @@ fn parse(
     })?;
     Ok(Parsed {
         path: path.to_owned(),
+        styles,
         unread: scan(root, w, line, |_| false)?,
         undrawn: crate::word::undrawn::running(root, w),
         root: tag,

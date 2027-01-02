@@ -352,6 +352,7 @@ impl From<FileError> for Failure {
             | Unrepresentable
             | UnsupportedTransition(_)
             | UnsupportedAnimation(_)
+            | UnsupportedPermission { .. }
             | Incomplete
             | InvalidTextCell { .. } => Code::Unsupported,
         };
@@ -359,6 +360,7 @@ impl From<FileError> for Failure {
         match error {
             Io(kind) => Self::new(code, variant(&kind)),
             InvalidTextCell { row, column } => failure.with("row", row).with("column", column),
+            UnsupportedPermission { option, .. } => failure.with("option", option),
             _ => failure,
         }
     }
@@ -507,9 +509,16 @@ impl From<OutputError> for Failure {
     fn from(error: OutputError) -> Self {
         match error {
             OutputError::Pagination(source) => source.into(),
-            OutputError::BodyOverflow { physical, first } => {
+            OutputError::BodyOverflow {
+                physical,
+                first,
+                by_source,
+            } => {
+                let every = if by_source { "source" } else { "eoc" };
                 Self::new(Code::LossySave, "BodyOverflow")
                     .with("page", physical)
+                    .with("cause", format!("{:?}", first.cause))
+                    .with("cut_by", every)
                     .with("bytes", json!([first.bytes.start, first.bytes.end]))
                     .at(Site::Object(first.object))
             }
@@ -548,7 +557,7 @@ impl From<show::Error> for Failure {
             EmptyRange | InvalidRange | InvalidLayout | InvalidResolution => {
                 failure(Code::InvalidArgument)
             }
-            MissingSize | UnsupportedSlide(_) | MissingGlyph => failure(Code::Unsupported),
+            MissingSize | UnsupportedSlide(_) => failure(Code::Unsupported),
         }
     }
 }

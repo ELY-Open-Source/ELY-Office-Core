@@ -3,10 +3,10 @@ use eoc_model::CellLook;
 use std::sync::Arc;
 use styles::{CellStyle, Writer};
 
-const DIRECT: u64 = 63;
+const DIRECT: u64 = 127;
 const NEW: u32 = 32;
 
-/// Packed old formats in the low half and new formats in the high half, with the look above bit 6.
+/// Packed old formats in the low half and new formats in the high half, with the look above bit 7.
 fn half(bits: u64, shift: u32) -> CellStyle {
     let n = (bits >> shift) as u32;
     CellStyle {
@@ -15,12 +15,12 @@ fn half(bits: u64, shift: u32) -> CellStyle {
         unlocked: n & 2 != 0,
         concealed: n & 32 != 0,
         direction: match (n >> 2) & 3 {
-            1 => CellDirection::RightToLeft,
-            2 => CellDirection::TopToBottom,
-            3 => CellDirection::BottomToTop,
-            _ => CellDirection::LeftToRight,
+            1 => Some(CellDirection::RightToLeft),
+            2 => Some(CellDirection::TopToBottom),
+            3 => Some(CellDirection::BottomToTop),
+            _ => (n & 64 != 0).then_some(CellDirection::LeftToRight),
         },
-        look: n >> 6,
+        look: n >> 7,
     }
 }
 
@@ -109,7 +109,7 @@ impl<'a> Cells<'a> {
             }
             for (rows, cols, direction) in grid.directions() {
                 let code = match direction {
-                    CellDirection::LeftToRight => 0,
+                    CellDirection::LeftToRight => 64,
                     CellDirection::RightToLeft => 4,
                     CellDirection::TopToBottom => 8,
                     CellDirection::BottomToTop => 12,
@@ -122,7 +122,7 @@ impl<'a> Cells<'a> {
                     None => {
                         out.looks.push(look.clone());
                         let id = out.looks.len() as u32;
-                        if id >= 1 << 26 {
+                        if id >= 1 << 25 {
                             return Err(Error::Limit);
                         }
                         known.insert(look.clone(), id);

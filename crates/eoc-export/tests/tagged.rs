@@ -2,6 +2,8 @@
 mod cells;
 #[path = "tagged/embedding.rs"]
 mod embedding;
+#[path = "support/plain.rs"]
+mod plain;
 #[path = "tagged/reader.rs"]
 mod reader;
 #[path = "tagged/sheets.rs"]
@@ -88,8 +90,8 @@ pub fn numbering(instance: &str, level: u8) -> Numbering {
         alignment: None,
         tab: None,
         format: Format::default(),
-        indent,
-        first_line: -360,
+        indent: Some(indent),
+        first_line: Some(-360),
     };
     Numbering {
         instance: instance.into(),
@@ -335,6 +337,7 @@ fn properties_come_from_the_caller_and_invalid_values_are_refused() {
             ..PdfProperties::default()
         },
         language: Some("fr".into()),
+        ..PdfOptions::default()
     };
     let result = job.pdf_with(&options, &mut || false).unwrap();
     assert!(!result.report.missing_title);

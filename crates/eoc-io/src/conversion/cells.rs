@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use eoc_model::{
     CalculatedValue, CellAddress, CellKind, CellValue, FormulaKind, Model, Object, ObjectId, Table,
-    WorksheetGrid,
+    WorksheetGrid, halves,
 };
 use eoc_table::formula::{from_open_formula, to_excel_formula, to_open_formula};
 use roxmltree::Node;
@@ -107,6 +107,26 @@ fn cache(model: &Model, id: ObjectId, row: u32, column: u32) -> Option<&Calculat
         .filter(|v| !matches!(v, CalculatedValue::Blank))
 }
 
+/// ODS cannot hold halves of characters, and the plan has named each of them.
+fn same_text(expected: &str, actual: &str, open: bool) -> bool {
+    if open {
+        halves::without(expected) == actual
+    } else {
+        expected == actual
+    }
+}
+
+fn same_result(
+    expected: Option<&CalculatedValue>,
+    actual: Option<&CalculatedValue>,
+    open: bool,
+) -> bool {
+    match (expected, actual) {
+        (Some(CalculatedValue::Text(a)), Some(CalculatedValue::Text(b))) => same_text(a, b, open),
+        (a, b) => a == b,
+    }
+}
+
 fn member_caches<'a>(
     model: &'a Model,
     id: ObjectId,
@@ -149,7 +169,13 @@ fn same_groups(
             }
         }
     }
-    written.next().is_none() && member_caches(expected, a, left).eq(member_caches(actual, b, right))
+    let mut results = member_caches(actual, b, right);
+    let same = member_caches(expected, a, left).all(|(row, column, value)| {
+        results.next().is_some_and(|(r, c, result)| {
+            (r, c) == (row, column) && same_result(Some(value), Some(result), open)
+        })
+    });
+    written.next().is_none() && same && results.next().is_none()
 }
 
 pub(super) fn verify_notes(expected: &Model, actual: &Model) -> Result<()> {
@@ -219,7 +245,7 @@ fn same_cells(
             (CellValue::Formula(v), CellValue::Formula(w)) => {
                 (same_formula(&v, &w, open)
                     || left.formula_kind(r, c) == Some(&FormulaKind::DataTable))
-                    && cache(expected, a, r, c) == cache(actual, b, r, c)
+                    && same_result(cache(expected, a, r, c), cache(actual, b, r, c), open)
                     && (open
                         || expected.stale_formula_cache(CellAddress {
                             table: a,
@@ -231,6 +257,7 @@ fn same_cells(
                             column: c,
                         }))
             }
+            (CellValue::Text(v), CellValue::Text(w)) => same_text(&v, &w, open),
             (v, w) => v == w,
         };
         if !equal {

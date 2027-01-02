@@ -337,3 +337,46 @@ impl<'a> Writer<'a> {
         Ok(changes)
     }
 }
+
+/// Gives each formula of a new document a file of its own. Word shows an inline one as empty.
+pub(crate) fn separate(parts: &mut Parts) -> Result<()> {
+    let source = parts.text(CONTENT)?.to_owned();
+    let tree = crate::xml::parse(&source)?;
+    let mut edits = Edits::default();
+    let mut entries = String::new();
+    let mut count = 0;
+    for object in tree
+        .descendants()
+        .filter(|n| n.has_tag_name((DRAW, "object")))
+    {
+        let Ok(math) = inline(object) else {
+            continue;
+        };
+        count += 1;
+        let folder = format!("Object {count}");
+        parts.add(
+            &format!("{folder}/content.xml"),
+            format!(r#"<?xml version="1.0" encoding="UTF-8"?>{}"#, raw(math)),
+        )?;
+        entries.push_str(&format!(
+            r#"<manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{folder}/" manifest:media-type="{MIME}"/><manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{folder}/content.xml" manifest:media-type="text/xml"/>"#
+        ));
+        edits.replace(
+            object.range(),
+            format!(
+                r#"<draw:object xmlns:draw="{DRAW}" xmlns:xlink="{XLINK}" xlink:href="{folder}/" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>"#
+            ),
+        );
+    }
+    if count == 0 {
+        return Ok(());
+    }
+    let content = edits.apply(&source)?;
+    parts.set(CONTENT, content)?;
+    let original = parts.text(INDEX)?.to_owned();
+    let manifest = crate::xml::parse(&original)?;
+    let mut edits = Edits::default();
+    edits.append(manifest.root_element(), entries)?;
+    let updated = edits.apply(&original)?;
+    parts.set(INDEX, updated)
+}

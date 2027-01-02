@@ -25,7 +25,7 @@ use eoc_model::{
 };
 
 use crate::eval::{self, Context};
-use crate::format::Locale;
+use crate::format::{CodePage, Locale};
 use crate::formula::{self, ExpressionKind, Formula, FormulaError};
 use crate::workbook::table;
 use formulas::{Formulas, Strip};
@@ -186,9 +186,11 @@ pub struct Calculator {
     pub block_size: Option<std::num::NonZeroUsize>,
     pub iteration: Option<Iteration>,
     pub locale_override: Option<Locale>,
+    /// The code page of the host. None takes the one Windows uses for the language.
+    pub code_page_override: Option<CodePage>,
     /// Shows how many of the planned formulas have a result.
     pub watch: Option<Arc<tasks::Watch>>,
-    locale: Locale,
+    region: eval::Region,
     previous_iteration: Option<Iteration>,
     previous: Option<Snapshot>,
     expanded: BTreeMap<Expansion, usize>,
@@ -268,7 +270,12 @@ fn preview_on_slot(
     let cancel = AtomicBool::new(false);
     let mut engine = Calculator::default();
     let command = Command::Range(range);
-    engine.sync(snapshot, command, &cancel, eval::locale(snapshot.model())?)?;
+    engine.sync(
+        snapshot,
+        command,
+        &cancel,
+        eval::locale(snapshot.model())?.into(),
+    )?;
     let roots = engine.plan(command, snapshot);
     let mut round = Round::new(snapshot, context, command, &cancel);
     round.evaluate_roots(&mut engine, roots)?;
@@ -437,11 +444,15 @@ impl Calculator {
             Some(value) => value,
             None => eval::locale(snapshot.model())?,
         };
+        let mut region = eval::Region::from(locale);
+        if let Some(page) = self.code_page_override {
+            region.page = page;
+        }
         let calculation = doc.begin_calculation(expected)?;
         self.parsed = 0;
         self.reused = 0;
         let rebuilt = self
-            .sync(&snapshot, command, cancel, locale)
+            .sync(&snapshot, command, cancel, region)
             .and_then(|rebuilt| self.settle(&snapshot).map(|()| rebuilt))
             .inspect_err(|error| {
                 if matches!(error, Error::Model(ModelError::Memory(_))) {
@@ -472,6 +483,7 @@ impl Calculator {
             && !self.scenarios.is_empty()
             && self.volatile.common(&self.tables).len() == self.volatile.len()
             && self.locale_override.is_none()
+            && self.code_page_override.is_none()
             && self.iteration.is_none()
             && snapshot.pending().is_empty()
             && self.formulas.cells().common(snapshot.confirmed()).len() == self.formulas.len()
@@ -598,7 +610,7 @@ impl Calculator {
         snapshot: &Snapshot,
         command: Command,
         cancel: &AtomicBool,
-        locale: Locale,
+        region: eval::Region,
     ) -> Result<bool, Error> {
         let current = snapshot.version();
         let previous = self.previous.take();
@@ -618,7 +630,7 @@ impl Calculator {
             && prior.version().document == current.document
             && command != Command::Rebuild
         {
-            expansion = if self.locale != locale || self.previous_iteration != self.iteration {
+            expansion = if self.region != region || self.previous_iteration != self.iteration {
                 Some(Expansion::CalculationSettings)
             } else if prior.version() == current {
                 return Ok(false);
@@ -631,7 +643,7 @@ impl Calculator {
             self.scenarios
                 .retain(|at, _| self.temporary_tables.contains(at));
             self.reset();
-            self.locale = locale;
+            self.region = region;
             self.previous_iteration = self.iteration;
             for &id in model
                 .order()

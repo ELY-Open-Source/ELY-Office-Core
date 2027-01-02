@@ -92,7 +92,8 @@ enum {
     EOC_IO_ERROR = 17,
     EOC_INTERNAL_ERROR = 18,
     EOC_INVALID_ARGUMENT = 19,
-    EOC_PENDING = 20
+    EOC_PENDING = 20,
+    EOC_UNSAVED = 21 /* The document has changes that closing it would lose. Since 1.1. */
 };
 
 /* Whether a failed call changed anything. */
@@ -246,7 +247,25 @@ enum {
     EOC_EVENT_TASK_FINISHED = 2,
     EOC_EVENT_DOCUMENT_CHANGED = 4,
     EOC_EVENT_DOCUMENT_CLOSED = 8,
-    EOC_EVENT_WORKER_EXITED = 16
+    EOC_EVENT_WORKER_EXITED = 16,
+    EOC_EVENT_WORKER_POINT = 32,      /* A recovery point was written or failed. Since 1.1. */
+    EOC_EVENT_WORKER_SAVED = 64,      /* An automatic save ended. Since 1.1. */
+    EOC_EVENT_WORKER_UNPROTECTED = 128 /* Changes have had no recovery point for too long. Since 1.1. */
+};
+
+/* Where a document of a worker comes from after a loss. Since 1.1. */
+enum {
+    EOC_RECOVERED_NONE = 0,
+    EOC_RECOVERED_FILE = 1, /* Read from its file again. */
+    EOC_RECOVERED_POINT = 2 /* Read from a recovery point, as a copy without a file. */
+};
+
+/* What is known about a save whose result was unknown. Since 1.1. */
+enum {
+    EOC_SAVE_COMMITTED = 1,
+    EOC_SAVE_NOT_COMMITTED = 2,
+    EOC_SAVE_IN_PROGRESS = 3,
+    EOC_SAVE_UNKNOWN = 4
 };
 
 typedef uint64_t eoc_handle;
@@ -352,7 +371,8 @@ typedef struct eoc_engine_info {
 /*
  * subject is the task, document or worker the event is about. document is the document handle, or the
  * number of the affected document inside a worker. DOCUMENT_CHANGED merges consecutive changes: previous
- * and current are the ends of the merged range. status is the outcome of a finished task. After a worker
+ * and current are the ends of the merged range. status is the outcome of a finished task, a recovery point or
+ * an automatic save, whose version is current. After a worker
  * exit, commit tells whether an edit of that document may have been lost.
  */
 typedef struct eoc_event {
@@ -600,6 +620,45 @@ typedef struct eoc_worker_state {
     uint64_t object_count;
 } eoc_worker_state;
 
+/* A path is UTF-8. The worker never learns it. credential opens an encrypted file. Since 1.1. */
+typedef struct eoc_worker_file_options {
+    uint32_t size;
+    uint32_t version;
+    const char *path;
+    uint64_t path_length;
+    const uint8_t *credential;
+    uint64_t credential_length;
+} eoc_worker_file_options;
+
+/* recovered is EOC_RECOVERED_*. unsettled is 1 while the result of a save is not known. Since 1.1. */
+typedef struct eoc_worker_document_info {
+    uint32_t size;
+    uint32_t version;
+    uint64_t document;
+    uint64_t revision;
+    uint64_t saved_revision;
+    uint32_t modified;
+    uint32_t read_only;
+    uint32_t has_file;
+    uint32_t recovered;
+    uint32_t unsettled;
+    uint32_t reserved;
+} eoc_worker_document_info;
+
+/*
+ * One document of a process that ended without closing it. branch names it. document is its number when it is
+ * open again, and 0 when status tells why it is not. path is a buffer with the UTF-8 path of its file, or 0. Since 1.1.
+ */
+typedef struct eoc_worker_lost {
+    uint32_t size;
+    uint32_t version;
+    uint64_t branch[2];
+    uint64_t document;
+    eoc_buffer path;
+    int32_t status;
+    uint32_t reserved;
+} eoc_worker_lost;
+
 /* ---- Library ---- */
 
 /* Return the interface version of the library: major << 16 | minor. Never fails. */
@@ -777,10 +836,48 @@ EOC_API eoc_status EOC_CALL eoc_worker_write_point(eoc_worker worker, uint64_t d
  * revision to go on from. EOC_CORRUPT when the document has no point. Since 1.1.
  */
 EOC_API eoc_status EOC_CALL eoc_worker_recover(eoc_worker worker, eoc_worker_state *state);
-/* Close a document in the worker and give up its changes and recovery points. */
+/*
+ * Open a file. The library keeps the path and saves there. A file that is open already gives the number of that
+ * document. EOC_PASSWORD_REQUIRED and EOC_INVALID_PASSWORD ask for a credential, which is copied. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_open_file(eoc_worker worker, const eoc_worker_file_options *options, uint64_t *document);
+/* Read the state of a document and its file. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_document_info_get(eoc_worker worker, uint64_t document, eoc_worker_document_info *info);
+/*
+ * Save to the document's own file and wait for the disk. Nothing is written when the file is current.
+ * EOC_CONFLICT when another program changed the file, EOC_READ_ONLY when the document has none, and
+ * EOC_COMMIT_UNKNOWN when nobody can tell whether the file was replaced: ask eoc_worker_settle then. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_save(eoc_worker worker, uint64_t document, eoc_worker_document_info *info);
+/*
+ * Save to another path in the same format and keep saving there. An existing file is EOC_CONFLICT unless replace
+ * is 1. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_save_as(eoc_worker worker, uint64_t document, const char *path, uint64_t length, uint32_t replace, eoc_worker_document_info *info);
+/* Save automatically this long after a change, or never with 0. The document needs a file. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_set_autosave(eoc_worker worker, uint64_t document, uint64_t milliseconds);
+/*
+ * Find out how a save ended that returned EOC_COMMIT_UNKNOWN, as EOC_SAVE_*. Nothing is written.
+ * EOC_SAVE_NOT_COMMITTED also when no such save is open. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_settle(eoc_worker worker, uint64_t document, uint32_t *result);
+/*
+ * Take over the next document that an earlier process with the same directory and application lost. Call it after
+ * eoc_worker_start until branch is zero. The first call reads the directory. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_recover_lost(eoc_worker worker, eoc_worker_lost *lost);
+/*
+ * Take over one of them with its credential, after EOC_PASSWORD_REQUIRED. document is 0 when everything was in its
+ * file. One that is taken over already gives the number of that document. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_recover_branch(eoc_worker worker, const uint64_t *branch, const uint8_t *credential, uint64_t credential_length, uint64_t *document);
+/* Close a document and give up its changes and recovery points, as its user decided. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_discard_document(eoc_worker worker, uint64_t document);
+/* Close a document in the worker. EOC_UNSAVED when it has changes, and then it stays open. */
 EOC_API eoc_status EOC_CALL eoc_worker_close_document(eoc_worker worker, uint64_t document);
 /*
- * End the process and release the handle, also when it reports that the process did not end cleanly.
+ * End the process and release the handle, also when it reports that the process did not end cleanly. Changes that
+ * are not saved go into recovery points first, for eoc_worker_recover_lost of the next worker.
  * Inside a callback it does not wait and returns EOC_OK.
  */
 EOC_API eoc_status EOC_CALL eoc_worker_close(eoc_worker worker);

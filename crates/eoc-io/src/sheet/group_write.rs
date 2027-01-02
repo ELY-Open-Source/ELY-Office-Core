@@ -402,11 +402,11 @@ impl<'a> Layout<'a> {
                         .formula_kind(r, c)
                         .ok_or(Error::Unrepresentable)?;
                     if kind == &FormulaKind::DataTable {
-                        let spec = eoc_table::calculation::DataTable::from_sheet(model, area)
-                            .map_err(|_| Error::Unrepresentable)?;
                         if f.attribute("t") == Some("dataTable") {
                             continue;
                         }
+                        let spec = eoc_table::calculation::DataTable::from_sheet(model, area)
+                            .map_err(|_| Error::Unrepresentable)?;
                         if !super::cache::ordinary(cell)? {
                             return Err(Error::Unrepresentable);
                         }

@@ -298,7 +298,16 @@ fn bare_table_moves_copies_and_converts_without_losing_cells() -> Result<()> {
         let bytes = conversion.encode_confirmed()?;
         let result = Package::open(&bytes)?.1.snapshot()?;
         assert_eq!(result.model().order().len(), 3);
-        assert_eq!(table_at(&result, 0)?, grid);
+        let mut table = table_at(&result, 0)?;
+        if matches!(format, FileFormat::Docx(_)) {
+            // ODT has no margins of its own, so the ones that Word takes for granted are stated.
+            let layout = table.document_layout().cloned().unwrap();
+            for cell in layout.cells.values() {
+                assert_eq!(cell.margins, [0, 10, 0, 10].map(Some));
+            }
+            table.set_document_layout(TableLayout::default())?;
+        }
+        assert_eq!(table, grid);
     }
     Ok(())
 }

@@ -163,6 +163,7 @@ fn grid(scope: Scope<'_>, node: Option<Node<'_, '_>>) -> Result<Option<ChartLine
 struct Data {
     values: Option<CellRange>,
     categories: Option<CellRange>,
+    across: bool,
 }
 
 /// What the formulas of a part mean. Excel writes `_xlchart.v1.0` instead of a range.
@@ -197,16 +198,27 @@ impl<'n> Reader<'_, 'n> {
         let mut found = Data {
             values: None,
             categories: None,
+            across: false,
         };
         let mut fields = Children::new(self.scope, node);
         while let Some(dimension) = fields.take("strDim").or_else(|| fields.take("numDim")) {
+            let mut inner = Children::new(self.scope, dimension);
+            let formula = inner.require("f")?;
+            let range = self.range(formula)?;
+            let across = match formula.attribute("dir") {
+                None | Some("col") => false,
+                Some("row") => true,
+                Some(_) => return Err(Error::InvalidXml),
+            };
             let slot = match required(dimension, "type")? {
                 "cat" => &mut found.categories,
-                "val" | "size" => &mut found.values,
+                // The names follow the direction of the values, whatever they say themselves.
+                "val" | "size" => {
+                    found.across = across;
+                    &mut found.values
+                }
                 _ => return Err(self.scope.refuse(dimension)),
             };
-            let mut inner = Children::new(self.scope, dimension);
-            let range = self.range(inner.require("f")?)?;
             // The cells say the same as the stored points.
             inner.leave("nf", false);
             inner.leave("lvl", false);
@@ -240,7 +252,12 @@ impl<'n> Reader<'_, 'n> {
         if let Some(node) = fields.take("tx") {
             let mut tx = Children::new(self.scope, node);
             if let Some(node) = tx.take("txData") {
-                (text, cell) = self.linked(node)?;
+                let cells;
+                (text, cells) = self.linked(node)?;
+                if cells.is_some_and(|range| (range.row_count, range.column_count) != (1, 1)) {
+                    return Err(self.scope.refuse(node));
+                }
+                cell = cells.map(CellRange::start);
             } else {
                 let (value, props) = self.rich(tx.require("rich")?)?;
                 (text, run) = (Some(value), Some(props));
@@ -266,19 +283,13 @@ impl<'n> Reader<'_, 'n> {
         })
     }
 
-    fn linked(
-        &self,
-        node: Node<'_, '_>,
-    ) -> Result<(Option<String>, Option<eoc_model::CellAddress>)> {
+    fn linked(&self, node: Node<'_, '_>) -> Result<(Option<String>, Option<CellRange>)> {
         let mut fields = Children::new(self.scope, node);
-        let cell = fields.take("f").map(|n| self.range(n)).transpose()?;
-        // A linked text follows its cell, not the stored copy.
-        let text = fields.take("v").map(content).filter(|_| cell.is_none());
+        let cells = fields.take("f").map(|n| self.range(n)).transpose()?;
+        // A linked text follows its cells, not the stored copy.
+        let text = fields.take("v").map(content).filter(|_| cells.is_none());
         fields.end()?;
-        if cell.is_some_and(|range| (range.row_count, range.column_count) != (1, 1)) {
-            return Err(self.scope.refuse(node));
-        }
-        Ok((text, cell.map(CellRange::start)))
+        Ok((text, cells))
     }
 
     fn labels(&self, node: Node<'_, '_>) -> Result<ExtendedLabels> {
@@ -425,10 +436,10 @@ impl<'n> Reader<'_, 'n> {
 
     fn series(&self, node: Node<'_, '_>, data: &BTreeMap<u32, Data>) -> Result<ExtendedSeries> {
         let mut fields = Children::new(self.scope, node);
-        let (mut name, mut name_cell) = (None, None);
+        let (mut name, mut name_cells) = (None, None);
         if let Some(node) = fields.take("tx") {
             let mut tx = Children::new(self.scope, node);
-            (name, name_cell) = self.linked(tx.require("txData")?)?;
+            (name, name_cells) = self.linked(tx.require("txData")?)?;
             tx.end()?;
         }
         let shape = fields.shape()?;
@@ -461,7 +472,8 @@ impl<'n> Reader<'_, 'n> {
         Ok(ExtendedSeries {
             kind,
             name: name.unwrap_or_default(),
-            name_cell,
+            name_cells,
+            across: source.is_some_and(|data| data.across),
             values: source.and_then(|data| data.values),
             categories: source.and_then(|data| data.categories),
             hidden: flag(node, "hidden")?.unwrap_or(false),

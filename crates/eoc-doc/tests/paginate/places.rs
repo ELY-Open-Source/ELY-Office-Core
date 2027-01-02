@@ -131,6 +131,41 @@ fn alignment_and_indent_place_a_table_as_word_does_in_each_mode() -> Result<()> 
 }
 
 #[test]
+fn a_table_from_right_to_left_is_mirrored_except_for_its_cell_margins() -> Result<()> {
+    use Alignment::{Center, End, Start};
+    for (alignment, indent, mode, word) in [
+        (None, None, 12, [1497, 4997, 5998]),
+        (None, None, 15, [1487, 4988, 5989]),
+        (Some(Start), None, 15, [1487, 4988, 5989]),
+        (None, Some(300), 12, [1396, 4899, 5898]),
+        (None, Some(300), 15, [1187, 4688, 5689]),
+        (Some(Center), None, 12, [748, 4248, 5249]),
+        (Some(End), None, 12, [-203, 3297, 4299]),
+        (Some(End), None, 15, [-4, 3497, 4498]),
+    ] {
+        let mut case = Case::new(mode, 4, [200, 100], [1000, 3500]);
+        case.layout.right_to_left = true;
+        case.layout.alignment = alignment;
+        case.layout.indent = indent;
+        let page = case.page()?;
+        let name = format!("{alignment:?} {indent:?} in mode {mode}");
+        close(&uprights(&page), &word, &name);
+        let text = page.lines.iter().find(|l| &*l.text == "a").unwrap();
+        close(&[twips(text.x)], &[word[1] + 204], &name);
+    }
+    let mut case = Case::new(15, 0, [200, 100], [1000, 3500]);
+    case.layout.right_to_left = true;
+    let first = case.layout.cells.entry((0, 0)).or_default();
+    first.borders[3] = line(24);
+    close(
+        &uprights(&case.page()?),
+        &[5943],
+        "the start of the first cell",
+    );
+    Ok(())
+}
+
+#[test]
 fn percentages_and_narrow_columns_follow_word() -> Result<()> {
     for (mode, word) in [(12, [-112, 1960, 6106]), (15, [1, 1999, 5994])] {
         let mut case = Case::new(mode, 4, [108; 2], [1000, 2000]);
@@ -617,6 +652,114 @@ fn a_page_break_closes_and_opens_a_table_with_its_outer_lines_as_in_word() -> Re
         };
         let pages = cut([24; 3], (8, 1), edit)?;
         assert_eq!(pages[0].1.len(), rows, "rows of {height}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_largest_margins_of_a_row_count_for_all_its_cells_as_in_word() -> Result<()> {
+    type Margins = [Option<u32>; 4];
+    const NONE: Margins = [None; 4];
+    let both = |top, bottom| [Some(top), None, Some(bottom), None];
+    let (least, exact) = (Some((1000, false)), Some((1000, true)));
+    // Margins of the table and of both cells in the second row, the height of all rows, the lines of
+    // text in the first cell, and the upper edges of the text in the first column and below.
+    for (name, table, cells, height, word) in [
+        ("none", NONE, [NONE; 2], least, [0, 1002, 2003, 3001]),
+        (
+            "minimum",
+            both(100, 60),
+            [NONE; 2],
+            least,
+            [101, 1261, 2423, 3482],
+        ),
+        (
+            "low minimum",
+            both(100, 60),
+            [NONE; 2],
+            Some((450, false)),
+            [101, 711, 1321, 1832],
+        ),
+        (
+            "no minimum",
+            both(100, 60),
+            [NONE; 2],
+            None,
+            [101, 661, 1223, 1681],
+        ),
+        (
+            "exact",
+            both(100, 60),
+            [NONE; 2],
+            exact,
+            [101, 1163, 2221, 3182],
+        ),
+        (
+            "top",
+            NONE,
+            [both(200, 0), NONE],
+            least,
+            [0, 1201, 2202, 3204],
+        ),
+        (
+            "top beside",
+            NONE,
+            [NONE, both(200, 0)],
+            least,
+            [0, 1201, 2202, 3204],
+        ),
+        (
+            "bottom beside",
+            NONE,
+            [NONE, both(0, 200)],
+            least,
+            [0, 1002, 2202, 3204],
+        ),
+        (
+            "one each",
+            NONE,
+            [both(200, 0), both(0, 120)],
+            least,
+            [0, 1201, 2322, 3324],
+        ),
+        (
+            "overridden",
+            both(100, 60),
+            [both(0, 0); 2],
+            least,
+            [101, 1163, 2262, 3324],
+        ),
+        (
+            "exact, bottom",
+            NONE,
+            [NONE, both(0, 200)],
+            exact,
+            [0, 1002, 2202, 3204],
+        ),
+        (
+            "exact, top",
+            NONE,
+            [NONE, both(200, 0)],
+            exact,
+            [0, 1201, 2003, 3001],
+        ),
+    ] {
+        let found = cut([0; 3], (3, 1), |layout| {
+            layout.margins = table;
+            for (column, margins) in (0..).zip(cells) {
+                layout.cells.entry((1, column)).or_default().margins = margins;
+            }
+            for row in 0..3 {
+                let rule = height.map(|(height, exact)| RowLayout {
+                    height: Some(height),
+                    exact,
+                    ..RowLayout::default()
+                });
+                layout.rows.extend(rule.map(|rule| (row, rule)));
+            }
+        })?;
+        assert_eq!(found.len(), 1, "{name}");
+        close(&found[0].1, &word, name);
     }
     Ok(())
 }

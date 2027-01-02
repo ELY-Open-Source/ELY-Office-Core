@@ -89,7 +89,7 @@ fn objects(
                         json!({
                             "cell": cell_name(r, c),
                             "kind": format!("{:?}", table.cell_kind(r, c)),
-                            "text": table.formula(r, c).unwrap_or(&cell.text),
+                            "text": table.formula(r, c).map_or_else(|| eoc::model::halves::visible(&cell.text), Into::into),
                         })
                     })
                     .collect();

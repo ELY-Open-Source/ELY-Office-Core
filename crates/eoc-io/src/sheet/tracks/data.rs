@@ -19,6 +19,9 @@ pub(super) fn height(text: &str) -> Result<u64> {
     Ok(emu as u64)
 }
 
+/// The width of a column in a sheet that names none.
+pub(super) const STANDARD: &str = "9.140625";
+
 fn width(text: &str) -> Result<u64> {
     let width = xml::finite_number(text)?;
     if width == 0. {
@@ -63,7 +66,11 @@ fn track(node: Node<'_, '_>, range: Range<u32>, tracks: &mut GridTracks, row: bo
         node.attribute("width").map(width)
     }
     .transpose()?;
-    if let Some(n) = size.filter(|&n| n > 0) {
+    // Excel writes the default width on columns that only have other settings.
+    let standard = !row
+        && flag(node, "customWidth")? != Some(true)
+        && size == Some(tracks.default_size().map_or_else(|| width(STANDARD), Ok)?);
+    if let Some(n) = size.filter(|&n| n > 0 && !standard) {
         tracks.set_size(range.clone(), Some(n))?;
         if row && flag(node, "customHeight")? != Some(true) {
             tracks.set_fitted(range.clone())?;
@@ -83,7 +90,7 @@ struct Effects {
     bold: bool,
     unlocked: bool,
     concealed: bool,
-    direction: CellDirection,
+    direction: Option<CellDirection>,
     look: Option<u32>,
 }
 
@@ -95,7 +102,7 @@ impl Effects {
             bold: formats.bold.contains(&s),
             unlocked: formats.unlocked.contains(&s),
             concealed: formats.concealed.contains(&s),
-            direction: formats.directions.get(&s).copied().unwrap_or_default(),
+            direction: formats.directions.get(&s).copied(),
             look: formats.looks.key(s),
         }
     }
@@ -130,8 +137,8 @@ impl Effects {
         if let Some(look) = self.look.and_then(|key| formats.looks.get(key)) {
             grid.set_look(rows.clone(), cols.clone(), Some(look.clone()))?;
         }
-        if self.direction != CellDirection::default() {
-            grid.set_direction(rows, cols, self.direction)?;
+        if let Some(direction) = self.direction {
+            grid.set_direction(rows, cols, direction)?;
         }
         Ok(())
     }

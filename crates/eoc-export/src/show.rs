@@ -101,7 +101,6 @@ pub enum Error {
     UnsupportedObject(ObjectId),
     MissingPoster(ObjectId),
     TextOverflow(ObjectId),
-    MissingGlyph,
     Limit,
     Memory(MemoryError),
     Cancelled,
@@ -382,14 +381,14 @@ impl<'a> Output<'a> {
     }
 
     /// What the exported slides show, but not with every setting of the file: text with settings
-    /// that are not read, and effects that cannot be played.
+    /// that are not read or not drawn, fills and lines that are not drawn, and effects that cannot
+    /// be played.
     pub fn unfinished(&self) -> impl Iterator<Item = &Diagnostic> {
         let model = self.snapshot.model();
         model.diagnostics().filter(move |issue| {
             let object = issue.location.object();
             let slide = object.map_or(issue.source_slide, |id| model.slide_of(id).ok().flatten());
-            issue.kind == DiagnosticKind::UnsupportedObject
-                && shown(issue)
+            (issue.is_look() || issue.kind == DiagnosticKind::UnsupportedObject && shown(issue))
                 && slide.is_some_and(|id| self.scenes.contains_key(&id))
                 && object.is_none_or(|id| model.slide_object_visible(id).unwrap_or(true))
         })

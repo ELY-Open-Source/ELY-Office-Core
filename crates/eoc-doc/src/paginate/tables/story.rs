@@ -17,7 +17,7 @@ use crate::paginate::{
     body::Body,
     output::fits,
     runs::{Content, Measured},
-    spacing::{Previous, height, natural, set_height},
+    spacing::{Previous, height, natural, set_height, sizes},
 };
 
 pub(super) enum Block<'a> {
@@ -119,7 +119,10 @@ impl<'m> Pager<'m> {
             flow: ParagraphFlow::default(),
             label: None,
             unfinished,
-            align: cell.horizontal.unwrap_or(Alignment::Start),
+            align: match object {
+                Object::Equation(_) => Alignment::Center,
+                _ => cell.horizontal.unwrap_or(Alignment::Start),
+            },
             style: None,
             start: 0,
             first: 0,
@@ -128,7 +131,8 @@ impl<'m> Pager<'m> {
     }
 
     fn cell_text(&mut self, id: ObjectId, cell: &CellLayout, context: &Body) -> Result<Text> {
-        let (format, mut flow) = self.model.resolved_paragraph(id)?;
+        let (mut format, mut flow) = self.resolved_paragraph(id)?;
+        self.center_equations(context.inline.get(&id), &mut format, &mut flow)?;
         if flow.line.is_none() {
             flow.line = self.model.cell_line_spacing(cell.line)?;
         }
@@ -162,7 +166,7 @@ impl<'m> Pager<'m> {
             unfinished.extend(marks.map(|byte| (byte, id, UnfinishedCause::NoteNumbers)));
         }
         content.exact = matches!(flow.line, Some(LineSpacing::Exact(_)));
-        content.rtl = flow.bidi;
+        content.rtl = self.direction(&flow);
         content.hyphenate(self.model, self.options, &flow);
         self.character_grid(&mut content, &self.section)?;
         let shift = self.number_offset(&content, label.as_ref(), &flow)?;
@@ -244,7 +248,7 @@ impl<'m> Pager<'m> {
                 let line = &mut measured.line;
                 set_height(
                     line,
-                    height(self.model, line.metrics, flow.line, grid, false)?,
+                    height(self.model, sizes(line), flow.line, grid, false)?,
                 );
                 if !fits(&content.text, line, width) {
                     return Err(overflow);
@@ -308,7 +312,7 @@ impl<'m> Pager<'m> {
         } else {
             let (blocks, place) = match model.place(cell.table)? {
                 Place::Body(place) => (model.order(), place),
-                Place::Cell { cell, index } => (model.story(cell)?, index),
+                Place::Story { story, index } => (model.story(story)?, index),
                 Place::ChartData(_) => return Err(PaginationError::InvalidGeometry),
             };
             style(blocks[..place].last())?
@@ -345,7 +349,8 @@ impl<'m> Pager<'m> {
             html && auto == Some(true) || contextual && same
         };
         let mut last = false;
-        for block in blocks {
+        let count = blocks.len();
+        for (index, block) in blocks.into_iter().enumerate() {
             let mut text = match block {
                 Block::Text(text) => *text,
                 Block::Table(table) => {
@@ -395,6 +400,17 @@ impl<'m> Pager<'m> {
                 automatic: text.flow.after_auto == Some(true),
             });
             last = drops(text.flow.after_auto, contextual, below == Some(text.style));
+            // Word gives no height to the one empty paragraph that has to follow a nested table at the
+            // end of a cell. Its line stands over the end of that table.
+            if self.words()
+                && index + 1 == count
+                && matches!(items.back(), Some(Item::Nested { .. }))
+                && text.content.inline.is_empty()
+                && matches!(self.model.object(text.content.object)?, Object::Paragraph(text) if text.is_empty())
+            {
+                before = -lines.iter().map(|(m, _)| m.line.thickness).sum::<i64>();
+                last = true;
+            }
             let object = text.content.object;
             let shared = Arc::new(CellText {
                 content: text.content,

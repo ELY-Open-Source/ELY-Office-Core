@@ -101,32 +101,41 @@ impl Xml {
             ("primary", "")
         };
         for (dim, style, axis) in [("x", "X", x), ("y", "Y", y)] {
+            let categories = categories.filter(|_| dim == "x");
+            let categories = categories.map(|range| address(range, sheets)).transpose()?;
             let key = format!("{style}{suffix}");
-            self.push(&format!(
-                r#"<chart:axis chart:dimension="{dim}" chart:name="{prefix}-{dim}"{}>"#,
-                names.style(&key)
-            ))?;
-            self.title(&axis.title, &names.style(&format!("T{key}")))?;
-            if dim == "x"
-                && let Some(range) = categories
-            {
-                let src = address(range, sheets)?;
-                self.push(&format!(
-                    r#"<chart:categories table:cell-range-address="{src}"/>"#
-                ))?;
-            }
-            for (class, kind, grid) in [
-                ("major", "G", &axis.look.major_grid),
-                ("minor", "M", &axis.look.minor_grid),
-            ] {
-                if grid.is_some() {
-                    let style = names.style(&format!("{kind}{key}"));
-                    self.push(&format!(r#"<chart:grid chart:class="{class}"{style}/>"#))?;
-                }
-            }
-            self.push("</chart:axis>")?;
+            self.axis((axis, &key), (prefix, dim), categories, names)?;
         }
         Ok(())
+    }
+
+    fn axis(
+        &mut self,
+        (axis, key): (&Axis, &str),
+        (prefix, dim): (&str, &str),
+        categories: Option<String>,
+        names: &Names<'_>,
+    ) -> Result<()> {
+        self.push(&format!(
+            r#"<chart:axis chart:dimension="{dim}" chart:name="{prefix}-{dim}"{}>"#,
+            names.style(key)
+        ))?;
+        self.title(&axis.title, &names.style(&format!("T{key}")))?;
+        if let Some(src) = categories {
+            self.push(&format!(
+                r#"<chart:categories table:cell-range-address="{src}"/>"#
+            ))?;
+        }
+        for (class, kind, grid) in [
+            ("major", "G", &axis.look.major_grid),
+            ("minor", "M", &axis.look.minor_grid),
+        ] {
+            if grid.is_some() {
+                let style = names.style(&format!("{kind}{key}"));
+                self.push(&format!(r#"<chart:grid chart:class="{class}"{style}/>"#))?;
+            }
+        }
+        self.push("</chart:axis>")
     }
 
     fn series(
@@ -169,6 +178,9 @@ impl Xml {
             let style = names.style(&format!("R{index}"));
             self.push(&format!("<chart:regression-curve{style}/>"))?;
         }
+        for bars in &item.look.errors {
+            self.push(&indicator(index, bars.across, names))?;
+        }
         let mut next = 0;
         for &at in item.look.points.keys() {
             if at > next {
@@ -184,6 +196,19 @@ impl Xml {
         }
         self.push("</chart:series>")
     }
+}
+
+/// The key of the style and the element of error bars in one direction.
+pub(super) fn error_key(index: usize, across: bool) -> String {
+    format!("E{index}{}", if across { "x" } else { "y" })
+}
+
+pub(super) fn indicator(index: usize, across: bool, names: &Names<'_>) -> String {
+    let dim = if across { "x" } else { "y" };
+    format!(
+        r#"<chart:error-indicator xmlns:chart="{CHART}" chart:dimension="{dim}"{}/>"#,
+        names.style(&error_key(index, across))
+    )
 }
 
 /// One data point with a style of its own.
@@ -266,7 +291,7 @@ pub fn write_odf(
     source.validate()?;
     let chart = &plain(source, snapshot.model().chart_theme(id)?.as_ref());
     let plot = Plot::from_chart(chart, version, Error::Unrepresentable)?;
-    let looks = styles(chart, &plot, version)?;
+    let looks = styles(chart, &plot, version, sheets)?;
     let data = snapshot.chart_data(id)?;
     let extra = if version == OdfVersion::V1_4Extended {
         r#" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#
@@ -314,6 +339,9 @@ pub fn write_odf(
     if plot.secondary {
         let secondary = logical(&chart.secondary, plot.horizontal);
         out.axes(secondary, true, plot.categories[1], sheets, &names)?;
+    }
+    if let Some(axis) = &chart.look.rows_axis {
+        out.axis((axis, "Z"), ("primary", "z"), None, &names)?;
     }
     for (index, series) in chart.series.iter().enumerate() {
         out.series(index, series, sheets, &names)?;

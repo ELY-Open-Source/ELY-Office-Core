@@ -1,6 +1,6 @@
 //! GROUPBY and PIVOTBY. A first round of calls finds the totals that decide the order, a second one fills the cells.
 use super::{
-    Engine, EvalError, Operand, Result, Shape, Value, call,
+    Engine, EvalError, Grid, Operand, Result, Shape, Value, call,
     helpers::{Callee, Step},
     locals::Item,
     scalar::{Scalar, error, numeric, text},
@@ -64,6 +64,7 @@ pub(super) enum Way {
 }
 
 /// The functions of one table. Several stand side by side or below each other, each with a name to show.
+#[derive(Clone)]
 pub(super) struct Bundle {
     pub list: Vec<(String, Callee)>,
     pub way: Way,
@@ -85,6 +86,8 @@ struct Side {
     first: bool,
     order: Vec<i64>,
     table: bool,
+    /// Whether totals order the groups of the last field only.
+    last: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +101,8 @@ struct Call {
     function: usize,
     rows: Vec<usize>,
     whole: Vec<usize>,
+    /// Whether the group is one of columns and how many fields it shows, where its total decides the order.
+    group: (bool, usize),
 }
 
 pub(super) struct Table {
@@ -124,7 +129,8 @@ pub(super) struct Table {
     pub waiting: bool,
 }
 
-type Totals = HashMap<(Vec<usize>, usize), Key>;
+/// The total of some rows for a value, where this side shows so many fields.
+type Totals = HashMap<(Vec<usize>, usize, usize), Key>;
 
 fn invalid() -> Value {
     error("#VALUE!")
@@ -166,10 +172,10 @@ impl Side {
         groups.sort_by(|a, b| directed(wanted, &self.keys[a[0]][level], &self.keys[b[0]][level]));
     }
 
-    fn by_total(&self, groups: &mut [Vec<usize>], wanted: i64, totals: &Totals) {
+    fn by_total(&self, groups: &mut [Vec<usize>], wanted: i64, shown: usize, totals: &Totals) {
         let value = field(wanted) - self.levels;
         groups.sort_by(|a, b| {
-            let key = |rows: &Vec<usize>| totals.get(&(rows.clone(), value));
+            let key = |rows: &Vec<usize>| totals.get(&(rows.clone(), shown, value));
             match (key(a), key(b)) {
                 (Some(a), Some(b)) => directed(wanted, a, b),
                 _ => Ordering::Equal,
@@ -192,7 +198,7 @@ impl Side {
                 if level < self.levels {
                     self.by_field(&mut groups, wanted);
                 } else {
-                    self.by_total(&mut groups, wanted, totals);
+                    self.by_total(&mut groups, wanted, self.levels, totals);
                 }
             }
             lines.extend(groups.into_iter().map(|rows| Line {
@@ -218,8 +224,8 @@ impl Side {
         for &wanted in &self.order {
             if field(wanted) == level {
                 self.by_field(&mut groups, wanted);
-            } else if field(wanted) >= self.levels {
-                self.by_total(&mut groups, wanted, totals);
+            } else if field(wanted) >= self.levels && self.follows(level) {
+                self.by_total(&mut groups, wanted, level + 1, totals);
             }
         }
         for rows in groups {
@@ -242,16 +248,24 @@ impl Side {
         }
     }
 
+    fn follows(&self, level: usize) -> bool {
+        !self.last || level + 1 == self.levels
+    }
+
     /// Every group whose total may decide the order.
-    fn ordering(&self, rows: &[usize], level: usize, wanted: &mut dyn FnMut(&[usize], usize)) {
+    fn ordering(&self, rows: &[usize], level: usize, wanted: &mut dyn FnMut(Line, usize)) {
         let values = self.order.iter().map(|&wanted| field(wanted));
         let values: Vec<usize> = values.filter(|&at| at >= self.levels).collect();
         if values.is_empty() {
             return;
         }
         for group in self.groups(rows, (!self.table).then_some(level)) {
-            for &value in &values {
-                wanted(&group, value - self.levels);
+            for &value in values.iter().filter(|_| self.table || self.follows(level)) {
+                let line = Line {
+                    rows: group.clone(),
+                    shown: if self.table { self.levels } else { level + 1 },
+                };
+                wanted(line, value - self.levels);
             }
             if !self.table && level + 1 < self.levels {
                 self.ordering(&group, level + 1, wanted);
@@ -337,6 +351,7 @@ struct Options {
     depth: Option<Operand>,
     order: Option<Operand>,
     table: bool,
+    last: bool,
     /// How many values may decide the order.
     values: usize,
 }
@@ -352,6 +367,19 @@ impl Bundle {
         let list: Vec<_> = items.into_iter().map(named).collect::<Option<_>>()?;
         let way = if list.len() == 1 { Way::Single } else { way };
         Some(Self { list, way })
+    }
+
+    /// What the functions show as an array.
+    pub(super) fn grid(&self) -> Grid {
+        let count = self.list.len() as u32;
+        let (rows, columns) = match self.way {
+            Way::Down => (count, 1),
+            _ => (1, count),
+        };
+        Grid {
+            shape: Shape { rows, columns },
+            values: vec![error("#CALC!"); self.list.len()],
+        }
     }
 }
 
@@ -416,6 +444,7 @@ impl Engine<'_> {
             first: depth < 0,
             order,
             table: options.table,
+            last: options.last,
         }))
     }
 
@@ -429,8 +458,19 @@ impl Engine<'_> {
         bindings: usize,
     ) -> Result<Scalar<Table>> {
         let pivot = name == "PIVOTBY";
+        // The first error among the arguments comes before every other check, a text for a number also gives one.
+        let numbers: &[usize] = if pivot { &[4, 5, 7, 10] } else { &[3, 4, 7] };
+        for (at, item) in items.iter().enumerate() {
+            if let Item::Data(Operand::Scalar(value)) = item
+                && (matches!(value, Value::Error(_)) || numbers.contains(&at))
+                && let Err(failure) = numeric(value, self.culture)
+            {
+                return Ok(Err(failure));
+            }
+        }
         let function = items.remove(if pivot { 3 } else { 2 });
-        let mut args = items.into_iter().map(Item::data);
+        let read = |(index, item): (usize, Item)| item.read_by(name, index);
+        let mut args = items.into_iter().enumerate().map(read);
         let mut row_fields = given!(listed(self, args.next())?);
         let mut column_fields = if pivot {
             given!(listed(self, args.next())?)
@@ -473,9 +513,10 @@ impl Engine<'_> {
             return Ok(Err(invalid()));
         }
         let mut pairs = Vec::with_capacity(bundle.list.len());
-        for (name, callee) in &bundle.list {
+        for (_, callee) in &bundle.list {
             let pair = match callee {
-                Callee::Function(_) => name == "PERCENTOF",
+                // Like a LAMBDA with two parameters it also gets the values of the whole.
+                Callee::Function(_) => accepts(callee, 2) && !accepts(callee, 1),
                 Callee::Lambda(_) => accepts(callee, 2),
             };
             if !pair && !accepts(callee, 1) {
@@ -531,6 +572,7 @@ impl Engine<'_> {
                 depth: row_depth,
                 order: row_order,
                 table: !pivot && relation == 1,
+                last: false,
                 values: sortable,
             },
         )?);
@@ -541,6 +583,7 @@ impl Engine<'_> {
                     depth: column_depth,
                     order: column_order,
                     table: false,
+                    last: true,
                     // Columns follow the totals of the first value only.
                     values: sortable.min(1),
                 },
@@ -636,10 +679,12 @@ impl Engine<'_> {
     pub(super) fn turn(&mut self, table: &mut Table, result: Option<Item>) -> Result<Step> {
         if let Some(result) = result {
             let value = match result {
-                Item::Data(data) if data.shape().single() => match self.scalar(data)? {
+                // An array or a reference is refused, even one with a single cell.
+                Item::Data(Operand::Scalar(value)) => match value {
                     Value::Blank => Value::Number(0.0),
                     value => value,
                 },
+                Item::Data(Operand::Missing) => Value::Number(0.0),
                 Item::Data(_) => invalid(),
                 _ => error("#CALC!"),
             };
@@ -653,7 +698,7 @@ impl Engine<'_> {
             self.reserve(table)?;
         }
         let Some(call) = table.calls.get(table.results.len()) else {
-            return Ok(Step::Done(table.show(self)?));
+            return Ok(Step::Done(Item::Data(table.show(self)?)));
         };
         let (function, count) = (call.function, call.rows.len());
         let pair = table.pairs[function.min(table.pairs.len() - 1)];
@@ -670,7 +715,7 @@ impl Engine<'_> {
             let column = function.min(width - 1);
             grid.values
                 .extend(rows.iter().map(|&row| table.values[row][column].clone()));
-            arguments.push(Operand::Array(grid));
+            arguments.push(Item::Data(Operand::Array(grid)));
         }
         self.steps(count)?;
         Ok(Step::Call(arguments))
@@ -700,23 +745,44 @@ impl Table {
             return;
         }
         let mut calls = Vec::new();
-        let mut ask = |rows: &[usize], function: usize| {
+        let all = Line {
+            rows: self.rows.clone(),
+            shown: 0,
+        };
+        let mut ask = |line: &Line, column: &Line, rows: &[usize], function: usize| {
             calls.push(Call {
                 function,
                 rows: rows.to_vec(),
-                whole: self.rows.clone(),
+                whole: self.whole(line, column),
+                group: (column.shown > 0, line.shown.max(column.shown)),
             });
         };
-        // A side cannot follow the totals of a table whose other side shows none.
+        // Rows follow totals only where the table shows them.
         if self.across.as_ref().is_none_or(|across| across.depth > 0) {
+            let mut ask = |line: Line, function| ask(&line, &all, &line.rows, function);
             self.down.ordering(&self.rows, 0, &mut ask);
         }
-        if let Some(across) = &self.across
-            && self.down.depth > 0
-        {
+        if let Some(across) = &self.across {
+            let mut ask = |column: Line, function| ask(&all, &column, &column.rows, function);
             across.ordering(&self.rows, 0, &mut ask);
         }
         self.calls = calls;
+    }
+
+    /// The rows that a share of the cell between a line and a column refers to.
+    fn whole(&self, line: &Line, column: &Line) -> Vec<usize> {
+        let within = |rows: &[usize], others: &[usize]| -> Vec<usize> {
+            let shared = |row: &&usize| others.binary_search(row).is_ok();
+            rows.iter().filter(shared).copied().collect()
+        };
+        match (self.relative, &self.across) {
+            _ if !self.pairs.contains(&true) => Vec::new(),
+            (0, _) => column.rows.clone(),
+            (1, _) => line.rows.clone(),
+            (3, Some(across)) => within(&line.rows, &across.parent(column, &self.rows)),
+            (4, _) => within(&self.down.parent(line, &self.rows), &column.rows),
+            _ => self.rows.clone(),
+        }
     }
 
     /// Order the lines by the totals, and plan a call for each cell that holds rows.
@@ -724,16 +790,22 @@ impl Table {
         self.ordered = true;
         let calls = std::mem::take(&mut self.calls).into_iter();
         let results = std::mem::take(&mut self.results);
-        let totals: Totals = calls
-            .zip(results)
-            .map(|(call, value)| ((call.rows, call.function), Key::of(&value)))
-            .collect();
+        let (mut totals, mut across_totals) = (Totals::new(), Totals::new());
+        for (call, value) in calls.zip(results) {
+            let (across, shown) = call.group;
+            let side = if across {
+                &mut across_totals
+            } else {
+                &mut totals
+            };
+            side.insert((call.rows, shown, call.function), Key::of(&value));
+        }
         self.lines = self.down.lines(&self.rows, &totals);
         if self.absent && self.down.levels == 0 {
             self.lines.clear();
         }
         self.columns = match &self.across {
-            Some(across) => across.lines(&self.rows, &totals),
+            Some(across) => across.lines(&self.rows, &across_totals),
             None => vec![Line {
                 rows: self.rows.clone(),
                 shown: 0,
@@ -753,33 +825,20 @@ impl Table {
         if self.absent {
             return;
         }
-        let pairs = self.pairs.contains(&true);
         for line in &self.lines {
             for (column, member) in self.columns.iter().zip(&members) {
-                let inside = |rows: &[usize]| -> Vec<usize> {
-                    rows.iter().copied().filter(|&row| member[row]).collect()
-                };
-                let rows = inside(&line.rows);
+                let rows = line.rows.iter().copied().filter(|&row| member[row]);
+                let rows: Vec<usize> = rows.collect();
                 if rows.is_empty() {
                     continue;
                 }
-                let whole = match (self.relative, &self.across) {
-                    _ if !pairs => Vec::new(),
-                    (0, _) => column.rows.clone(),
-                    (1, _) => line.rows.clone(),
-                    (3, Some(across)) => {
-                        let parent = across.parent(column, &self.rows);
-                        let inside = |row: &usize| parent.binary_search(row).is_ok();
-                        line.rows.iter().copied().filter(inside).collect()
-                    }
-                    (4, _) => inside(&self.down.parent(line, &self.rows)),
-                    _ => self.rows.clone(),
-                };
+                let whole = self.whole(line, column);
                 for function in 0..self.width() {
                     self.calls.push(Call {
                         function,
                         rows: rows.clone(),
                         whole: whole.clone(),
+                        group: (false, 0),
                     });
                 }
             }

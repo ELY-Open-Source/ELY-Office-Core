@@ -2,13 +2,16 @@
 //! columns to a sheet without a print area and goes on after a page break.
 //! See bench/office/excel_overflow.ps1.
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 
-use eoc_model::CellDirection;
 use eoc_text::{Fonts, TextStyle};
 
 use super::*;
 use crate::format::{Locale, ValueKind};
-use crate::grid::{CELL_INSET, CellFrame, CellText, TextFrame, is_empty, shape_cell, shown_value};
+use crate::grid::{
+    CELL_INSET, CellFrame, CellText, Margins, TextFrame, is_empty, shape_cell, shown_value,
+    stands_right,
+};
 use crate::workbook::last_value;
 
 /// What measures a printed sheet: the widths of its columns and the fonts of its texts.
@@ -51,7 +54,9 @@ pub(super) struct Reach<'a, 'r> {
     pub data: &'a Table,
     pub sheet: ObjectId,
     pub locale: Locale,
-    pub columns: &'a Axis,
+    pub columns: Axis,
+    /// The scale of the pages, as soon as it is known.
+    pub printed: Option<NonZeroU16>,
     pub ruler: &'a mut Ruler<'r>,
     /// How far a text runs beyond the first and the last edge of its cell.
     pub beyond: BTreeMap<(u32, u32), Option<[i64; 2]>>,
@@ -142,16 +147,18 @@ impl Reach<'_, '_> {
         let Ok(value) = shown_value(self.snapshot, data, address, self.locale, system) else {
             return Ok(None);
         };
+        let alignment = grid
+            .and_then(|grid| grid.look(row, column))
+            .map(|look| look.alignment)
+            .unwrap_or_default();
         let mut text = TextFrame {
             size: [self.size(column), 0],
-            direction: grid.map_or(CellDirection::default(), |grid| grid.direction(row, column)),
+            direction: grid.and_then(|grid| grid.stated_direction(row, column)),
             kind: value.kind,
-            alignment: grid
-                .and_then(|grid| grid.look(row, column))
-                .map(|look| look.alignment)
-                .unwrap_or_default(),
+            right: stands_right(&value.text),
+            alignment,
             lead: 0,
-            insets: [CELL_INSET; 2],
+            margins: Margins::plain(&alignment),
             line: None,
         };
         if value.kind != ValueKind::Text || text.size[0] == 0 || !wrap && !text.overflows() {
@@ -162,11 +169,13 @@ impl Reach<'_, '_> {
             conditional: None,
             wrap,
             text,
+            // Rows take the height that their lines need on the screen, whatever the page is.
+            printed: self.printed.filter(|_| !wrap),
         };
         let fonts = &mut *self.ruler.fonts;
         let shaped = shape_cell(model, &frame, value, fonts, self.ruler.style)?;
         Ok(shaped.map(|shaped| {
-            text.insets = shaped.insets;
+            text.margins = shaped.margins;
             (text, shaped)
         }))
     }
@@ -198,8 +207,8 @@ impl Reach<'_, '_> {
         let size = text.size[0];
         let advances = shaped.layout.lines.iter().map(|line| line.advance);
         let advance = advances.max().unwrap_or(0);
-        // The left margin has one point more, which does not count here.
-        let over = advance - text.room() - text.insets[0];
+        // The wider margin has one point more, which does not count here.
+        let over = advance - text.room() - text.margins.left.max(text.margins.right);
         let [left, right] = match text.leftward() {
             Some(false) => [0, over],
             Some(true) => [over, 0],
@@ -310,6 +319,13 @@ impl Reach<'_, '_> {
 }
 
 impl PrintPlan {
+    /// The scale of a page whose letters take the widths of Excel's printer. None where the rows and
+    /// columns are plain lengths.
+    pub fn printed(&self, page: usize) -> Option<NonZeroU16> {
+        let percent = self.pages.get(page)?.percent;
+        NonZeroU16::new(percent).filter(|_| self.lines.is_some())
+    }
+
     /// Ordered by row and column. Only texts that continue on another page are listed.
     pub fn overhangs(&self) -> &[Overhang] {
         &self.overhangs

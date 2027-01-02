@@ -27,6 +27,9 @@ pub(crate) fn numbers(
             .entry(item.values.table)
             .or_default()
             .push(item.values);
+        for range in item.error_ranges() {
+            ranges.entry(range.table).or_default().push(range);
+        }
         if item.kind == ChartKind::Scatter {
             let x = item.categories.ok_or(Error::InvalidRange)?;
             ranges.entry(x.table).or_default().push(x);
@@ -111,9 +114,9 @@ fn convert_rows(
                 .and_then(|t| t.text())
                 .ok_or(Error::InvalidXml)?;
             let text = text.trim();
-            let number = text.parse::<f64>().map_err(|_| Error::Unrepresentable)?;
-            if !number.is_finite() {
-                return Err(Error::Unrepresentable);
+            // Other texts stay, and charts take them as zero.
+            if !text.parse::<f64>().is_ok_and(f64::is_finite) {
+                continue;
             }
             let kind = cell.attribute_node("t").ok_or(Error::InvalidXml)?;
             edits.replace(kind.range_value(), "n".into());

@@ -29,6 +29,13 @@ pub(super) struct BoundAxis {
     axis: Axis,
 }
 
+impl BoundAxis {
+    /// An axis without a partner, whose crossing says nothing.
+    pub fn alone(self) -> Axis {
+        self.axis
+    }
+}
+
 fn scalar(value: Option<f64>) -> Result<Option<Scalar>> {
     value
         .map(|v| Scalar::new(v).map_err(|_| Error::InvalidXml))
@@ -101,6 +108,7 @@ pub(super) fn read(
         "catAx" => "catAx",
         "valAx" => "valAx",
         "dateAx" => "dateAx",
+        "serAx" => "serAx",
         _ => return Err(scope.refuse(node)),
     };
     let mut fields = scope.chart(node);

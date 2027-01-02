@@ -147,6 +147,12 @@ fn cross_sheet_formulas_and_scoped_names_follow_copies_and_a_renamed_target() ->
         );
         let undone = doc.undo(edited.version())?;
         let restored = reopen(&loaded, &undone, format)?;
+        // Excel files keep a formula as it was typed, OpenDocument files write it in their own notation.
+        let sheet = if matches!(format, FileFormat::Xlsx(_)) {
+            "'Sheet1'"
+        } else {
+            "Sheet1"
+        };
         let model = restored.model();
         assert_eq!(
             model.sheet(model.order()[0]).unwrap().visibility,
@@ -154,11 +160,11 @@ fn cross_sheet_formulas_and_scoped_names_follow_copies_and_a_renamed_target() ->
         );
         assert_eq!(
             model.defined_name(None, "ABC").unwrap().formula,
-            "='Sheet1'!$A$1"
+            format!("={sheet}!$A$1")
         );
         assert_eq!(
             workbook::table(model, model.order()[2])?.formula(1, 0),
-            Some("='Sheet1'!$A$1+ABC")
+            Some(format!("={sheet}!$A$1+ABC").as_str())
         );
     }
     Ok(())
@@ -410,7 +416,7 @@ fn a_protected_sheet_keeps_hidden_formulas_from_every_reader() -> Result<()> {
             Ok(doc.publish_calculation(round, results)?)
         };
         let paste = |base: &Snapshot| -> Result<Vec<_>> {
-            let (next, _) = place(base, other, 0)?;
+            let next = place(base, other, 0)?.snapshot;
             let table = workbook::table(next.model(), other)?;
             Ok((1..3).map(|row| table.value(row, 0)).collect())
         };

@@ -109,6 +109,17 @@ fn columns(node: Node<'_, '_>, width: u32, remaining: &mut usize) -> Result<Vec<
     Ok(result)
 }
 
+/// The columns of this width and whether a line separates them.
+pub(super) fn read_columns(
+    node: Node<'_, '_>,
+    width: u32,
+    remaining: &mut usize,
+) -> Result<(Vec<Column>, bool)> {
+    let line = child(node, STYLE, "column-sep")?
+        .is_some_and(|c| c.attribute((STYLE, "style")) != Some("none"));
+    Ok((columns(node, width, remaining)?, line))
+}
+
 pub(super) fn read(layout: Node<'_, '_>, remaining: &mut usize) -> Result<Section> {
     let mut section = Section::default();
     let page = &mut section.page;
@@ -152,14 +163,12 @@ pub(super) fn read(layout: Node<'_, '_>, remaining: &mut usize) -> Result<Sectio
     };
     if let Some(cols) = child(props, STYLE, "columns")? {
         let (width, _) = page.content_size()?;
-        section.columns = columns(cols, width, remaining)?;
-        section.separator = child(cols, STYLE, "column-sep")?
-            .is_some_and(|c| c.attribute((STYLE, "style")) != Some("none"));
+        (section.columns, section.separator) = read_columns(cols, width, remaining)?;
     }
     Ok(section)
 }
 
-fn column_xml(section: &Section) -> Result<String> {
+pub(super) fn column_xml(section: &Section) -> Result<String> {
     let count = section.columns.len();
     if count == 0 && !section.separator {
         return Ok(String::new());

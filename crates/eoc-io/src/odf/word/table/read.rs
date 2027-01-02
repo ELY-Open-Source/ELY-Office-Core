@@ -139,6 +139,7 @@ fn axes<'a, 'i>(node: Node<'a, 'i>, catalog: &Catalog<'_, '_>) -> Result<Axes<'a
     }
     layout.alignment = style.align;
     layout.indent = style.indent;
+    layout.right_to_left = style.right_to_left;
     if let Some(n) = style.width
         && u64::from(n) != layout.widths.iter().copied().map(u64::from).sum::<u64>()
     {
@@ -192,6 +193,88 @@ struct Slot<'f> {
     cell: Option<Cell>,
     layout: CellLayout,
     fonts: text::WordFontRanges<'f>,
+}
+
+/// The cells of a table whose content is read as blocks, in reading order.
+pub(super) type Places<'a, 'i> = Vec<((u32, u32), Node<'a, 'i>)>;
+
+/// The grid and the looks of a table, and the cells with their content still to be read.
+pub(super) fn frame<'a, 'i>(
+    node: Node<'a, 'i>,
+    catalog: &Catalog<'_, '_>,
+    budget: &mut usize,
+) -> Result<(Table, Places<'a, 'i>)> {
+    attributes(node, &["name", "style-name"])?;
+    let Axes {
+        columns,
+        rows,
+        height,
+        mut layout,
+    } = axes(node, catalog)?;
+    let width = columns.len() as u32;
+    grid(height, width, budget)?;
+    let mut table = Table::new(height, width)?;
+    let mut occupied = vec![0; columns.len()];
+    let mut places = Vec::new();
+    for (span, row) in rows {
+        let props = catalog
+            .values("table-row", row.attribute((TABLE, "style-name")))?
+            .row;
+        let row_style = row.attribute((TABLE, "default-cell-style-name"));
+        for r in span.clone() {
+            if props != RowLayout::default() {
+                charge(budget, size_of::<RowLayout>(), 1)?;
+                layout.rows.insert(r, props);
+            }
+            let mut next = 0;
+            for cell in row.children().filter(Node::is_element) {
+                let across = extent(cell, COL_REPEAT, &mut next, COLUMNS)?;
+                if cell.has_tag_name((TABLE, "covered-table-cell")) {
+                    if across.clone().any(|c| occupied[c as usize] <= r) {
+                        return Err(Error::InvalidXml);
+                    }
+                    continue;
+                }
+                attributes(cell, &[COL_REPEAT, COL_SPAN, ROW_SPAN, "style-name"])?;
+                if (across.len() > 1 || span.len() > 1) && cell.first_element_child().is_some() {
+                    return Err(Error::Unsupported);
+                }
+                for c in across {
+                    let name = cell.attribute((TABLE, "style-name")).or(row_style);
+                    let name = name.or(columns[c as usize]);
+                    charge(budget, size_of::<CellLayout>(), 1)?;
+                    layout
+                        .cells
+                        .insert((r, c), catalog.values("table-cell", name)?.cell);
+                    let value = Cell {
+                        row_span: positive(cell, ROW_SPAN)?,
+                        column_span: positive(cell, COL_SPAN)?,
+                        ..Cell::default()
+                    };
+                    let bottom = r.checked_add(value.row_span).filter(|&n| n <= height);
+                    let right = c.checked_add(value.column_span).filter(|&n| n <= width);
+                    let (Some(bottom), Some(right)) = (bottom, right) else {
+                        return Err(Error::InvalidXml);
+                    };
+                    let taken = &mut occupied[c as usize..right as usize];
+                    if taken.iter().any(|&n| n > r) {
+                        return Err(Error::InvalidXml);
+                    }
+                    taken.fill(bottom);
+                    if value != Cell::default() {
+                        table.set(r, c, value)?;
+                    }
+                    places.try_reserve(1).map_err(|_| Error::Limit)?;
+                    places.push(((r, c), cell));
+                }
+            }
+            if next != width {
+                return Err(Error::Unsupported);
+            }
+        }
+    }
+    table.set_document_layout(layout)?;
+    Ok((table, places))
 }
 
 fn slot<'f>(

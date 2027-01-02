@@ -1,0 +1,233 @@
+General	G
+0	F0
+0.00	F2
+0.0	F1
+0.000	F3
+0.0000000000	F10
+0.00000000000000000000	F15
+#	F0
+#.##	F2
+#.0	F1
+?0	F0
+#,##0	,0
+#,##0.00	,2
+#,##0.0000	,4
+#,##0,	,0
+#,##0.0,,	,1
+0,	F0
+0%	P0
+0.00%	P2
+0.0%	P1
+#,##0%	P0
+%0	P0
+0.00E+00	S2
+0E+00	S0
+##0.0E+0	S1
+0.0E-0	S1
+# ?/?	G
+# ??/??	G
+?/?	G
+# ?/8	G
+$#,##0_);($#,##0)	C0
+$#,##0_);[Red]($#,##0)	C0-
+$#,##0.00_);($#,##0.00)	C2
+$#,##0.00_);[Red]($#,##0.00)	C2-
+$0	C0
+$0.00	C2
+0 $	C0
+0 €	F0
+€#,##0	,0
+€#,##0.00	,2
+[$€-407]#,##0.00	,2
+#,##0.00 [$€-407]	,2
+[$USD] 0.00	F2
+[$-409]0.00	F2
+¥#,##0	,0
+£0.00	F2
+#,##0_);(#,##0)	,0
+#,##0_);[Red](#,##0)	,0-
+#,##0.00_);(#,##0.00)	,2
+#,##0.00_);[Red](#,##0.00)	,2-
+0;-0	F0
+0;(0)	F0
+(0)	F0()
+(0);0	F0()
+0_);(0)	F0
+0;[Red]-0	F0-
+0;[Blue]0	F0-
+[Red]0	F0
+[Red]0;0	F0-
+[Red]0;[Blue]0	F0-
+0;0;[Red]0	F0
+[>5]0;[Red]0	F0-
+_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)	,2
+_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)	C2
+m/d/yyyy	D4
+m/d/yy	D4
+mm/dd/yy	D4
+d/m/yy	D1
+yyyy-mm-dd	G
+yyyy/m/d	G
+yy/m/d	G
+m/d/yyyy h:mm	D4
+m/d/yy h:mm	D4
+d-mmm-yy	D1
+dd-mmm-yy	D1
+d-mmm-yyyy	D1
+d mmm yy	D1
+mmm-d-yy	D4
+d-mmm	D2
+dd-mmm	D2
+mmm d	D5
+mmm-yy	D3
+mmm yyyy	D3
+mmmm-yy	D3
+mmmm	G
+mmm	G
+m/d	D5
+mm/dd	D5
+d/m	D2
+m/yy	D3
+yyyy	G
+yy	G
+d	G
+m	G
+dddd	G
+ddd	G
+dddd, mmmm d, yyyy	D2
+[$-409]d-mmm-yy	G
+[$-F800]dddd, mmmm dd, yyyy	G
+h:mm AM/PM	D7
+h:mm:ss AM/PM	D6
+h:mm	D9
+h:mm:ss	D8
+hh:mm	D9
+hh:mm:ss	D8
+h	G
+h AM/PM	G
+mm:ss	G
+mm:ss.0	G
+[h]:mm:ss	G
+[h]:mm	G
+[mm]:ss	G
+ss	G
+s	G
+[$-F400]h:mm:ss AM/PM	G
+@	G
+"abc"	G
+"abc"0	F0
+0"abc"	F0
+0;"abc"	F0
+General;General	G
+General" x"	G
+;;;	H
+0;;	F0
+\$0	F0
+0 "%"	F0
+0\%	F0
+$0%	C0
+$#,##0%	C0
+$0.00E+00	C2
+0.00;[Red]0.00%	F2-
+0%;0	P0
+0;0%	F0
+#,##0;(0)	,0
+0;0;0;@	F0
+yyyy"年"m"月"d"日"	G
+m"月"d"日"	D5
+h"时"mm"分"	D9
+000-00-0000	F0
+00000	F0
+0.0?	F2
+0.??	F2
+0.##	F2
+#,###.##	,2
+#,###	,0
+0,000	,0
+0,000.0	,1
+$ 0	C0
+-0	F0
+-$0	C0
++0	F0
+0.00 "x" 0	F3
+General;[Red]-General	G-
+(General)	G()
+m/d/yy;[Red]0	D4-
+[Red]m/d/yy	D4
+[Red]General	G
+d-mmm h:mm	D2
+h:mm m/d	D9
+h:mm d/m/yy	D9
+0.00;0 "("	F2
+0)	F0
+"("0	F0
+[$$-409]#,##0.00	,2
+[$$]0	F0
+[$US$-409]0	F0
+0.00E+00;[Red]0	S2-
+# ?/?;[Red]0	G-
+# ?/?;(0)	G
+(# ?/?)	G()
+dddd m/d/yy	D2
+m/d/yy;@	D4
+[Blue][>3]0.0;General	F1
+#,##0.00;;	,2
+0;;;[Red]@	F0
+;0;	G
+;;	H
+"x";0	G
+e/m/d	G
+[DBNum1]0	F0
+0*-	F0
+*-0	F0
+_-0	F0
+_(0_)	F0
+m/d/yy "("	D4
+$#,##0.00;[Red]-$#,##0.00	C2-
+[Red](0)	F0()
+($0);[Red]0	C0-()
+mmm d, yyyy	D4
+mmmm d, yyyy	D4
+mmm d, yyyy h:mm AM/PM	D4
+dd/mm/yyyy	D1
+dd.mm.yyyy	D1
+d. mmmm yyyy	D1
+mm-yy	D3
+mm-dd	D5
+dddd, d mmmm yyyy	G
+ddd d/m	G
+m d yy d	D4
+d yy m	G
+yy m	G
+h:mm:ss.0	D8
+h:mm:ss.00 AM/PM	D6
+h:mm A/P	D7
+hh:mm;@	D9
+[h]:mm;@	G
+h-mm	D9
+h:ss	G
+m:ss	G
+d h:mm	G
+m h	G
+yyyy h:mm	G
+0.0.0	F2
+0.0,	F1
+#,##0.00%	P2
+0.00%;[Red]0	P2-
+0%%	P0
+#,##0.00E+00	S2
+$# ?/?	C1
+"USD" 0.00	F2
+0.00 $	C2
+0.00\$	F2
+"a$"0	F0
+'0	F0
+~0	F0
+"0"0	F0
+0"."0	F0
+0\.0	F0
+?.?	F1
+.0	F1
+.	F0
+0.	F0
+#.	F0

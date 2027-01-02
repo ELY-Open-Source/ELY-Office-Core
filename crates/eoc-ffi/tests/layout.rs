@@ -112,6 +112,12 @@ fn rust_layout() -> BTreeSet<String> {
         eoc_worker_options { size, version, program, program_length, directory, directory_length, app, reserved }
         eoc_worker_info { size, version, process_id, running }
         eoc_worker_state { size, version, document, revision, object_count }
+        eoc_worker_file_options { size, version, path, path_length, credential, credential_length }
+        eoc_worker_document_info {
+            size, version, document, revision, saved_revision, modified, read_only, has_file, recovered,
+            unsettled, reserved,
+        }
+        eoc_worker_lost { size, version, branch, document, path, status, reserved }
     }
 }
 

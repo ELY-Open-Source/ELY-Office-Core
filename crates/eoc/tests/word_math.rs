@@ -337,13 +337,8 @@ fn only_the_permitted_formula_outside_locked_content_can_change() -> Result<()> 
             Capability::ReadOnly
         );
         let removing = doc.edit(changed.version(), |tx| tx.remove(allowed).map(drop));
-        assert!(matches!(
-            removing,
-            Err(ModelError::Restricted {
-                reason: DiagnosticKind::ProtectedStructure,
-                ..
-            })
-        ));
+        // The equation belongs to the text of its paragraph, which is protected.
+        assert_eq!(removing.err(), Some(denied(owner)));
     }
     Ok(())
 }
@@ -508,5 +503,77 @@ fn the_font_settings_of_word_are_reported_and_stay_when_the_equation_changes() -
     let (old, new) = (main_xml(&bytes)?, main_xml(&saved)?);
     assert_eq!(new, old.replace("<q:t>2</q:t>", "<q:t>3</q:t>"));
     reopen(&saved, Transitional, &after)?;
+    Ok(())
+}
+
+/// Word gives its paragraphs attributes, so an equation never was a block of its own there.
+#[test]
+fn an_equation_keeps_its_place_in_the_text_when_the_text_and_the_document_change() -> Result<()> {
+    let body = format!(
+        r#"<w:p w:rsidR="002640FD"><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">ab </w:t></w:r>{FRACTION}<w:r><w:t xml:space="preserve"> cd</w:t></w:r></w:p>"#
+    );
+    let bytes = fixture(Transitional, &body, false)?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let document = session.document(id)?;
+    let first = document.snapshot()?;
+    let &[paragraph, equation] = first.model().order() else {
+        panic!("{:?}", first.model().order());
+    };
+    assert_eq!(
+        first.model().object(paragraph)?,
+        &Object::Paragraph("ab  cd".into())
+    );
+    assert_eq!(
+        first.model().picture_anchor(equation)?,
+        Some((paragraph, 3))
+    );
+    assert_eq!(
+        main_xml(&session.encode(&first, SaveTarget::NewFile)?)?,
+        main_xml(&bytes)?
+    );
+
+    let typed = document.edit(first.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(paragraph), &[(0..1, "xyz")])
+    })?;
+    assert_eq!(
+        typed.model().picture_anchor(equation)?,
+        Some((paragraph, 5))
+    );
+    let saved = session.encode(&typed, SaveTarget::NewFile)?;
+    let again = reopen(&saved, Transitional, &typed)?;
+    let &[owner, moved] = again.model().order() else {
+        panic!("{:?}", again.model().order());
+    };
+    assert_eq!(again.model().picture_anchor(moved)?, Some((owner, 5)));
+
+    let changed = document.edit(typed.version(), |tx| {
+        tx.replace_equation_part(equation, &[1], atom("9"))
+    })?;
+    assert_eq!(
+        changed.model().picture_anchor(equation)?,
+        Some((paragraph, 5))
+    );
+    let typed = document.undo(changed.version())?;
+
+    // A new one in the middle of a run divides the run and keeps its look on both sides.
+    let inserted = document.edit(typed.version(), |tx| {
+        let new = tx.insert(Object::Equation(atom("7")))?;
+        tx.move_block(new, eoc::model::Place::Body(1))?;
+        tx.set_picture_anchor(new, paragraph, 2)
+    })?;
+    let saved = session.encode(&inserted, SaveTarget::NewFile)?;
+    let again = reopen(&saved, Transitional, &inserted)?;
+    let places: Vec<_> = again.model().order()[1..]
+        .iter()
+        .map(|&id| {
+            again
+                .model()
+                .picture_anchor(id)
+                .map(|a| a.map(|(_, at)| at))
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    assert_eq!(places, [Some(2), Some(5)]);
+    assert_eq!(main_xml(&saved)?.matches("<w:b/>").count(), 2);
     Ok(())
 }

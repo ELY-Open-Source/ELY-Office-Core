@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{Alignment, Object, ObjectId, ReferenceKind, Section, SectionBreak, Shared};
 
-use super::{OutputPage, Pager, PaginationError, Result, columns::Begins, emu, runs::Content};
+use super::{
+    OutputPage, Pager, PaginationError, Result, columns::Begins, emu, runs::Content,
+    spacing::Previous,
+};
 use crate::pages::{Sections, Value, page_details, value};
 use crate::{PageContext, PageText, page_layout};
 
@@ -110,13 +113,17 @@ impl Pager<'_> {
             }
         }
         self.balance = None;
-        // The spacing of the paragraphs around it goes on over a continuous break.
-        let previous = self.previous.filter(|_| {
-            share
-                && !next_column
-                && self.model.has_word_settings()
-                && self.layout.columns.len() == 1
-        });
+        // The spacing around a continuous break is that between two paragraphs. Behind columns it counts
+        // from the one that reaches furthest down.
+        let joined = share && !next_column && self.model.has_word_settings();
+        let after = self.region.spaced.max(occupied) - occupied;
+        let previous = match self.previous.filter(|_| joined) {
+            Some(previous) => Some(Previous { after, ..previous }),
+            None => (joined && after > 0).then(|| Previous {
+                after,
+                ..Previous::default()
+            }),
+        };
         if !share {
             let odd = (self.pages.len() + 1) % 2 == 1;
             if section.start == SectionBreak::OddPage && !odd
@@ -139,6 +146,17 @@ impl Pager<'_> {
             if !next_column {
                 self.begin_region(occupied, 0);
                 self.previous = previous;
+                if joined && self.layout.columns.len() > 1 {
+                    // All columns begin below that spacing, and the first one takes it from its paragraph.
+                    let end = emu(self.layout.body_y.end);
+                    // Spacing that the two paragraphs leave out between them moves no column.
+                    let style = self.model.object_style(id)?;
+                    let left_out = |p: &Previous| p.contextual && p.style == style;
+                    let after = previous.filter(|p| !left_out(p)).map_or(0, |p| p.after);
+                    self.region.top = self.region.top.saturating_add(after).min(end);
+                    self.region.used = self.region.top;
+                    self.region.spaced = self.region.top;
+                }
             }
         } else {
             self.new_page()?;

@@ -311,6 +311,7 @@ fn slide_selection_keeps_physical_numbers_and_drops_other_pages_from_images_and_
         assert_eq!(pixel(&image, 40, 20), BLUE);
     }
     let pdf = set.pdf(&mut || false).unwrap();
+    let pdf = plain::plain(&pdf);
     let pdf = String::from_utf8_lossy(&pdf);
     assert_eq!(pdf.matches("/Type /Page ").count(), 2);
     let mut calls = 0;

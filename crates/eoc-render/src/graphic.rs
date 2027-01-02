@@ -31,6 +31,7 @@ mod shadow;
 mod surface;
 mod text;
 pub(crate) use text::Outline;
+pub use text::{ColorGlyph, color_glyph};
 pub use text::{
     GlyphCanvas, LineRules, PositionedSlideLine, SlideTextInk, SlideTextLine, TextRule,
     layout_slide_text, styled_ranges, text_rules, text_style,
@@ -617,48 +618,55 @@ impl<'a> Builder<'a> {
         } else {
             (Vec::new(), Vec::new())
         };
+        let form = match (&style.form, shape) {
+            (Some(form), Shape::TextBox(_)) if slide => {
+                let size = [bounds.right - bounds.left, bounds.bottom - bounds.top];
+                let layout = form.layout(size.map(|v| v.round() as u64));
+                Some(layout.ok_or(RenderError::InvalidGeometry)?)
+            }
+            _ => None,
+        };
         let mut area = bounds;
         let mut source = None;
         if slide {
-            match shape {
-                Shape::Path(path) => {
-                    if let Some([l, t, r, b]) = path.hull() {
-                        area = union(
-                            area,
-                            Rect {
-                                left: bounds.left + l as f64,
-                                top: bounds.top + t as f64,
-                                right: bounds.left + r as f64,
-                                bottom: bounds.top + b as f64,
-                            },
-                        );
-                    }
+            let reached = match shape {
+                Shape::Path(path) => path.hull(),
+                _ => form.as_ref().and_then(|form| form.outline().hull()),
+            };
+            if let Some([l, t, r, b]) = reached {
+                area = union(
+                    area,
+                    Rect {
+                        left: bounds.left + l as f64,
+                        top: bounds.top + t as f64,
+                        right: bounds.left + r as f64,
+                        bottom: bounds.top + b as f64,
+                    },
+                );
+            }
+            if let Shape::Group(_) = shape {
+                let space = self.model.group_space(id)?;
+                let inner = Rect::from_emu(
+                    space.left_emu,
+                    space.top_emu,
+                    space.width_emu,
+                    space.height_emu,
+                )?;
+                let sx = (bounds.right - bounds.left) / (inner.right - inner.left);
+                let sy = (bounds.bottom - bounds.top) / (inner.bottom - inner.top);
+                for (command, _) in children.iter().filter(|(c, _)| c.rgba[3] != 0) {
+                    let r = command.rotated_bounds();
+                    area = union(
+                        area,
+                        Rect {
+                            left: bounds.left + (r.left - inner.left) * sx,
+                            top: bounds.top + (r.top - inner.top) * sy,
+                            right: bounds.left + (r.right - inner.left) * sx,
+                            bottom: bounds.top + (r.bottom - inner.top) * sy,
+                        },
+                    );
                 }
-                Shape::Group(_) => {
-                    let space = self.model.group_space(id)?;
-                    let inner = Rect::from_emu(
-                        space.left_emu,
-                        space.top_emu,
-                        space.width_emu,
-                        space.height_emu,
-                    )?;
-                    let sx = (bounds.right - bounds.left) / (inner.right - inner.left);
-                    let sy = (bounds.bottom - bounds.top) / (inner.bottom - inner.top);
-                    for (command, _) in children.iter().filter(|(c, _)| c.rgba[3] != 0) {
-                        let r = command.rotated_bounds();
-                        area = union(
-                            area,
-                            Rect {
-                                left: bounds.left + (r.left - inner.left) * sx,
-                                top: bounds.top + (r.top - inner.top) * sy,
-                                right: bounds.left + (r.right - inner.left) * sx,
-                                bottom: bounds.top + (r.bottom - inner.top) * sy,
-                            },
-                        );
-                    }
-                    source = Some(inner);
-                }
-                _ => {}
+                source = Some(inner);
             }
             if let Some((size, rows)) = &rows {
                 for [x, y] in rows.iter().filter_map(|row| row.corners(*size)).flatten() {
@@ -674,7 +682,7 @@ impl<'a> Builder<'a> {
             }
             if let Some(stroke) = style.stroke.filter(|_| !edge) {
                 // Mitred path joins reach up to four half widths.
-                let joins = if matches!(shape, Shape::Path(_)) {
+                let joins = if matches!(shape, Shape::Path(_)) || form.is_some() {
                     4.
                 } else {
                     1.
@@ -699,7 +707,18 @@ impl<'a> Builder<'a> {
         };
         let [r, g, b, _] = rgba;
         let base = [r, g, b, 255];
-        if part.paints_body()
+        if let Some(form) = form.as_ref().filter(|_| part.paints_body()) {
+            for piece in &form.parts {
+                let shape = Shape::Path(piece.path.clone());
+                let fill = style.fill.as_ref().and_then(|fill| piece.shade.apply(fill));
+                if fill.is_some() {
+                    paths::fill(&mut canvas, &shape, fill.as_ref(), unit, base, on_slide)?;
+                }
+                if let Some(stroke) = style.stroke.filter(|_| piece.stroked) {
+                    paths::outline(&mut canvas, &shape, unit, stroke)?;
+                }
+            }
+        } else if part.paints_body()
             && style.fill.is_some()
             && matches!(
                 shape,
@@ -787,6 +806,7 @@ impl<'a> Builder<'a> {
         }
         if part.paints_body()
             && !edge
+            && form.is_none()
             && let Some(stroke) = style.stroke
         {
             paths::outline(&mut canvas, shape, unit, stroke)?;

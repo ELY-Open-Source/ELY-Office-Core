@@ -16,6 +16,7 @@ pub(crate) use references::Lists;
 mod review;
 mod runs;
 mod sections;
+pub(crate) use sections::{RunningText, running_texts};
 mod table;
 mod undrawn;
 mod unread;
@@ -70,12 +71,24 @@ pub(crate) fn read(
     )?;
     let table_styles = table::Styles::new(sheet.as_ref().map(|d| d.root_element()), book.class)?
         .with_theme(model.theme());
+    let (table_margins, table_indent) = table_styles.defaults(remaining)?;
+    if table_margins != [None; 4] || table_indent.is_some() {
+        let mut settings = model.word_settings().clone();
+        (settings.table_margins, settings.table_indent) = (table_margins, table_indent);
+        model.set_word_settings(settings)?;
+    }
     let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w, theme_faces);
     model.set_default_fonts(fonts.default_fonts(w)?);
+    if let Some(family) = fonts.default_asian() {
+        let mut settings = model.word_settings().clone();
+        settings.default_asian_font = Some(family.to_owned());
+        model.set_word_settings(settings)?;
+    }
+    let undrawn = undrawn::Reader::new(book, sheet.as_ref().map(|doc| doc.root_element()))?;
     let mut total: usize = 0;
     let mut paragraph_index = 0;
     let mut refs = references::Reader::default();
-    refs.separators(book, model, remaining)?;
+    refs.separators(book, model, remaining, range.start == 0)?;
     let mut review = review::Reader::new(default);
     let mut paragraphs = Vec::new();
     // Paragraphs of the body alone, which the sections are counted by.
@@ -193,6 +206,10 @@ pub(crate) fn read(
                     }
                     Inline::Equation(node, value, look) => {
                         let id = append(model, cell, Object::Equation(value.clone()))?;
+                        if let Some((paragraph, segments)) = &owner {
+                            let byte = picture::byte_at(segments, *node);
+                            model.set_picture_anchor(id, *paragraph, byte)?;
+                        }
                         index.object(model, *node, w, id)?;
                         if let Some(look) = look {
                             index.option(model, *look, id)?;
@@ -217,6 +234,7 @@ pub(crate) fn read(
                 index.paragraph(book, model, p, id, &objects)?;
                 undrawn::paragraph(model, &main, p, w, (id, cell.is_some()))?;
                 unread.paragraph(model, p, w, id, &objects)?;
+                undrawn.read(model, &main, p, w, Some(id))?;
                 fonts.record(model, id, p, &segments, w)?;
             }
             paragraph_index += 1;
@@ -239,6 +257,9 @@ pub(crate) fn read(
         sheet.as_ref().map(|doc| doc.root_element()),
     )?;
     sections::read(book, body, w, &bodies, model)?;
+    if range.start == 0 {
+        undrawn.around(book, model)?;
+    }
     // One batch names what the styles of the whole body state.
     if range.contains(&0)
         && let Some(sheet) = &sheet
@@ -357,13 +378,36 @@ pub(crate) fn blocks<'a, 'i>(
     })
 }
 
-pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
+/// Changed formats of paragraphs whose text is only written together with their marks.
+#[derive(Default)]
+pub(crate) struct Late {
+    units: Vec<ObjectId>,
+    formats: BTreeMap<ObjectId, properties::Difference>,
+}
+
+impl Late {
+    fn write(&self, book: &Opc<'_>, after: &Model, out: &mut Parts) -> Result<()> {
+        if self.formats.is_empty() {
+            return Ok(());
+        }
+        let text = out.text(book.main)?;
+        let text = properties::write_changed(text, book.class, after, &self.units, &self.formats)?;
+        out.set(book.main, text)
+    }
+}
+
+pub(crate) fn write(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+) -> Result<Late> {
     let original = book.xml(book.main)?;
-    let updated = encode(book, before, after, out)?;
+    let (updated, late) = encode(book, before, after, out)?;
     if updated != original {
         out.set(book.main, updated)?;
     }
-    Ok(())
+    Ok(late)
 }
 
 pub(crate) fn paragraph_ids(
@@ -438,11 +482,13 @@ pub(crate) fn write_structure(
     book: &Opc<'_>,
     before: &Model,
     after: &Model,
+    late: &Late,
     out: &mut Parts,
 ) -> Result<()> {
     let initial = out.clone();
     references::write(book, before, after, out)?;
     references::drop_notes(book, before, after, out)?;
+    late.write(book, after, out)?;
     review::write(book, before, after, out)?;
     theme::write(book, before, after, out)?;
     styles::write(book, before, after, out)?;
@@ -991,7 +1037,12 @@ fn anchored(p: Node<'_, '_>, w: &str) -> bool {
     })
 }
 
-fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<String> {
+fn encode(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+) -> Result<(String, Late)> {
     let source = book.xml(book.main)?;
     let class = book.class;
     let doc = xml::parse(source)?;
@@ -1017,6 +1068,7 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
         new: containers(after, &layout.target),
         pictures: picture::Writer::new(book, out, before, after, doc.root_element()),
         formats: BTreeMap::new(),
+        late: BTreeMap::new(),
     };
     let terminal = xml::children(body).find(|n| n.has_tag_name((w, "sectPr")));
     let mut edits = Edits::default();
@@ -1024,6 +1076,7 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
     let Encoder {
         mut pictures,
         formats,
+        late,
         ..
     } = encoder;
     let text = edits.apply(source)?;
@@ -1032,7 +1085,12 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
     } else {
         text
     };
-    pictures.write_anchors(&layout, text)
+    let text = pictures.write_anchors(&layout, text)?;
+    let late = Late {
+        units: layout.target,
+        formats: late,
+    };
+    Ok((text, late))
 }
 
 /// Blocks by the cell that holds them. None stands for the body.
@@ -1083,6 +1141,7 @@ struct Encoder<'e, 'a, 'i, 'b> {
     new: Containers,
     pictures: picture::Writer<'e, 'b>,
     formats: BTreeMap<ObjectId, properties::Difference>,
+    late: BTreeMap<ObjectId, properties::Difference>,
 }
 
 type Origin<'a, 'i> = Option<(ObjectId, Node<'a, 'i>)>;
@@ -1190,7 +1249,8 @@ impl<'a, 'i> Encoder<'_, 'a, 'i, '_> {
         }
         self.pictures
             .paragraph(self.layout, source_id, node, &mut local)?;
-        if references::defer(before, source_id, node, w)? {
+        if references::defer((before, source_id), (after, id), node, w)? {
+            self.late.extend(self.formats.remove_entry(&id));
             return local.apply_node(node);
         }
         if original == value && ranges.is_none_or(|runs| runs.iter().all(|(a, b)| a == b)) {
@@ -1300,6 +1360,7 @@ mod tests {
             after.model(),
             &mut parts.clone(),
         )
+        .map(|(text, _)| text)
     }
 
     fn check(source: &str, class: Conformance, values: &[&str]) -> Result<()> {
@@ -1559,7 +1620,12 @@ mod tests {
                 d.kind == DiagnosticKind::UnsupportedObject && d.location.object() == Some(line)
             }));
             assert_eq!(ids.len(), 3);
-            assert_eq!(model.capability(ids[0])?, Preserve);
+            // A field that is not understood is kept, and the text beside it stays open.
+            assert_eq!(model.capability(ids[0])?, Editable);
+            let field = &model.paragraph_properties(ids[0])?.references;
+            assert!(
+                matches!(field.as_slice(), [whole] if whole.is_opaque() && whole.bytes == (0..1))
+            );
             assert_eq!(model.capability(ids[1])?, Preserve);
             assert_eq!(model.capability(ids[2])?, Editable);
             assert!(model.diagnostics().any(|d|d.kind==DiagnosticKind::UnsupportedObject &&

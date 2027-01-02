@@ -31,7 +31,7 @@ mod roundtrip;
 
 pub(crate) const PRESENTATION: &str = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
 const ANIM: &str = "urn:oasis:names:tc:opendocument:xmlns:animation:1.0";
-const DR3D: &str = "urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0";
+pub(crate) const DR3D: &str = "urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0";
 const EMU_PER_CM: i128 = 360_000;
 
 pub(super) fn blank() -> &'static str {

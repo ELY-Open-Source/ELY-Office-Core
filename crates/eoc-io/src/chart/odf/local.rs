@@ -633,6 +633,7 @@ impl Source<'_, '_> {
             self.plot
                 .children()
                 .filter(|n| n.has_tag_name((CHART, "axis")))
+                .filter(|n| n.attribute((CHART, "dimension")) != Some("z"))
         };
         let shared = axes()
             .filter(|n| n.attribute((CHART, "dimension")) == Some("x"))
@@ -819,11 +820,12 @@ pub(crate) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result
     if expected != old && expected.series.len() == old.series.len() {
         let before = Plot::from_chart(&old, source.version, Error::Unsupported)?;
         let after = Plot::from_chart(&expected, source.version, Error::Unrepresentable)?;
+        let sheets = [(sheet, source.name)];
         fresh = source.restyle(
             &expected,
             before.horizontal,
-            &styles(&old, &before, source.version)?,
-            &styles(&expected, &after, source.version)?,
+            &styles(&old, &before, source.version, &sheets)?,
+            &styles(&expected, &after, source.version, &sheets)?,
             &mut edits,
         )?;
         source.patch_parts(&old, &expected, before.horizontal, &fresh, &mut edits)?;

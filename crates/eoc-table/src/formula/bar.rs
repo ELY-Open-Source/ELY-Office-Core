@@ -143,6 +143,13 @@ pub enum Parameter {
     Base,
     Exponent,
     Multiple,
+    TargetTime,
+    Timeline,
+    Seasonality,
+    FilledGaps,
+    Aggregation,
+    ConfidenceLevel,
+    StatisticType,
     XNumber,
     YNumber,
     Lowest,
@@ -250,6 +257,7 @@ pub enum Parameter {
     NewX,
     Constant,
     Details,
+    InfoType,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
