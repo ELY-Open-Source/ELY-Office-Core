@@ -112,8 +112,13 @@ fn scripts(text: &str, keys: Keys) -> impl Iterator<Item = (usize, Script)> {
 }
 
 /// Names the font of each run for its East Asian and complex letters as well, so that they keep the one they
-/// are shown in.
-pub(in crate::slide) fn keep_shown(design: &mut BoxDesign, text: &str, runs: &[TextFormat]) {
+/// are shown in. `kinds` says for which of the two.
+pub(in crate::slide) fn keep_shown(
+    design: &mut BoxDesign,
+    text: &str,
+    runs: &[TextFormat],
+    kinds: [bool; 2],
+) {
     for run in runs {
         let (Some(family), Some(part)) = (&run.format.font_family, text.get(run.bytes.clone()))
         else {
@@ -125,6 +130,7 @@ pub(in crate::slide) fn keep_shown(design: &mut BoxDesign, text: &str, runs: &[T
                 found[usize::from(slot == Slot::Complex)] = true;
             }
         }
+        found = [found[0] && kinds[0], found[1] && kinds[1]];
         if found.contains(&true) {
             let named = found.map(|found| found.then(|| BoxFont::Named(family.clone())));
             design.name_fonts(&run.bytes, &named);

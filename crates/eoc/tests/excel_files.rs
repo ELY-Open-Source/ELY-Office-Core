@@ -267,12 +267,13 @@ fn rule_cells(session: &mut Session<'_>, id: DocumentId) -> Snapshot {
             )?;
         }
         let style = ConditionalStyle {
-            fill_rgb: Some([255, 199, 206]),
+            fill: Some([255, 199, 206].into()),
             font: Format {
                 bold: Some(true),
                 color_rgb: Some([156, 0, 6]),
                 ..Format::default()
             },
+            ..ConditionalStyle::default()
         };
         for (index, (reference, condition, formulas)) in [
             ("A1:A5", Condition::Expression, &["=$A1>2"][..]),

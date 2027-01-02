@@ -22,6 +22,8 @@ use crate::{
 const DOCUMENT: &str = "PowerPoint Document";
 const CURRENT: &str = "Current User";
 const PICTURES: &str = "Pictures";
+/// The size that PowerPoint gives to every shorter stream.
+const FILLED_BYTES: usize = 4096;
 const MAX_RECORDS: usize = 1_048_576;
 type Container<'a> = CompoundFile<Cursor<&'a [u8]>>;
 
@@ -45,7 +47,7 @@ fn source(bytes: &[u8]) -> Result<(Container<'_>, Vec<u8>, usize)> {
         return Err(Error::Limit);
     }
     let mut file = CompoundFile::open(Cursor::new(bytes)).map_err(|_| Error::InvalidPackage)?;
-    let edit = records::current(&stream(&mut file, CURRENT, 1024)?)?;
+    let edit = records::current(&stream(&mut file, CURRENT, FILLED_BYTES)?)?;
     let document = stream(&mut file, DOCUMENT, MAX_EXPANDED_BYTES)?;
     Ok((file, document, edit))
 }

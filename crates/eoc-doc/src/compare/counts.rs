@@ -102,7 +102,7 @@ pub fn statistics(
     };
     let model = snapshot.model();
     let mut nested = HashMap::new();
-    for id in model.walk() {
+    for id in model.walk_text() {
         tasks::checkpoint()?;
         match model.object(id)? {
             Object::Paragraph(text) => {

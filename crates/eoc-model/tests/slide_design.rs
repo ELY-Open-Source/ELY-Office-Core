@@ -651,6 +651,17 @@ fn an_east_asian_font_of_an_edit_holds_for_its_letters_alone() -> Result<(), Mod
     })?;
     let expected = ["2", "FangSong", "FangSong", "Hans", "Arial", "2"];
     assert_eq!(families(wider.model(), id)?, expected);
+    // Equal neighbours are one run, as in a file that is read back.
+    let joined = doc.edit(wider.version(), |tx| {
+        tx.set_east_asian_font(id, 1..4, "KaiTi".into())?;
+        tx.set_east_asian_font(id, 4..7, "KaiTi".into())
+    })?;
+    let runs = &joined.model().box_design(id)?.unwrap().theme_runs;
+    assert_eq!(
+        runs.iter().map(|run| run.bytes.clone()).collect::<Vec<_>>(),
+        [1..7]
+    );
+    let wider = doc.undo(joined.version())?;
     let undone = doc.undo(wider.version())?;
     assert_eq!(families(undone.model(), id)?[1..3], ["KaiTi", "Hans"]);
     Ok(())

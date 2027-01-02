@@ -226,7 +226,7 @@ pub(super) struct Page<'a, 'outlines, 'images> {
     pub model: Option<&'a mut Model>,
     pub inherited: [Option<&'a Anchors>; 2],
     pub palette: Option<&'a Palette>,
-    pub fonts: &'a [String],
+    pub fonts: &'a [text::Face],
     pub images: &'a mut Images<'images>,
     pub outlines: &'a mut [Body<'outlines>],
     pub clicks: &'a mut Vec<(usize, Click)>,
@@ -409,8 +409,7 @@ impl Page<'_, '_, '_> {
             if design != BoxDesign::default() {
                 model.set_box_design(id, design)?;
             }
-            // These files name one font for all letters of a run.
-            model.keep_shown_fonts(id, &formats)?;
+            model.keep_complex_fonts(id, &formats)?;
         }
         Ok(Some(id))
     }

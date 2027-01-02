@@ -64,7 +64,7 @@ fn definition(
         info.flow = flow::read_style(pr, w, model.theme())?;
     }
     if let Some(pr) = direct::child(node, w, "rPr") {
-        style.format = direct::run(pr, w)?;
+        style.format = direct::usual(pr, w)?;
         if let Some(t) = model.theme() {
             info.theme_font =
                 match direct::child(pr, w, "rFonts").and_then(|r| r.attribute((w, "asciiTheme"))) {
@@ -115,7 +115,12 @@ pub(in crate::word) fn read(
     if let Some(container) = part("rPrDefault")? {
         charge(budget, container.range().len())?;
         if let Some(pr) = unique(container, w, "rPr")? {
-            settings.default_format = direct::run(pr, w)?;
+            settings.default_format = direct::usual(pr, w)?;
+            if let Some(language) =
+                direct::child(pr, w, "lang").and_then(|lang| lang.attribute((w, "eastAsia")))
+            {
+                settings.default_asian_language = Some(language.to_owned());
+            }
         }
     }
     model.set_word_settings(settings)?;

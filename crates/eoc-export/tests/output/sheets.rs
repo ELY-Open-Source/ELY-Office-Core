@@ -167,7 +167,7 @@ fn fills_and_text_follow_the_print_scale_and_pages_are_numbered_through_the_work
                     settings: RuleSettings::Conditional(ConditionalRule {
                         condition: Condition::Expression,
                         style: ConditionalStyle {
-                            fill_rgb: Some(BLUE),
+                            fill: Some(BLUE.into()),
                             ..Default::default()
                         },
                         priority: 1,

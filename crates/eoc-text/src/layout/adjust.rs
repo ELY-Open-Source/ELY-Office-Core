@@ -1,9 +1,10 @@
 use super::{
-    Cluster, Fonts, Justification, LayoutError, LineMetrics, Paragraph, TextStyle, special,
+    Cluster, Fonts, Glyph, Justification, LayoutError, LineMetrics, Paragraph, TextStyle, special,
 };
 use crate::{
     Feature,
     breaks::{EastAsian, Hints, western},
+    face::UNEVEN_BOLD,
     shape::scale_metric,
 };
 use std::borrow::Cow;
@@ -181,16 +182,25 @@ pub(super) fn snap(fonts: &Fonts, c: &mut Cluster, p: &Paragraph) -> Result<(), 
     let (plain, exact, parts) = if p.vertical && !c.sideways {
         (c.advance, i128::from(c.advance), 1)
     } else {
-        let sum: i32 = c.glyphs.iter().map(|glyph| wide(glyph.id)).sum();
+        // A box over the letter before it takes no room.
+        let placed = |glyph: &&Glyph| glyph.id != 0 || glyph.x_advance != 0;
+        let sum: i32 = (c.glyphs.iter().filter(placed))
+            .map(|glyph| wide(glyph.id))
+            .sum();
         let bold = c.synthesis.bold;
         let strokes = (c.glyphs.iter())
             .filter(|glyph| bold && glyph.x_advance > 0)
             .count() as i64;
         let stroke = fonts.info(c.font)?.unit(c.x_size_emu)?;
+        let [part, whole] = if bold && fonts.info(c.font)?.uneven {
+            UNEVEN_BOLD
+        } else {
+            [1, 1]
+        };
         (
             scale_metric(sum, c.x_size_emu, units)? + strokes * stroke,
-            (i128::from(sum) + i128::from(strokes)) * i128::from(c.x_size_emu),
-            i128::from(units),
+            (i128::from(sum) + i128::from(strokes)) * i128::from(c.x_size_emu) * i128::from(part),
+            i128::from(units) * i128::from(whole),
         )
     };
     const INCH: i128 = 914_400;

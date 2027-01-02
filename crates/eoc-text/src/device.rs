@@ -9,6 +9,7 @@ use skrifa::outline::{
 use skrifa::{FontRef, MetadataProvider};
 use ttf_parser::{Face, GlyphId, Tag};
 
+use crate::face::UNEVEN_BOLD;
 use crate::shape::scale_metric;
 use crate::{Cluster, FontId, Fonts, LayoutError};
 
@@ -109,7 +110,15 @@ impl Fonts {
         for glyph in c.glyphs.iter_mut().filter(|glyph| glyph.x_advance > 0) {
             let advance = face.glyph_hor_advance(GlyphId(glyph.id)).unwrap_or(0);
             let plain = scale_metric(i32::from(advance), c.x_size_emu, units)?;
-            let width = self.printed(c.font, em, glyph.id)? + u32::from(c.synthesis.bold);
+            let width = if !c.synthesis.bold {
+                self.printed(c.font, em, glyph.id)?
+            } else if self.info(c.font)?.uneven {
+                let [part, whole] = UNEVEN_BOLD;
+                let scaled = i64::from(advance) * i64::from(em) * part;
+                (scaled / (i64::from(units) * whole)) as u32 + 2
+            } else {
+                self.printed(c.font, em, glyph.id)? + 1
+            };
             let change = rounded(i64::from(width) * UNIT, 100, percent) - plain;
             glyph.x_advance += change;
             c.advance += change;

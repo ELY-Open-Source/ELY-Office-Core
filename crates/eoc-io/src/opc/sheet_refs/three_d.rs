@@ -10,8 +10,8 @@ use eoc_table::workbook::{
     add_sheet, define_name, move_sheet, removal, rename_sheet, set_visibility, table,
 };
 
-const FORWARD_REVERSE: &str = "=SUM(S1:S3!A1,S3:S1!B1)";
-const DEFINED: &str = "=SUM(S1:S3!C1)";
+const FORWARD_REVERSE: &str = "=SUM('S1:S3'!A1,'S3:S1'!B1)";
+const DEFINED: &str = "=SUM('S1:S3'!C1)";
 
 fn workbook(class: Conformance) -> Result<(Package, eoc_model::Document)> {
     let (package, doc) = Package::create(FileFormat::Xlsx(class))?;

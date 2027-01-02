@@ -1,5 +1,5 @@
 //! Cells that a chart part names outside the chart model. They follow moved cells and renamed sheets.
-use eoc_model::{CellRange, ObjectId};
+use eoc_model::{CellRange, LOST_REFERENCE, ObjectId};
 use roxmltree::Node;
 
 use super::elements;
@@ -69,7 +69,7 @@ fn owner(text: &str, names: Names<'_>) -> Option<ObjectId> {
 
 fn link(text: &str, names: Names<'_>) -> Link {
     let text = text.trim();
-    if text.contains("#REF!") || text.contains('[') || !text.contains('!') {
+    if text.contains(LOST_REFERENCE) || text.contains('[') || !text.contains('!') {
         return Link::Fixed;
     }
     let ranges = areas(text)
@@ -129,12 +129,37 @@ fn points(cache: Node<'_, '_>, c: &str, values: &[Option<String>]) -> Result<Str
     Ok(text)
 }
 
+/// Leaves the reference error of Excel where all cells are gone. Categories and places go without it,
+/// and so do the names when `named` says that no series has one left.
+pub(super) fn lose(formula: Node<'_, '_>, c: &str, named: bool, edits: &mut Edits) -> Result<()> {
+    let list = formula.parent().ok_or(Error::InvalidXml)?;
+    let optional = |n: &Node<'_, '_>| {
+        let name =
+            n.has_tag_name((c, "tx")) && n.parent().is_some_and(|n| n.has_tag_name((c, "ser")));
+        n.has_tag_name((c, "cat")) || n.has_tag_name((c, "xVal")) || name && !named
+    };
+    if let Some(part) = list.parent().filter(optional) {
+        edits.replace(part.range(), String::new());
+        return Ok(());
+    }
+    edits.set_inner(formula, LOST_REFERENCE.into())?;
+    // A linked title shows its last text until the file is calculated again, as the model does.
+    let title = list.ancestors().all(|n| !n.has_tag_name((c, "ser")));
+    let caches = elements(list).filter(|n| n.tag_name().name().ends_with("Cache"));
+    for cache in caches.filter(|_| !title) {
+        let text = cache.tag_name().name() == "strCache";
+        let value = if text { LOST_REFERENCE } else { "1" };
+        edits.replace(cache.range(), points(cache, c, &[Some(value.into())])?);
+    }
+    Ok(())
+}
+
 /// Write the new ranges and sheet names over the old ones. `cells` gives the texts of a range.
 pub(super) fn follow(
     source: &str,
     class: Conformance,
     drawn: bool,
-    [old, new]: [&[CellRange]; 2],
+    [old, new]: [&[Option<CellRange>]; 2],
     [was, now]: [Names<'_>; 2],
     cells: &dyn Fn(CellRange) -> Vec<Option<String>>,
 ) -> Result<String> {
@@ -163,10 +188,14 @@ pub(super) fn follow(
         let span = at..at + ranges.len();
         at = span.end;
         let next = new.get(span.clone()).ok_or(Error::Unrepresentable)?;
-        if old[span] != ranges[..] {
+        if !old[span].iter().flatten().eq(&ranges) {
             return Err(Error::Unrepresentable);
         }
-        if next == &ranges[..] && !ranges.iter().any(|range| renamed(range.table)) {
+        let Some(next) = next.iter().copied().collect::<Option<Vec<_>>>() else {
+            lose(node, chart::namespace(class), true, &mut edits)?;
+            continue;
+        };
+        if next == ranges && !ranges.iter().any(|range| renamed(range.table)) {
             continue;
         }
         let names = next
@@ -221,6 +250,7 @@ mod tests {
             let doc = xml::parse(&source)?;
             let (found, untracked) = read(doc.root_element(), class, false, &was);
             assert!(found.len() == 3 && !untracked);
+            let found: Vec<_> = found.into_iter().map(Some).collect();
             let same = [&found[..], &found[..]];
             assert_eq!(
                 follow(&source, class, false, same, [&was, &now], &|_| Vec::new())?,
@@ -235,6 +265,7 @@ mod tests {
             let doc = xml::parse(&source)?;
             let (found, untracked) = read(doc.root_element(), class, false, &was);
             assert!(found.len() == 1 && untracked);
+            let found: Vec<_> = found.into_iter().map(Some).collect();
             let same = [&found[..], &found[..]];
             assert_eq!(
                 follow(&source, class, false, same, [&was, &now], &|_| Vec::new()),

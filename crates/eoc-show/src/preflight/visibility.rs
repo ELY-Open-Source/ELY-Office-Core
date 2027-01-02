@@ -203,6 +203,8 @@ fn opaque(fill: Option<&Fill>) -> bool {
             background,
             ..
         }) => foreground[3] == 255 && background[3] == 255,
+        // Its clear parts are only known after decoding.
+        Some(Fill::Picture(_)) => false,
         None => false,
     }
 }
@@ -243,7 +245,7 @@ impl Page<'_> {
             Shape::Rectangle | Shape::Ellipse | Shape::Picture(_) | Shape::Group(_) => {
                 opaque(self.model.drawing_style(id)?.and_then(|s| s.fill.as_ref()))
             }
-            Shape::Path(_) | Shape::Connector { .. } => return Ok(None),
+            Shape::Path(_) | Shape::Connector { .. } | Shape::StoryBox(_) => return Ok(None),
         };
         // The box around an outline says nothing about what the outline covers.
         let formed = self

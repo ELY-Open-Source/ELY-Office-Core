@@ -169,6 +169,9 @@ impl Package {
         if let Some(prepare) = prepare {
             prepare(&mut model)?;
         }
+        if let Some(rule) = crate::limits::rule(probe.input) {
+            model.limit_format(rule);
+        }
         let (document, loader) = Document::begin_load(model, probe.read_only)?;
         let base = document.snapshot()?;
         Ok((

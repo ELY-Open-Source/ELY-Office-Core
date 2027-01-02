@@ -107,6 +107,14 @@ pub(super) fn current(bytes: &[u8]) -> Result<usize> {
         _ => return Err(Invalid),
     }
     let n = usize::from(u16_at(record.body, 12)?);
+    // PowerPoint fills a short stream up to 4096 bytes with zeros.
+    let filled = |from: usize| {
+        let rest = bytes.get(from..);
+        rest.is_some_and(|rest| !rest.is_empty() && rest.iter().all(|&byte| byte == 0))
+    };
+    let ends = [32 + n, 32 + 3 * n];
+    let end = ends.into_iter().find(|&end| filled(end));
+    let bytes = &bytes[..end.unwrap_or(bytes.len())];
     let size = bytes.len() - 8;
     // Some writers append the optional Unicode user name outside rh.recLen.
     if n > 255

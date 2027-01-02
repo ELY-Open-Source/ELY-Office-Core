@@ -269,10 +269,10 @@ fn write_breaks(
 }
 
 fn lists_changed(before: &Model, after: &Model) -> Result<bool> {
-    if !before.walk().eq(after.walk()) {
+    if !before.walk_text().eq(after.walk_text()) {
         return Ok(true);
     }
-    for id in after.walk() {
+    for id in after.walk_text() {
         if matches!(after.object(id)?, eoc_model::Object::Paragraph(_)) {
             let old = &before.paragraph_properties(id)?.flow;
             let new = &after.paragraph_properties(id)?.flow;

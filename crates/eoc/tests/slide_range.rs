@@ -220,6 +220,7 @@ fn check_private(bytes: &[u8], options: SlideRangeOptions) {
 }
 
 fn open(bytes: &[u8], target: FileFormat) -> (Session<'static>, DocumentId, Snapshot) {
+    scan::own_numbers(bytes);
     let mut session = Session::default();
     let id = session.open_bytes(bytes).unwrap();
     assert_eq!(session.input(id).unwrap(), Input::Document(target));

@@ -1,5 +1,5 @@
 use super::{Document, ModelError, Snapshot, State, Transaction, Version, text};
-use crate::{ChangeSet, EditTarget, Model, ObjectId};
+use crate::{ChangeSet, EditTarget, Model, NewContent, ObjectId};
 use std::ops::Range;
 
 #[derive(Default)]
@@ -37,7 +37,13 @@ impl Input {
         match self {
             Self::Generated => from.check_generated(to, changes),
             Self::Projection => from.check_projection(to, changes),
-            Self::Separate | Self::Start | Self::Continue => from.check_changes(to, changes),
+            Self::Separate | Self::Start | Self::Continue => {
+                from.check_changes(to, changes)?;
+                if changes.slides.is_empty() {
+                    return Ok(());
+                }
+                to.admits(NewContent::Clicks)
+            }
         }
     }
 

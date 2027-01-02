@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
 
-use eoc::Credential;
+use zeroize::Zeroize;
 
 use crate::{Error, Handshake};
 
@@ -251,9 +251,12 @@ impl Op {
         )
     }
 
-    /// The payload may hold the credential of an encrypted document.
+    /// The payload may hold the credential of an encrypted document or the key of a protected part.
     pub(super) fn takes_credential(self) -> bool {
-        matches!(self, Self::OpenFile | Self::OpenResource | Self::Rebuild)
+        matches!(
+            self,
+            Self::OpenFile | Self::OpenResource | Self::Rebuild | Self::Apply
+        )
     }
 
     /// The payload ends with one lent file.
@@ -388,6 +391,15 @@ pub(super) fn take<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]>
     Ok(data)
 }
 
+/// Every copy clears the credential that it may hold.
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if self.op.takes_credential() {
+            self.payload.zeroize();
+        }
+    }
+}
+
 impl Frame {
     pub(super) fn new(op: Op, request: u64, generation: u128) -> Self {
         Self {
@@ -412,13 +424,6 @@ impl Frame {
                 self.session
             },
             request: self.request,
-        }
-    }
-
-    /// Clears a credential from memory once the frame has served its purpose.
-    pub(super) fn scrub(&mut self) {
-        if self.op.takes_credential() {
-            drop(Credential::new(std::mem::take(&mut self.payload)));
         }
     }
 

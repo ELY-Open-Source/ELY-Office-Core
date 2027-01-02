@@ -1,4 +1,5 @@
 use super::*;
+use crate::word::boxes;
 use eoc_model::{DiagnosticKind, KeptMarkup, Location, ModelError};
 
 #[derive(Default)]
@@ -153,6 +154,7 @@ fn whole<'a, 'i>(p: Node<'a, 'i>, w: &str) -> Option<Vec<Range<usize>>> {
     for n in p
         .descendants()
         .filter(|n| n.tag_name().namespace() == Some(w) && xml::selected(*n))
+        .filter(|n| !boxes::inside(*n, p))
     {
         if changed(n) {
             return None;
@@ -236,7 +238,9 @@ impl<'input> Reader<'input> {
     ) -> Result<()> {
         let w = book.class.word();
         let role = self.layout(p, w)?.lists.role(p);
-        let fields = p.descendants().any(|n| relevant(n, w));
+        let fields = p
+            .descendants()
+            .any(|n| relevant(n, w) && !boxes::inside(n, p));
         if role.is_none() && !fields && crate::word::controls::opaque(p, w)?.is_empty() {
             return Ok(());
         }
@@ -271,7 +275,7 @@ impl<'input> Reader<'input> {
                 Ok(())
             }
             Err(Error::Unsupported) => {
-                if p.descendants().any(|n| {
+                if p.descendants().filter(|n| !boxes::inside(*n, p)).any(|n| {
                     (note_kind(n, w).is_some()
                         || n.has_tag_name((w, "fldSimple"))
                             && !n
@@ -353,7 +357,7 @@ impl<'input> Reader<'input> {
         let mut marks = BTreeMap::new();
         let mut active = Vec::<Complex<'_, '_>>::new();
         let mut closes = true;
-        for n in p.descendants().filter(|n| relevant(*n, w)) {
+        for n in (p.descendants()).filter(|n| relevant(*n, w) && !boxes::inside(*n, p)) {
             let mut simple = None;
             let mut depth = active.len();
             for parent in n.ancestors().skip(1).take_while(|a| *a != p) {

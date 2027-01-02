@@ -66,7 +66,11 @@ pub(super) fn accrued(term: &Term, rate: f64, par: f64) -> Scalar<f64> {
 /// TBILLEQ, TBILLPRICE and TBILLYIELD. A bill runs for one year at most.
 pub(super) fn bill(name: &str, days: Days, span: (i64, i64), given: f64) -> Scalar<f64> {
     let (settlement, maturity) = span;
-    if settlement >= maturity || maturity > days.next_year(settlement)? || given <= 0.0 {
+    let late = days.late();
+    if settlement >= maturity
+        || maturity - late > days.next_year(settlement - late)?
+        || given <= 0.0
+    {
         return Err(invalid());
     }
     let count = (maturity - settlement) as f64;

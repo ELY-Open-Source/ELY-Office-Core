@@ -136,7 +136,7 @@ pub(crate) fn styled(model: &Model) -> Result<bool> {
     Ok(false)
 }
 
-fn paint(model: &Model, page: SlideId, value: &SlidePaint) -> Result<SlidePaint> {
+pub(super) fn paint(model: &Model, page: SlideId, value: &SlidePaint) -> Result<SlidePaint> {
     if let SlidePaint::Theme(slot) = value {
         let [r, g, b] = model.slide_color(page, *slot)?;
         Ok(SlidePaint::Fill(eoc_model::Fill::Solid([r, g, b, 255])))
@@ -145,7 +145,7 @@ fn paint(model: &Model, page: SlideId, value: &SlidePaint) -> Result<SlidePaint>
     }
 }
 
-fn inherited_background(model: &Model, id: SlideId) -> Result<Option<SlidePaint>> {
+pub(super) fn inherited_background(model: &Model, id: SlideId) -> Result<Option<SlidePaint>> {
     let page = model.page_design(id)?;
     let defaults = page
         .defaults
@@ -262,7 +262,7 @@ fn rejected(error: eoc_model::ModelError) -> Error {
     }
 }
 
-fn is_text(model: &Model, id: ObjectId) -> Result<bool> {
+pub(super) fn is_text(model: &Model, id: ObjectId) -> Result<bool> {
     Ok(matches!(
         model.object(id)?,
         Object::Drawing(Drawing {
@@ -281,7 +281,7 @@ fn unstated(flow: &mut ParagraphFlow) {
 
 /// The design that a text box needs in the target file. PPTX insets text that sets none and ODF
 /// does not, so the box takes the insets along that the two would read differently.
-fn carried(model: &Model, id: ObjectId, odp: bool) -> Result<Option<BoxDesign>> {
+pub(super) fn carried(model: &Model, id: ObjectId, odp: bool) -> Result<Option<BoxDesign>> {
     let inherited = if odp && !model.slide_design().themes.is_empty() {
         inherited_frame(model, id)?
     } else {

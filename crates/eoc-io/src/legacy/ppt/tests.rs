@@ -376,6 +376,31 @@ fn drawing(model: &Model, i: usize) -> &Drawing {
     shape
 }
 
+/// PowerPoint 16.0.20625 writes no stream shorter than 4096 bytes and fills them with zeros.
+#[test]
+fn a_user_stream_filled_with_zeros_is_read_and_one_filled_with_anything_else_is_not() -> Result<()>
+{
+    let named = Sample::new().current;
+    let plain = named[..named.len() - 2].to_vec();
+    for current in [named, plain] {
+        let mut sample = Sample::new();
+        sample.current = current;
+        sample.current.resize(4096, 0);
+        sample.pictures.resize(sample.pictures.len().max(4096), 0);
+        let (model, _, total) = read(&sample.pack()?, 0..usize::MAX)?;
+        assert_eq!((total, model.order().len()), (2, 8));
+        sample.current[4095] = 1;
+        rejected(&sample)?;
+        sample.current[4095] = 0;
+        sample.current.push(0);
+        assert_eq!(probe(&sample.pack()?).err(), Some(Error::Limit));
+        sample.current.pop();
+        dword(&mut sample.current, 12, 0xf3d1_c4df);
+        assert_eq!(probe(&sample.pack()?), Err(Error::CredentialRequired));
+    }
+    Ok(())
+}
+
 #[test]
 fn current_edit_resolves_only_live_slides_and_binds_batched_custom_shows() -> Result<()> {
     let mut sample = Sample::new();
@@ -458,6 +483,98 @@ fn master_anchors_and_utf16_styles_apply_to_the_right_utf8_runs() -> Result<()> 
     assert_eq!(design.properties.margins[3], Some(1000));
     assert_eq!(design.paragraphs[&0].alignment, Some(Alignment::Center));
     assert_eq!(design.paragraphs[&1].level, Some(1));
+    Ok(())
+}
+
+/// Font names of a collection, and the East Asian fonts of "Ab 中文あ" with runs of (letters, font, East Asian
+/// font) and languages of (letters, language).
+fn east_asian(
+    runs: &[(u32, u16, Option<u16>)],
+    languages: &[(u32, u16)],
+) -> Result<Vec<(std::ops::Range<usize>, String)>> {
+    let faces = [("Georgia", 0), ("SimHei", 134), ("MS Gothic", 128)];
+    let entries = faces.map(|(name, charset)| {
+        let mut font = [0; 68];
+        let name = wide(name);
+        font[..name.len()].copy_from_slice(&name);
+        font[64] = charset;
+        rec(0xfb7, 0, &font)
+    });
+    let environment = container(0x3f2, &[container(0x7d5, &entries)]);
+    let mut work = Work::new(true);
+    let fonts = super::text::fonts(Some(records::Record::at(&environment, 0)?), &mut work)?;
+    let mut style = numbers(&[7]);
+    style.extend([0; 6]);
+    for &(letters, font, named) in runs {
+        let mask = 0x0001_0000 | named.map_or(0, |_| 0x0020_0000);
+        style.extend(numbers(&[letters, mask]));
+        for index in [Some(font), named].into_iter().flatten() {
+            style.extend(index.to_le_bytes());
+        }
+    }
+    let mut special = Vec::new();
+    for &(letters, language) in languages {
+        special.extend(numbers(&[letters, 7]));
+        for value in [0, language, 0x0409] {
+            special.extend(value.to_le_bytes());
+        }
+    }
+    let body = container(
+        0xf00d,
+        &[
+            rec(0xf9f, 0, &numbers(&[4])),
+            rec(0xfa0, 0, &wide("Ab 中文あ")),
+            rec(0xfa1, 0, &style),
+            rec(0xfaa, 0, &special),
+        ],
+    );
+    let record = records::Record::at(&body, 0)?;
+    let text = super::text::textbox(record, &mut [], &fonts, None, &mut work)?;
+    let named = text.design.theme_runs.into_iter().map(|run| {
+        let Some(eoc_model::BoxFont::Named(family)) = run.east_asian else {
+            panic!("{run:?}")
+        };
+        (run.bytes, family)
+    });
+    Ok(named.collect())
+}
+
+/// As PowerPoint 16.0.20625 reads such files: the font named for East Asian letters, else the one for all
+/// letters where it belongs to the language, else the usual one of the language.
+#[test]
+fn east_asian_letters_of_an_old_run_take_the_font_of_their_language() -> Result<()> {
+    let (english, chinese, japanese) = (0x0409, 0x0804, 0x0411);
+    let mixed = [(3, english), (2, chinese), (2, japanese)];
+    let all = |language| [(7, language)];
+    let whole = |name: &str| vec![(0..12, name.to_owned())];
+    // Equal neighbours are one run, or the file of today reads back otherwise.
+    let named = [(3, 0, Some(1)), (4, 2, Some(1))];
+    assert_eq!(east_asian(&named, &mixed)?, whole("SimHei"));
+    let parts = |chinese: &str, japanese: &str| {
+        vec![(3..9, chinese.to_owned()), (9..12, japanese.to_owned())]
+    };
+    for (font, expected) in [
+        (0, parts("SimSun", "MS PGothic")),
+        (1, parts("SimHei", "MS PGothic")),
+        (2, parts("SimSun", "MS Gothic")),
+    ] {
+        assert_eq!(east_asian(&[(7, font, None)], &mixed)?, expected);
+    }
+    for (language, expected) in [
+        (0x0404, "PMingLiU"),
+        (0x0c04, "PMingLiU"),
+        (0x0412, "Gulim"),
+        (chinese, "SimHei"),
+    ] {
+        assert_eq!(
+            east_asian(&[(7, 1, None)], &all(language))?,
+            whole(expected)
+        );
+    }
+    for language in [0, english] {
+        assert_eq!(east_asian(&[(7, 1, None)], &all(language))?, []);
+    }
+    assert_eq!(east_asian(&[(7, 1, None)], &[])?, []);
     Ok(())
 }
 

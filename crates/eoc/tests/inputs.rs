@@ -902,12 +902,11 @@ fn refuse_cross_document_encodes_and_unsupported_content_without_mutation() -> R
             Err(Error::Model(ModelError::WrongDocument))
         );
         let with_style = doc.edit(blank.version(), |tx| {
-            tx.insert_style(Default::default())?;
-            Ok(())
-        })?;
-        assert_eq!(package.encode(&with_style), Err(Error::Unrepresentable));
-        let undone = doc.undo(with_style.version())?;
-        let with_equation = doc.edit(undone.version(), |tx| {
+            tx.insert_style(Default::default()).map(drop)
+        });
+        let loss = eoc_model::FormatLoss::Style;
+        assert_eq!(with_style.err(), Some(loss.into()), "{format:?}");
+        let with_equation = doc.edit(blank.version(), |tx| {
             tx.insert(Object::Equation(eoc_model::Equation::Atom("1".into())))?;
             Ok(())
         })?;

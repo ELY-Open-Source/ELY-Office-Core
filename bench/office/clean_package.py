@@ -15,6 +15,7 @@ with zipfile.ZipFile(src) as a, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) 
             text = re.sub(r"<author>(?!tc=).*?</author>", "<author>EOC</author>", text, flags=re.S)
             text = re.sub(r'(<person [^>]*?displayName=")[^"]*', r"\1EOC", text)
             text = re.sub(r'(<person [^>]*?userId=")[^"]*', r"\g<1>0123456789abcdef", text)
+            text = re.sub(r'(<pivotCacheDefinition [^>]*?refreshedBy=")[^"]*', r"\1EOC", text)
             data = text.encode("utf-8")
         info = zipfile.ZipInfo(i.filename, (1980, 1, 1, 0, 0, 0))
         info.compress_type = zipfile.ZIP_DEFLATED

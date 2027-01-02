@@ -207,6 +207,9 @@ impl Transaction<'_> {
         value: SlideTransition,
     ) -> Result<(), ModelError> {
         self.0.slide_transition(id)?.editing(value)?;
+        if *self.0.slide_transition(id)? != value {
+            self.0.admits(crate::NewContent::Transition(&value))?;
+        }
         self.0.record_slide_transition(id, value)
     }
 
@@ -236,6 +239,7 @@ impl Transaction<'_> {
         for &id in self.0.slides() {
             self.0.slide_transition(id)?.editing(value)?;
         }
+        self.0.admits(crate::NewContent::Transition(&value))?;
         let value = value.preset();
         let shared = (value != SlideTransition::default()).then(|| Arc::new(value));
         for i in 0..self.0.slides().len() {

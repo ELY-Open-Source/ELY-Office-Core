@@ -1,4 +1,5 @@
 use super::letters::{self, Class};
+use super::lines::Token;
 use super::{Builder, Ink, Node, Result};
 use crate::{MAX_EMU, RenderError, graphic::Outline, image};
 use eoc_model::{EMU_PER_PT, MathStyle};
@@ -242,6 +243,7 @@ impl Builder<'_> {
                 None => self.token(plain, level, false)?.unwrap_or_default(),
             };
             let (line, lean) = found;
+            let (start, ascent, descent) = (x, line.ascent, line.descent);
             node.ink.extend(line.ink.into_iter().map(|mut ink| {
                 ink.x += x as f64;
                 ink
@@ -257,6 +259,15 @@ impl Builder<'_> {
             if x.unsigned_abs() > MAX_EMU {
                 return Err(RenderError::ResourceLimit);
             }
+            self.reserve(size_of::<Token>())?;
+            node.tokens.push(Token {
+                class: token.class,
+                start,
+                end: x,
+                ascent,
+                descent,
+                ink: node.ink.len(),
+            });
         }
         node.width = x;
         Ok(())

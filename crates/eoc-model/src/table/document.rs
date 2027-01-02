@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::{Cell, Table, TableError};
 use crate::{
-    Alignment, AnchorAlign, CellText, Fill, Format, HorizontalOrigin, LineSpacing, ObjectId,
-    ParagraphFlow, VerticalOrigin, WordSettings,
+    Alignment, AnchorAlign, CellText, ComplexValues, Fill, Format, HorizontalOrigin, LineSpacing,
+    ObjectId, ParagraphFlow, VerticalOrigin, WordSettings,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,6 +137,8 @@ pub struct CellLayout {
     /// Top, right, bottom and left inner margins in twips. Missing sides inherit independently.
     pub margins: [Option<u32>; 4],
     pub format: Format,
+    /// What the table style says for runs of complex scripts.
+    pub complex: ComplexValues,
     pub horizontal: Option<Alignment>,
     /// Line spacing from the table style or the cell's own paragraphs.
     pub line: Option<LineSpacing>,

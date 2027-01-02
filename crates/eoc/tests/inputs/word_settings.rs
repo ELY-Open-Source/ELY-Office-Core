@@ -665,3 +665,31 @@ fn a_converted_word_file_keeps_the_defaults_and_the_mode_of_its_source() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn the_place_of_equations_comes_from_the_settings_for_mathematics() -> Result<()> {
+    use eoc_model::EquationAlignment::{Group, Left, Right};
+    for class in [Strict, Transitional] {
+        let math = match class {
+            Strict => "http://purl.oclc.org/ooxml/officeDocument/math",
+            Transitional => "http://schemas.openxmlformats.org/officeDocument/2006/math",
+        };
+        for (value, side) in [
+            ("left", Some(Left)),
+            ("right", Some(Right)),
+            ("centerGroup", Some(Group)),
+            ("nowhere", None),
+        ] {
+            let xml = format!(
+                r#"<q:mathPr xmlns:q="{math}"><q:mathFont q:val="Cambria Math"/><q:lMargin q:val="500"/><q:rMargin q:val="wide"/><q:defJc q:val="{value}"/><q:wrapIndent q:val="600"/></q:mathPr>"#
+            );
+            let (_, document) = Package::open(&fixture(class, P, &xml, "")?)?;
+            let snapshot = document.snapshot()?;
+            let found = settings(&snapshot);
+            assert_eq!(found.equation_alignment, side);
+            assert_eq!(found.equation_margins, [500, 0]);
+            assert_eq!(found.equation_indent, Some(600));
+        }
+    }
+    Ok(())
+}

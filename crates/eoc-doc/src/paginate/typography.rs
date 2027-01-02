@@ -32,8 +32,9 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
         return;
     }
     let settings = model.word_settings();
-    let extensions = matches!(settings.mode(), 14 | 15);
-    let enabled = extensions && settings.enabled("enableOpenTypeFeatures");
+    // Word 16.0.20625 takes the switch in every mode, and in the newest one it is on unless it is turned off.
+    let switch = settings.compatibility.get("enableOpenTypeFeatures");
+    let enabled = switch.copied().unwrap_or(settings.mode() == 15);
     // MS-DOC sprmCHpsKern and ISO 29500 §17.3.2.19 require an explicit kerning threshold.
     if !style.features.iter().any(|f| f.tag == *b"kern") {
         style.features.push(Feature {
@@ -41,25 +42,25 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
             value: 0,
         });
     }
+    // Ligatures form only where the text asks for them, see `Format::ligatures`.
+    for tag in [*b"liga", *b"clig", *b"calt"] {
+        if !style.features.iter().any(|feature| feature.tag == tag) {
+            style.features.push(Feature { tag, value: 0 });
+        }
+    }
     if enabled {
         return;
     }
+    style.opentype = false;
     // MS-DOCX §2.3.3 gates optional typography. Required script shaping stays enabled. Word 16.0.20625
     // kerns without the switch as well, in every mode.
     for f in &mut style.features {
         if matches!(
             &f.tag,
-            b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
+            b"liga" | b"clig" | b"calt" | b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
         ) || f.tag.starts_with(b"ss") && f.tag[2..].iter().all(u8::is_ascii_digit)
         {
             f.value = 0;
-        }
-    }
-    for tag in [*b"liga", *b"clig", *b"calt"] {
-        if let Some(feature) = style.features.iter_mut().find(|f| f.tag == tag) {
-            feature.value = 0;
-        } else {
-            style.features.push(Feature { tag, value: 0 });
         }
     }
 }

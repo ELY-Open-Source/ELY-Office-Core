@@ -24,7 +24,7 @@ fn chart(
         let first = chart.series[0].clone();
         let own = |&column: &u32| {
             let mut series = first.clone();
-            series.values = range(source, column);
+            series.values = Some(range(source, column));
             series.stacking = stacking;
             series.look.errors = vec![ErrorBars {
                 across: false,
@@ -234,7 +234,7 @@ fn own(
     let cells = std::array::from_fn(|i| [values[i], amounts[i][0], amounts[i][1], names[i]]);
     let (doc, id, source) = document(cells, ChartKind::Column, |chart, source| {
         let series = &mut chart.series[0];
-        series.values = range(source, 0);
+        series.values = Some(range(source, 0));
         series.stacking = stacking;
         let side = |column| Some(ErrorSource::Cells(range(source, column)));
         let mut bars = ErrorBars {
@@ -351,11 +351,11 @@ fn an_axis_of_shares_ends_at_the_first_step_beyond_its_error_bars() -> Result<()
     ];
     let (doc, id, _) = document(cells, ChartKind::Column, |chart, source| {
         let mut first = chart.series[0].clone();
-        first.values = range(source, 0);
+        first.values = Some(range(source, 0));
         first.categories = None;
         first.stacking = Stacking::Percent;
         let mut second = first.clone();
-        second.values = range(source, 1);
+        second.values = Some(range(source, 1));
         let side = |column| Some(ErrorSource::Cells(range(source, column)));
         second.look.errors = vec![ErrorBars {
             across: false,

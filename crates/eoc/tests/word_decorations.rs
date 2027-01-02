@@ -5,8 +5,8 @@ use eoc::doc::{PrintOptions, paginate};
 use eoc::export::screen::{self, Window};
 use eoc::model::{
     AnchorAlign, BorderPages, DiagnosticKind, DropCap, FrameHeight, FrameWrap, HorizontalOrigin,
-    LineNumbers, LineRestart, PageBorders, ParagraphBorder, ParagraphFlow, RuleStyle, Section,
-    ShadePattern, Shading, Snapshot, TextFrame, VerticalOrigin,
+    LineNumbers, LineRestart, PageBorders, ParagraphBorder, ParagraphBorders, ParagraphFlow,
+    RuleStyle, Section, ShadePattern, Shading, Snapshot, TextFrame, VerticalOrigin,
 };
 use eoc::text::Fonts;
 use eoc::{FileError, FileFormat, OdfVersion, SaveTarget, Session};
@@ -433,6 +433,135 @@ fn a_border_of_pictures_is_named_and_the_other_sides_stay() -> Result<()> {
     let named = snapshot.model().diagnostics();
     let named = named.filter(|issue| issue.kind == DiagnosticKind::UnknownLayoutOption);
     assert_eq!(named.count(), 1);
+    Ok(())
+}
+
+/// Word 16.0.20625 reads and saves these values in this way. Larger ones lose their upper bits.
+#[test]
+fn values_beyond_what_word_keeps_are_read_as_word_reads_them() -> Result<()> {
+    for (size, space, kept) in [
+        (12, 31, (12, 31)),
+        (12, 32, (12, 0)),
+        (12, 300, (12, 12)),
+        (255, 4, (255, 4)),
+        (256, 4, (0, 4)),
+        (1_000, 255, (232, 31)),
+    ] {
+        let line = format!(r#"<d:top d:val="single" d:sz="{size}" d:space="{space}"/>"#);
+        let between = line.replace("d:top", "d:between");
+        let bytes = docx(&format!(
+            r#"<d:p><d:pPr><d:pBdr>{line}</d:pBdr></d:pPr><d:r><d:t>A</d:t></d:r></d:p><d:sectPr><d:pgBorders>{line}{between}</d:pgBorders></d:sectPr>"#
+        ));
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let snapshot = session.document(id)?.snapshot()?;
+        let page = paper(&snapshot).borders.unwrap().lines;
+        assert_eq!((page.between, page.bar), (None, None));
+        for top in [flow(&snapshot, 0).borders.as_ref().unwrap().top, page.top] {
+            let top = top.unwrap();
+            assert_eq!((top.width_eighth_pt, top.space_pt), kept, "{size} {space}");
+        }
+    }
+    for (values, kept) in [
+        (r#"d:countBy="1" d:start="40000""#, Some((1, 40_000, None))),
+        (r#"d:countBy="1" d:start="70000""#, Some((1, 4_464, None))),
+        (r#"d:countBy="1" d:start="-3""#, Some((1, 65_533, None))),
+        (r#"d:countBy="70000""#, Some((4_464, 0, None))),
+        (r#"d:countBy="65536""#, None),
+        (
+            r#"d:countBy="1" d:distance="31680""#,
+            Some((1, 0, Some(31_680))),
+        ),
+        (r#"d:countBy="1" d:distance="-200""#, Some((1, 0, None))),
+    ] {
+        let bytes = docx(&format!(
+            "<d:p/><d:sectPr><d:lnNumType {values}/></d:sectPr>"
+        ));
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let numbers = paper(&session.document(id)?.snapshot()?).line_numbers;
+        let found = numbers.map(|numbers| (numbers.every, numbers.start, numbers.distance));
+        assert_eq!(found, kept, "{values}");
+    }
+    Ok(())
+}
+
+#[test]
+fn values_that_word_would_change_are_not_written() -> Result<()> {
+    let line = ParagraphBorder {
+        style: RuleStyle::Single,
+        width_eighth_pt: 255,
+        space_pt: 31,
+        ..ParagraphBorder::default()
+    };
+    let numbers = LineNumbers {
+        every: 1,
+        start: 65_533,
+        distance: Some(31_680),
+        restart: LineRestart::Page,
+    };
+    let bytes = section_sample("");
+    let save = |line: ParagraphBorder, between, numbers| {
+        edit_section(&bytes, |section| {
+            let lines = ParagraphBorders {
+                top: Some(line),
+                between,
+                ..ParagraphBorders::default()
+            };
+            section.borders = Some(PageBorders {
+                lines,
+                ..PageBorders::default()
+            });
+            section.line_numbers = Some(numbers);
+        })
+    };
+    save(line, None, numbers)?;
+    let wide = ParagraphBorder {
+        width_eighth_pt: 256,
+        ..line
+    };
+    let far = ParagraphBorder {
+        space_pt: 32,
+        ..line
+    };
+    let late = LineNumbers {
+        start: 65_534,
+        ..numbers
+    };
+    let distant = LineNumbers {
+        distance: Some(31_681),
+        ..numbers
+    };
+    for (line, between, numbers) in [
+        (wide, None, numbers),
+        (far, None, numbers),
+        (line, Some(line), numbers),
+        (line, None, late),
+        (line, None, distant),
+    ] {
+        assert!(
+            save(line, between, numbers).is_err(),
+            "{line:?} {numbers:?}"
+        );
+    }
+    for line in [wide, far] {
+        let saved = edit(&sample(), 1, |flow| {
+            flow.borders = Some(
+                ParagraphBorders {
+                    left: Some(line),
+                    ..ParagraphBorders::default()
+                }
+                .into(),
+            );
+        });
+        assert!(saved.is_err(), "{line:?}");
+    }
+    // What a file already holds stays as it is.
+    let over = section_sample(
+        r#"<d:pgBorders><d:top d:val="single" d:sz="12" d:space="40"/></d:pgBorders>"#,
+    );
+    let text = edit_section(&over, |section| section.page.top = 1000)?;
+    assert!(text.contains(r#"d:space="40""#), "{text}");
     Ok(())
 }
 

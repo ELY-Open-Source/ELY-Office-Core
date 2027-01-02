@@ -266,7 +266,7 @@ fn detect_dangling_metadata_without_loading_content_or_signatures() -> Result<()
         ),
         (
             ROOT,
-            r#"<Relationship Id="r" Type="urn:x" Target="_xmlsignatures/absent"/>"#.into(),
+            r#"<Relationship Id="r" Type="urn:x:other" Target="_xmlsignatures/absent"/>"#.into(),
         ),
     ] {
         let mut parts = base.clone();

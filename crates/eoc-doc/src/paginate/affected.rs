@@ -68,7 +68,7 @@ pub(super) fn changed(
     }
     if !changes.styles.is_empty() && earlier.1.is_some() {
         // The style that a paragraph had before its change is not among the ones it uses now.
-        for id in after.walk() {
+        for id in after.walk_text() {
             let mut open = after.revisions(id)?.iter();
             if open.any(|r| matches!(r.kind, RevisionKind::Paragraph { .. })) {
                 affected.insert(id);
@@ -251,7 +251,7 @@ fn character_styles(
     affected: &mut Objects,
 ) -> Result<()> {
     let mut touched = BTreeMap::new();
-    for id in right.model.walk() {
+    for id in right.model.walk_text() {
         if affected.contains(&id) {
             continue;
         }

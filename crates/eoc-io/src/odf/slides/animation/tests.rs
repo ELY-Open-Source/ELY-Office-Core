@@ -1,4 +1,5 @@
 use super::*;
+use crate::odf::DRAW;
 use crate::slides::animation::tests::{presets, roundtrip, sample};
 use crate::{FileFormat, OdfVersion, Package};
 use eoc_model::AnimationBranch as Branch;
@@ -116,6 +117,40 @@ fn changing_paragraph_text_preserves_the_trigger_id_and_other_attributes_stay_pr
             Parts::read(&pkg.encode(&snapshot)?)?.text(CONTENT)?,
             foreign
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn paragraphs_are_found_by_either_name_and_written_with_the_one_that_powerpoint_reads() -> Result<()>
+{
+    for version in VERSIONS {
+        let mut parts = sample(FileFormat::Odp(version), |text, _| {
+            let mut event = EffectNode::new(text, Effect::Appear);
+            event.build = Build::Paragraph(1);
+            vec![event]
+        })?;
+        let source = parts.text(CONTENT)?.to_owned();
+        let xml = parse(&source)?;
+        let p = xml
+            .descendants()
+            .find(|n| n.has_tag_name((odf::TEXT, "p")) && n.text() == Some("形式"))
+            .ok_or(Error::InvalidXml)?;
+        let [new, older] = [XML, odf::TEXT].map(|ns| p.attribute_node((ns, "id")));
+        let (new, older) = new.zip(older).ok_or(Error::InvalidXml)?;
+        assert_eq!(new.value(), older.value());
+        for left_out in [new.range(), older.range()] {
+            let mut single = source.clone();
+            single.replace_range(left_out, "");
+            parts.set(CONTENT, single)?;
+            let (_, doc) = Package::open(&parts.encode()?)?;
+            let state = doc.snapshot()?;
+            let model = state.model();
+            let [item] = model.slide_animations(model.slides()[0])? else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(item.build, Build::Paragraph(1));
+        }
     }
     Ok(())
 }

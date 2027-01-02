@@ -305,7 +305,7 @@ fn odf_chart_local_tables_require_confirmed_cells_after_the_workbook_reopens() -
         local_cache(&after, "A7", "14")?;
         let reopened = chart::read_odf(&after, &binding)?;
         assert_eq!(reopened.series[0].name, "A7");
-        assert_eq!(reopened.series[0].values, range(sheet, 1));
+        assert_eq!(reopened.series[0].values, Some(range(sheet, 1)));
     }
     Ok(())
 }

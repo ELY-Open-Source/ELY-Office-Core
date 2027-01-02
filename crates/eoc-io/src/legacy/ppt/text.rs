@@ -1,14 +1,100 @@
 //! MS-PPT §2.9. TextBytes stores the low byte of each UTF-16 code unit.
 use std::num::NonZeroU32;
+use std::ops::Range;
 
-use eoc_model::{Alignment, BoxDesign, BoxParagraph, Format, TextFormat};
+use eoc_model::{Alignment, BoxDesign, BoxFont, BoxParagraph, BoxThemeRun, Format, TextFormat};
 
 use super::deck::Palette;
 use super::records::{Record, u16_at, u32_at, unicode};
 use super::{ConversionEffect, Error, Result, Work, unique};
 use Error::InvalidPackage as Invalid;
 
-pub(super) fn fonts(environment: Option<Record<'_>>, work: &mut Work) -> Result<Vec<String>> {
+pub(super) struct Face {
+    name: String,
+    charset: u8,
+}
+
+impl Face {
+    /// The font that PowerPoint gives to the East Asian letters of a run that names none for them.
+    fn east_asian(&self, language: u16) -> Option<&str> {
+        let (charset, other) = match language {
+            0x0804 | 0x1004 => (134, "SimSun"),
+            0x0404 | 0x0c04 | 0x1404 => (136, "PMingLiU"),
+            0x0411 => (128, "MS PGothic"),
+            0x0412 => (129, "Gulim"),
+            _ => return None,
+        };
+        Some(if self.charset == charset {
+            &self.name
+        } else {
+            other
+        })
+    }
+}
+
+/// The languages of a text with the byte at which each ends (TextSIRun, §2.9).
+fn languages(mut record: &[u8], text: &str) -> Vec<(usize, u16)> {
+    let mut result = Vec::new();
+    let (mut chars, mut end) = (text.chars(), 0);
+    while let Some((units, language, size)) = language(record) {
+        let mut left = units as usize;
+        while left != 0 {
+            let Some(c) = chars.next() else {
+                result.push((text.len(), language));
+                return result;
+            };
+            left = left.saturating_sub(c.len_utf16());
+            end += c.len_utf8();
+        }
+        result.push((end, language));
+        record = &record[size..];
+    }
+    result
+}
+
+/// Length, language and size of the first run. Zero stands for no language.
+fn language(record: &[u8]) -> Option<(u32, u16, usize)> {
+    let units = u32_at(record, 0).ok().filter(|&units| units != 0)?;
+    let mask = u32_at(record, 4).ok()?;
+    let mut size = 8 + 2 * (mask & 0x47).count_ones() as usize;
+    if mask & 0x20 != 0 {
+        size += 4;
+    }
+    if mask & 0x200 != 0 {
+        let tags = u32_at(record, size).ok()? as usize;
+        size = tags.checked_mul(4)?.checked_add(size + 4)?;
+    }
+    if size > record.len() {
+        return None;
+    }
+    let language = if mask & 2 != 0 {
+        u16_at(record, 8 + 2 * (mask & 1) as usize).ok()?
+    } else {
+        0
+    };
+    Some((units, language, size))
+}
+
+/// Joins equal neighbours, as the formats of today do.
+fn name(runs: &mut Vec<BoxThemeRun>, bytes: Range<usize>, family: &str) {
+    let font = BoxFont::Named(family.to_owned());
+    if let Some(last) = runs.last_mut()
+        && last.bytes.end == bytes.start
+        && last.east_asian.as_ref() == Some(&font)
+    {
+        last.bytes.end = bytes.end;
+        return;
+    }
+    runs.push(BoxThemeRun {
+        bytes,
+        font: None,
+        east_asian: Some(font),
+        complex: None,
+        color: None,
+    });
+}
+
+pub(super) fn fonts(environment: Option<Record<'_>>, work: &mut Work) -> Result<Vec<Face>> {
     let mut result = Vec::new();
     let Some(environment) = environment else {
         return Ok(result);
@@ -49,7 +135,10 @@ pub(super) fn fonts(environment: Option<Record<'_>>, work: &mut Work) -> Result<
         if name.trim().is_empty() {
             return Err(Invalid);
         }
-        result.push(name);
+        result.push(Face {
+            name,
+            charset: entry.body[64],
+        });
     }
     work.mark(collection, ConversionEffect::Rewrite)?;
     Ok(result)
@@ -59,6 +148,7 @@ pub(super) struct Body<'a> {
     header: Record<'a>,
     chars: Option<Record<'a>>,
     style: Option<Record<'a>>,
+    languages: &'a [u8],
     used: bool,
 }
 
@@ -71,6 +161,7 @@ impl<'a> Body<'a> {
             header,
             chars: None,
             style: None,
+            languages: &[],
             used: false,
         })
     }
@@ -89,6 +180,10 @@ impl<'a> Body<'a> {
                 unique(&mut self.style, record)
             }
             0xf9e | 0xf9f => Err(Invalid),
+            0xfaa => {
+                self.languages = record.body;
+                work.discard(record)
+            }
             _ => work.discard(record),
         }
     }
@@ -114,12 +209,7 @@ impl<'a> Body<'a> {
         }
     }
 
-    fn read(
-        &mut self,
-        fonts: &[String],
-        palette: Option<&Palette>,
-        work: &mut Work,
-    ) -> Result<Text> {
+    fn read(&mut self, fonts: &[Face], palette: Option<&Palette>, work: &mut Work) -> Result<Text> {
         let value = self.string(work)?;
         let mut text = Text {
             value,
@@ -132,7 +222,7 @@ impl<'a> Body<'a> {
                 bytes: style.body,
                 partial: false,
             };
-            runs.parse(&mut text, fonts, palette, work)?;
+            runs.parse(&mut text, self.languages, fonts, palette, work)?;
             if runs.partial {
                 work.mark(style, ConversionEffect::Flatten)?;
             }
@@ -164,7 +254,7 @@ pub(super) struct Text {
 pub(super) fn textbox(
     record: Record<'_>,
     outlines: &mut [Body<'_>],
-    fonts: &[String],
+    fonts: &[Face],
     palette: Option<&Palette>,
     work: &mut Work,
 ) -> Result<Text> {
@@ -199,6 +289,14 @@ pub(super) fn textbox(
         }
         _ => Err(Invalid),
     }
+}
+
+/// What a run states, with the numbers of its fonts for all letters and for the East Asian ones.
+#[derive(Default)]
+struct Look {
+    format: Format,
+    font: Option<usize>,
+    east_asian: Option<usize>,
 }
 
 struct Runs<'a> {
@@ -276,13 +374,14 @@ impl Runs<'_> {
         Ok(paragraph)
     }
 
-    fn character(&mut self, fonts: &[String], palette: Option<&Palette>) -> Result<Format> {
+    fn character(&mut self, fonts: &[Face], palette: Option<&Palette>) -> Result<Look> {
         let mask = self.dword()?;
         if mask & 0x0710_0000 != 0 {
             return Err(Invalid);
         }
-        let mut format = Format::default();
-        self.partial |= mask & !0x0007_0003 != 0;
+        let mut look = Look::default();
+        let format = &mut look.format;
+        self.partial |= mask & !0x0027_0003 != 0;
         if mask & 0x3eb7 != 0 {
             let style = self.word()?;
             format.bold = (mask & 1 != 0).then_some(style & 1 != 0);
@@ -290,10 +389,14 @@ impl Runs<'_> {
         }
         if mask & 0x10000 != 0 {
             let index = usize::from(self.word()?);
-            format.font_family = fonts.get(index).cloned();
+            format.font_family = fonts.get(index).map(|face| face.name.clone());
             self.partial |= format.font_family.is_none();
+            look.font = Some(index);
         }
-        for flag in [0x200000, 0x400000, 0x800000] {
+        if mask & 0x200000 != 0 {
+            look.east_asian = Some(usize::from(self.word()?));
+        }
+        for flag in [0x400000, 0x800000] {
             if mask & flag != 0 {
                 self.word()?;
             }
@@ -325,13 +428,14 @@ impl Runs<'_> {
                 format.position = Some(0);
             }
         }
-        Ok(format)
+        Ok(look)
     }
 
     fn parse(
         &mut self,
         output: &mut Text,
-        fonts: &[String],
+        languages: &[u8],
+        fonts: &[Face],
         palette: Option<&Palette>,
         work: &mut Work,
     ) -> Result<()> {
@@ -357,6 +461,7 @@ impl Runs<'_> {
                 }
             }
         }
+        let languages = self::languages(languages, text);
         left = units;
         let mut chars = text.chars().chain(std::iter::once('\r'));
         let mut end = 0usize;
@@ -364,12 +469,32 @@ impl Runs<'_> {
             work.count()?;
             let start = end;
             let mut count = self.count(&mut left)?;
-            let format = self.character(fonts, palette)?;
+            let look = self.character(fonts, palette)?;
             while count != 0 {
                 let c = chars.next().ok_or(Invalid)?;
                 count = count.checked_sub(c.len_utf16()).ok_or(Invalid)?;
                 end = (end + c.len_utf8()).min(text.len());
             }
+            let face = |index: Option<usize>| fonts.get(index?);
+            let scripts = &mut output.design.theme_runs;
+            if start < end {
+                let charge = std::mem::size_of::<BoxThemeRun>() + 128;
+                if let Some(named) = face(look.east_asian) {
+                    work.charge(charge)?;
+                    name(scripts, start..end, &named.name);
+                } else if let Some(shown) = face(look.font) {
+                    let mut from = start;
+                    for &(stop, language) in languages.iter().filter(|part| part.0 > start) {
+                        let to = stop.min(end);
+                        if let Some(family) = shown.east_asian(language).filter(|_| from < to) {
+                            work.charge(charge)?;
+                            name(scripts, from..to, family);
+                        }
+                        from = to;
+                    }
+                }
+            }
+            let format = look.format;
             if start < end && format != Format::default() {
                 work.charge(
                     std::mem::size_of::<TextFormat>()

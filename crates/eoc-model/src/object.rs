@@ -78,9 +78,64 @@ pub enum Shape {
     Ellipse,
     Path(crate::VectorPath),
     Group(Vec<ObjectId>),
+    /// A box of plain text on a slide, with its looks in the design of the box.
     TextBox(String),
+    /// A box in a text document.
+    StoryBox(StoryBox),
     Picture(Picture),
-    Connector { start: ObjectId, end: ObjectId },
+    Connector {
+        start: ObjectId,
+        end: ObjectId,
+    },
+}
+
+/// What a box in a text document adds to its place and its look. The text in it is a story of blocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StoryBox {
+    pub(crate) blocks: Vec<ObjectId>,
+    /// Top, right, bottom and left distance of the text from the edges in EMU.
+    pub insets: [u32; 4],
+    pub vertical: crate::BoxVertical,
+    pub writing: crate::BoxWriting,
+    /// The box takes the height of its text.
+    pub grows: bool,
+    /// Lines run past the edge instead of breaking there.
+    pub unbroken: bool,
+    /// The chain of boxes that this one belongs to, and its place there. The first box holds the text.
+    pub chain: Option<(u32, u32)>,
+}
+
+impl Shape {
+    /// The width between the left and the right inset of a box of this width in a text document.
+    pub fn room(&self, width: u64) -> Option<u64> {
+        let Self::StoryBox(StoryBox { insets, .. }) = self else {
+            return None;
+        };
+        width.checked_sub(u64::from(insets[1]) + u64::from(insets[3]))
+    }
+}
+
+impl StoryBox {
+    /// An empty box with these distances between its edges and its text.
+    pub fn new(insets: [u32; 4]) -> Self {
+        Self {
+            insets,
+            ..Self::default()
+        }
+    }
+
+    pub fn blocks(&self) -> &[ObjectId] {
+        &self.blocks
+    }
+
+    /// Whether two boxes are equal in all but their blocks.
+    pub fn same_form(&self, other: &Self) -> bool {
+        let bare = |frame: &Self| Self {
+            blocks: Vec::new(),
+            ..frame.clone()
+        };
+        bare(self) == bare(other)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +194,26 @@ impl Relation {
 }
 
 impl Object {
+    /// The box in a text document that this object is.
+    pub fn story_box(&self) -> Option<&StoryBox> {
+        match self {
+            Self::Drawing(Drawing {
+                shape: Shape::StoryBox(frame),
+                ..
+            }) => Some(frame),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_blocks(&self) -> bool {
+        match self {
+            Self::Table(table) => table.has_stories(),
+            _ => self
+                .story_box()
+                .is_some_and(|frame| !frame.blocks.is_empty()),
+        }
+    }
+
     pub fn relations(&self) -> impl Iterator<Item = Relation> {
         let series: &[Series] = match self {
             Self::Chart(chart) => &chart.series,
@@ -166,10 +241,9 @@ impl Object {
             .enumerate()
             .flat_map(|(index, series)| {
                 [
-                    Some(Relation::Series {
-                        index,
-                        values: series.values,
-                    }),
+                    series
+                        .values
+                        .map(|values| Relation::Series { index, values }),
                     series
                         .categories
                         .map(|values| Relation::Categories { index, values }),

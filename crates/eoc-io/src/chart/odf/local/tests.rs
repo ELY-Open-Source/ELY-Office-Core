@@ -78,8 +78,8 @@ fn local_addresses_bind_the_real_table_and_split_only_changed_repeated_cells() -
         let base = doc.snapshot()?;
         let (sheet, table, chart) = objects(&base, id)?;
         assert_eq!((table.rows(), table.columns()), (4, 4));
-        assert_eq!(chart.series[0].values, region(sheet, 1..4, 2..3));
-        assert_eq!(chart.series[1].values, region(sheet, 1..4, 1..2));
+        assert_eq!(chart.series[0].values, Some(region(sheet, 1..4, 2..3)));
+        assert_eq!(chart.series[1].values, Some(region(sheet, 1..4, 1..2)));
         assert_eq!(
             chart.series[0].name_cell,
             Some(CellAddress {
@@ -193,7 +193,7 @@ fn row_and_column_ranges_and_series_labels_are_followed_without_reordering_the_t
     let base = doc.snapshot()?;
     let (sheet, table, chart) = objects(&base, id)?;
     let mut chart = chart.clone();
-    chart.series[0].values = region(sheet, 1..2, 1..4);
+    chart.series[0].values = Some(region(sheet, 1..2, 1..4));
     chart.series[0].name_cell = Some(CellAddress {
         table: sheet,
         row: 0,
@@ -470,7 +470,7 @@ fn error_bars_come_change_and_go_in_an_existing_file() -> Result<()> {
         let (doc, id) = open(&second)?;
         let base = doc.snapshot()?;
         let mut item = objects(&base, id)?.2.clone();
-        let column = item.series[0].values;
+        let column = item.series[0].values.unwrap();
         item.series[1].look.errors = vec![bars(ErrorAmount::Own {
             plus: Some(ErrorSource::Cells(column)),
             minus: Some(ErrorSource::Cells(column)),

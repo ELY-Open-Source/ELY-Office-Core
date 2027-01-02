@@ -26,6 +26,7 @@ pub(crate) mod colors;
 mod create;
 mod decode;
 mod encode;
+pub(crate) use encode::writes;
 pub(super) use encode::{cell_body, cell_text, changed_cell, fill_markup};
 mod frames;
 pub(super) use frames::layout_bounds;
@@ -34,6 +35,7 @@ mod list;
 mod overrides;
 pub(super) mod paper;
 mod patch;
+pub(super) mod pictured;
 mod save;
 mod style;
 #[cfg(test)]
@@ -218,6 +220,7 @@ pub(super) fn read(
         let layout = book.single_related(path, "slideLayout")?;
         let mut decoder = catalog.page_reader(book.class, layout.as_deref(), root)?;
         let local = overrides::read(book, path, &mut decoder)?;
+        decoder.media.open(book, path, root)?;
         let mut layer = colors::layer(root, &mut decoder)?;
         if let Some(value) = local {
             if !value.complete {

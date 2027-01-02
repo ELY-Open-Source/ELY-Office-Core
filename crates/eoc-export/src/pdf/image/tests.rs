@@ -150,8 +150,9 @@ fn pdf_matrices_rotate_clockwise_in_page_coordinates_after_each_flip() {
 #[test]
 fn quarter_turn_clips_the_correct_source_axis_even_when_the_original_frame_is_off_page() {
     for (flip_x, colors, expected) in [
-        (false, [255, 255, 255, 0, 0, 0], "0 -10 20 0 30 100 cm"),
-        (true, [255, 0, 0, 0, 255, 255], "0 10 20 0 30 90 cm"),
+        // White above black takes one bit for each sample.
+        (false, &[128, 0][..], "0 -10 20 0 30 100 cm"),
+        (true, &[255, 0, 0, 0, 255, 255], "0 10 20 0 30 90 cm"),
     ] {
         let (snapshot, page) = sample(
             DrawingStyle {
@@ -169,7 +170,7 @@ fn quarter_turn_clips_the_correct_source_axis_even_when_the_original_frame_is_of
         assert!(contains(&pdf, expected.as_bytes()));
         assert!(contains(
             &pdf,
-            &[&b"stream\n"[..], &colors, &b"\nendstream"[..]].concat()
+            &[&b"stream\n"[..], colors, &b"\nendstream"[..]].concat()
         ));
     }
     let (snapshot, page) = sample(
@@ -186,7 +187,7 @@ fn quarter_turn_clips_the_correct_source_axis_even_when_the_original_frame_is_of
 }
 
 #[test]
-fn fractional_crops_extend_only_the_image_matrix_and_preserve_the_rotated_clip() {
+fn cut_pictures_fill_their_turned_frame_with_whole_samples() {
     let crop = Crop::new(12_500, 0, 12_500, 0).unwrap();
     let (snapshot, page) = sample(
         DrawingStyle {
@@ -198,10 +199,8 @@ fn fractional_crops_extend_only_the_image_matrix_and_preserve_the_rotated_clip()
         30,
     );
     let pdf = encode(&snapshot, &page).unwrap();
-    assert!(contains(
-        &pdf,
-        b"30 40 20 40 re W n\n0 -53.3333333 20 0 30 86.6666667 cm"
-    ));
+    assert!(contains(&pdf, b"30 40 20 40 re W n\n0 -40 20 0 30 80 cm"));
+    assert!(contains(&pdf, b"/Width 3 /Height 2"));
     let crop = Crop::new(25_000, 0, 25_000, 0).unwrap();
     let (snapshot, page) = sample(
         DrawingStyle {
@@ -553,15 +552,9 @@ fn reduced_cuts_leave_their_hidden_part_out_and_keep_transparency() {
         height: 200,
         rgba: picture.into_raw(),
     };
-    let axis = |samples: Range<usize>, size| Axis {
-        samples,
-        start: 0.,
-        size,
-    };
     let mut never = || false;
     let mut out = Writer::new(&mut never).unwrap();
-    let (x, y) = (axis(200..400, 1.), axis(0..200, 1.));
-    let made = pixels(&mut out, page, &x, &y, &[]).unwrap();
+    let made = pixels(&mut out, page, &[200..400, 0..200], &[]).unwrap();
     let mut small = reduced::shrink(&mut out, &made, [50, 50]).unwrap();
     assert!(!small.opaque);
     let alpha = &small.alpha[..50];
@@ -594,9 +587,94 @@ fn a_palette_keeps_every_sample() {
     let rows: Vec<u8> = (0..400 * 200).map(|i| (i / 7 % 3) as u8).collect();
     writer.write_image_data(&rows).unwrap();
     writer.finish().unwrap();
-    assert!(reduced::has_palette(&data));
+    assert!(reduced::stays_sharp(&data));
     let (snapshot, page) = sample_of(&data, Default::default(), Crop::default(), 20, 30);
     let pdf = encode_as(&snapshot, &page, PdfPictures::Reduced).unwrap();
     assert!(pdf == encode(&snapshot, &page).unwrap());
     assert!(contains(&pdf, b"/Width 400 /Height 200"));
+}
+
+// The PDFs of Word, Excel and PowerPoint 16.0.20625 agree on a picture of 300 by 200 samples.
+#[test]
+fn cuts_at_broken_samples_are_those_of_office() {
+    for (pixels, [first, last], kept) in [
+        (300, [3_433, 0], 10..300),
+        (300, [3_500, 0], 10..300),
+        (300, [3_567, 0], 11..300),
+        (300, [0, 3_433], 0..290),
+        (300, [0, 3_500], 0..290),
+        (300, [0, 3_567], 0..289),
+        (300, [3_433, 3_433], 10..289),
+        (300, [3_567, 3_567], 11..290),
+        (300, [3_467, 3_467], 10..289),
+        (300, [3_533, 3_533], 11..290),
+        (300, [3_433, 3_533], 10..289),
+        (300, [3_533, 3_433], 11..290),
+        (200, [5_150, 0], 10..200),
+        (200, [5_350, 0], 11..200),
+        (200, [0, 5_150], 0..190),
+        (200, [0, 5_350], 0..189),
+        (200, [5_200, 5_200], 10..189),
+        (200, [5_300, 5_300], 11..190),
+        (200, [5_150, 5_300], 10..189),
+        (200, [5_300, 5_150], 11..190),
+    ] {
+        assert_eq!(cut(pixels, [first, last]), kept, "{pixels} {first} {last}");
+    }
+    for (pixels, cuts) in [(1, [99_999, 0]), (1, [0, 99_999]), (3, [50_000, 49_999])] {
+        let kept = cut(pixels, cuts);
+        assert!(kept.len() == 1 && kept.end <= pixels as usize, "{kept:?}");
+    }
+}
+
+#[test]
+fn black_and_white_takes_one_bit_for_each_sample() {
+    let lit = |x: u32, y: u32| x == y || x == 9;
+    let mut picture = ::image::RgbaImage::new(10, 3);
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        pixel.0 = if lit(x, y) { [255; 4] } else { [0, 0, 0, 255] };
+    }
+    let encoded = |picture: &::image::RgbaImage| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .unwrap();
+        let (snapshot, page) =
+            sample_of(png.get_ref(), Default::default(), Crop::default(), 20, 30);
+        encode(&snapshot, &page).unwrap()
+    };
+    let form =
+        b"/Width 10 /Height 3 /BitsPerComponent 1 /Interpolate false /ColorSpace /DeviceGray";
+    let pdf = encoded(&picture);
+    assert!(contains(&pdf, form));
+    assert!(contains(
+        &pdf,
+        b"stream\n\x80\x40\x40\x40\x20\x40\nendstream"
+    ));
+    picture.get_pixel_mut(5, 1).0[3] = 128;
+    let pdf = encoded(&picture);
+    assert!(contains(&pdf, form) && contains(&pdf, b"/SMask "));
+    picture.get_pixel_mut(5, 1).0[0] = 1;
+    assert!(contains(
+        &encoded(&picture),
+        b"/BitsPerComponent 8 /Interpolate true /ColorSpace /DeviceRGB"
+    ));
+}
+
+#[test]
+fn one_bit_samples_are_never_reduced_to_a_photograph() {
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, 400, 200);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::One);
+    let mut writer = encoder.write_header().unwrap();
+    let rows: Vec<u8> = (0..50 * 200).map(|i| (i * 37 % 251) as u8).collect();
+    writer.write_image_data(&rows).unwrap();
+    writer.finish().unwrap();
+    let (snapshot, page) = sample_of(&data, Default::default(), Crop::default(), 20, 30);
+    let pdf = encode_as(&snapshot, &page, PdfPictures::Reduced).unwrap();
+    assert!(contains(
+        &pdf,
+        b"/Width 400 /Height 200 /BitsPerComponent 1"
+    ));
 }

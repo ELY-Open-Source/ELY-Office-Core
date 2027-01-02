@@ -170,7 +170,12 @@ fn explicit(
             bytes: paragraph.bytes.start + run.bytes.start..paragraph.bytes.start + run.bytes.end,
             format: run.format.clone(),
         });
-        keep_shown(&mut result, value.text(), &shown.collect::<Vec<_>>());
+        keep_shown(
+            &mut result,
+            value.text(),
+            &shown.collect::<Vec<_>>(),
+            [true; 2],
+        );
         for run in &paragraph.formats {
             if run.format != *base {
                 let start = paragraph.bytes.start;

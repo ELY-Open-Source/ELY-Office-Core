@@ -11,7 +11,11 @@ use roxmltree::Node;
 
 use crate::word::sections::on;
 use crate::word::table::{theme_rgb, themed};
-use crate::xml;
+use crate::{Error, Result, xml};
+
+/// Word keeps eight bits of a thickness and five of a distance. A larger value loses the bits above.
+const WIDTHS: i64 = 256;
+const SPACES: i64 = 32;
 
 const STYLES: &[(&str, RuleStyle)] = &[
     ("none", RuleStyle::None),
@@ -135,13 +139,13 @@ fn edge(node: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Option<ParagraphB
         return Some(ParagraphBorder::default());
     }
     let number = |key| match node.attribute((w, key)) {
-        Some(value) => value.trim_ascii().parse::<u16>().ok(),
+        Some(value) => value.trim_ascii().parse::<i64>().ok(),
         None => Some(0),
     };
     Some(ParagraphBorder {
         style,
-        width_eighth_pt: number("sz")?,
-        space_pt: number("space")?.try_into().ok()?,
+        width_eighth_pt: number("sz")?.rem_euclid(WIDTHS).try_into().ok()?,
+        space_pt: number("space")?.rem_euclid(SPACES).try_into().ok()?,
         color: color(node, w, ("color", "themeColor"), theme)?,
         shadow: on(node.attribute((w, "shadow")), false).ok()?,
     })
@@ -189,8 +193,10 @@ pub(in crate::word) fn page_borders(
 ) -> Option<PageBorders> {
     let attr = |key| node.attribute((w, key));
     let framed = |edge: Node<'_, '_>| on(edge.attribute((w, "frame")), false).unwrap_or(false);
+    let mut lines = *borders(node, w, theme).0?;
+    (lines.between, lines.bar) = (None, None);
     Some(PageBorders {
-        lines: *borders(node, w, theme).0?,
+        lines,
         from_text: attr("offsetFrom") != Some("page"),
         pages: match attr("display") {
             Some("firstPage") => BorderPages::First,
@@ -214,7 +220,10 @@ pub(super) fn shading(node: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Opt
 /// stripes as their mixture. Word itself draws no `bar`. A missing theme only changes the colors.
 pub(in crate::word) fn drawn(node: Node<'_, '_>, w: &str) -> bool {
     match node.tag_name().name() {
-        "lnNumType" => true,
+        // Word then puts the numbers into the text.
+        "lnNumType" => !node
+            .attribute((w, "distance"))
+            .is_some_and(|value| value.trim_ascii().starts_with('-')),
         "pBdr" | "pgBorders" => {
             let (lines, complete) = borders(node, w, None);
             let hatched = |lines: Arc<ParagraphBorders>| {
@@ -264,10 +273,12 @@ pub(super) fn border_block(
     source: Option<Node<'_, '_>>,
     w: &str,
     declaration: &str,
-) -> Option<String> {
-    let new = new.filter(|lines| !lines.is_empty())?;
-    let sides = sides(old, new, source, w, "");
-    Some(format!("<w:pBdr{declaration}>{sides}</w:pBdr>"))
+) -> Result<Option<String>> {
+    let Some(new) = new.filter(|lines| !lines.is_empty()) else {
+        return Ok(None);
+    };
+    let sides = sides(old, new, source, w, "")?;
+    Ok(Some(format!("<w:pBdr{declaration}>{sides}</w:pBdr>")))
 }
 
 pub(in crate::word) fn page_border_block(
@@ -275,20 +286,23 @@ pub(in crate::word) fn page_border_block(
     new: &PageBorders,
     source: Option<Node<'_, '_>>,
     w: &str,
-) -> String {
+) -> Result<String> {
+    if new.lines.between.is_some() || new.lines.bar.is_some() {
+        return Err(Error::Unrepresentable);
+    }
     let same = old.filter(|old| old.mirrored == new.mirrored);
     let frame = if new.mirrored { r#" w:frame="1""# } else { "" };
-    let sides = sides(same.map(|old| &old.lines), &new.lines, source, w, frame);
+    let sides = sides(same.map(|old| &old.lines), &new.lines, source, w, frame)?;
     let display = match new.pages {
         BorderPages::All => "allPages",
         BorderPages::First => "firstPage",
         BorderPages::NotFirst => "notFirstPage",
     };
-    format!(
+    Ok(format!(
         r#"<w:pgBorders xmlns:w="{w}" w:zOrder="{}" w:display="{display}" w:offsetFrom="{}">{sides}</w:pgBorders>"#,
         if new.behind_text { "back" } else { "front" },
         if new.from_text { "text" } else { "page" },
-    )
+    ))
 }
 
 fn sides(
@@ -297,7 +311,7 @@ fn sides(
     source: Option<Node<'_, '_>>,
     w: &str,
     frame: &str,
-) -> String {
+) -> Result<String> {
     let mut old = old.copied().unwrap_or_default();
     let mut new = *new;
     let mut block = String::new();
@@ -319,6 +333,9 @@ fn sides(
             block.push_str(&format!(r#"<w:{key} w:val="{style}"/>"#));
             continue;
         }
+        if i64::from(line.width_eighth_pt) >= WIDTHS || i64::from(line.space_pt) >= SPACES {
+            return Err(Error::Unrepresentable);
+        }
         let shadow = if line.shadow { r#" w:shadow="1""# } else { "" };
         block.push_str(&format!(
             r#"<w:{key} w:val="{style}" w:sz="{}" w:space="{}" w:color="{}"{shadow}{frame}/>"#,
@@ -327,7 +344,7 @@ fn sides(
             ink(line.color),
         ));
     }
-    block
+    Ok(block)
 }
 
 /// The values of `fill`, `val` and `color`.

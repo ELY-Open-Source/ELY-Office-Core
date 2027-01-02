@@ -65,6 +65,8 @@ pub struct PictureLayout {
     pub locked: bool,
     pub allow_overlap: bool,
     pub layout_in_cell: bool,
+    /// Drawn behind the text although the text keeps clear of it. Word does this with tight wrapping.
+    pub behind: bool,
     /// Top, right, bottom and left distances in EMU.
     pub distances: [u32; 4],
     /// Polygon vertices in a 21600 × 21600 coordinate system.
@@ -83,6 +85,7 @@ impl Default for PictureLayout {
             locked: false,
             allow_overlap: true,
             layout_in_cell: true,
+            behind: false,
             distances: [0; 4],
             contour: Vec::new(),
         }
@@ -102,8 +105,19 @@ impl PictureLayout {
         }
     }
 
+    /// Whether the object is drawn before the text.
+    pub fn is_behind(&self) -> bool {
+        match self.wrap {
+            WrapMode::Behind => true,
+            WrapMode::InFront | WrapMode::Inline => false,
+            WrapMode::Square | WrapMode::Tight | WrapMode::Through | WrapMode::TopBottom => {
+                self.behind
+            }
+        }
+    }
+
     pub fn validate(&self, drawing: &Drawing) -> Result<(), ModelError> {
-        if !matches!(drawing.shape, Shape::Picture(_)) {
+        if !matches!(drawing.shape, Shape::Picture(_) | Shape::StoryBox(_)) {
             return Err(ModelError::InvalidLocation);
         }
         self.validate_frame(drawing.into())
@@ -214,17 +228,17 @@ impl Model {
             let Object::Drawing(drawing) = entry.object.as_ref() else {
                 continue;
             };
-            if !matches!(drawing.shape, Shape::Picture(_)) || self.slide_of(id)?.is_some() {
+            if !matches!(drawing.shape, Shape::Picture(_) | Shape::StoryBox(_))
+                || self.slide_of(id)?.is_some()
+            {
                 continue;
             }
-            let mode = entry
-                .picture_layout
-                .as_ref()
-                .map_or_else(|| PictureLayout::for_drawing(drawing).wrap, |l| l.wrap);
-            if mode == WrapMode::Inline {
+            let plain = PictureLayout::for_drawing(drawing);
+            let layout = entry.picture_layout.as_deref().unwrap_or(&plain);
+            if layout.wrap == WrapMode::Inline {
                 continue;
             }
-            let group = usize::from(mode == WrapMode::Behind);
+            let group = usize::from(layout.is_behind());
             if let Some(level) = entry.picture_layer {
                 levels.insert(id, level);
                 assign_layers(
@@ -252,7 +266,7 @@ impl Model {
         let Object::Drawing(drawing) = self.object(id)? else {
             return Err(ModelError::InvalidLocation);
         };
-        if !matches!(drawing.shape, Shape::Picture(_))
+        if !matches!(drawing.shape, Shape::Picture(_) | Shape::StoryBox(_))
             || self.slide_of(id)?.is_some()
             || self
                 .picture_layout(id)?
@@ -325,7 +339,7 @@ impl Model {
             self.object(picture)?,
             Object::Equation(_)
                 | Object::Drawing(Drawing {
-                    shape: Shape::Picture(_),
+                    shape: Shape::Picture(_) | Shape::StoryBox(_),
                     ..
                 })
         ) || !matches!(self.object(paragraph)?, Object::Paragraph(text) if text.is_char_boundary(byte))
@@ -418,6 +432,10 @@ impl Model {
         };
         layout.validate(drawing)?;
         self.check_edit_target(EditTarget::Object(id))?;
+        let layout = PictureLayout {
+            behind: layout.is_behind() && layout.wrap != WrapMode::Behind,
+            ..layout
+        };
         let entry = self
             .objects
             .get_mut(&id)

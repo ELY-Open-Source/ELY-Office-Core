@@ -663,7 +663,7 @@ struct Framed {
     graphic: SheetGraphic,
     /// Some of it has no drawn form.
     partial: bool,
-    references: Vec<CellRange>,
+    references: Vec<Option<CellRange>>,
     untracked: bool,
 }
 
@@ -707,7 +707,8 @@ fn chart(
     match xml::parse(source) {
         Ok(doc) => {
             let found = links::read(doc.root_element(), book.class, drawn, sheets);
-            (framed.references, framed.untracked) = (found.0, found.1 || several);
+            framed.references = found.0.into_iter().map(Some).collect();
+            framed.untracked = found.1 || several;
         }
         Err(error) if error.interrupted() => return Err(error),
         Err(_) => framed.untracked = true,
@@ -856,14 +857,14 @@ pub(super) fn read(
         named.then(|| Arc::new(ChartTheme { theme, scripts }))
     });
     let slicers = slicers::read(book, path, sheets)?;
-    let own_looks = if slicers.is_empty() {
-        BTreeMap::new()
+    let timelines = slicers::timelines(book, path, sheets)?;
+    let own_looks = if slicers.is_empty() && timelines.is_empty() {
+        slicers::Looks::default()
     } else {
         let styles = book.styles()?;
         let root = styles.as_ref().map(roxmltree::Document::root_element);
         slicers::looks(root, &super::styles::Colors::read(book, root)?)?
     };
-    let timelines = slicers::timelines(book, path, sheets)?;
     let names = book
         .xml(&part)?
         .contains(chart::CHARTEX)
@@ -910,11 +911,12 @@ pub(super) fn read(
                 let found = match shown {
                     Shown::Slicer(name) => slicers.get(name).map(|slicer| {
                         let drawn = eoc_table::slicers::draws_style(&slicer.style)
-                            || own_looks.contains_key(&slicer.style);
+                            || own_looks.slicers.contains_key(&slicer.style);
                         (SheetGraphic::Slicer(slicer.clone().into()), drawn)
                     }),
                     Shown::Timeline(name) => timelines.get(name).map(|timeline| {
-                        let drawn = eoc_table::timelines::draws_style(&timeline.style);
+                        let drawn = eoc_table::timelines::draws_style(&timeline.style)
+                            || own_looks.timelines.contains_key(&timeline.style);
                         (SheetGraphic::Timeline(timeline.clone().into()), drawn)
                     }),
                 };

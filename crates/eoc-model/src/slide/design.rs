@@ -142,6 +142,14 @@ pub enum PlaceholderKind {
     SlideImage,
 }
 
+impl PlaceholderKind {
+    /// Whether PresentationML has this kind only on pages for notes and handouts. PowerPoint does
+    /// not open a presentation with one on a slide, a layout or a master.
+    pub fn is_for_paper(self) -> bool {
+        matches!(self, Self::Header | Self::SlideImage)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Placeholder {
     pub kind: PlaceholderKind,
@@ -407,15 +415,20 @@ impl Model {
         self.assign_box_design(id, design)
     }
 
-    /// See [`Transaction::keep_shown_fonts`].
-    pub fn keep_shown_fonts(
+    /// Lets the complex letters of a text box keep the fonts that `runs` name for all letters.
+    pub fn keep_complex_fonts(
         &mut self,
         id: ObjectId,
         runs: &[TextFormat],
     ) -> Result<(), ModelError> {
         let old = self.box_design(id)?;
         let mut design = old.cloned().unwrap_or_default();
-        keep_shown(&mut design, EditTarget::Object(id).text(self)?, runs);
+        keep_shown(
+            &mut design,
+            EditTarget::Object(id).text(self)?,
+            runs,
+            [false, true],
+        );
         if old == Some(&design) || design == BoxDesign::default() {
             return Ok(());
         }
@@ -473,15 +486,6 @@ impl Transaction<'_> {
         design.name_fonts(&bytes, &[Some(BoxFont::Named(family)), None]);
         self.0.set_box_design(id, design)
     }
-
-    /// Lets the East Asian and complex letters of a text box keep the fonts that `runs` name for all letters.
-    pub fn keep_shown_fonts(
-        &mut self,
-        id: ObjectId,
-        runs: &[TextFormat],
-    ) -> Result<(), ModelError> {
-        self.0.keep_shown_fonts(id, runs)
-    }
 }
 
 impl BoxDesign {
@@ -538,6 +542,17 @@ impl BoxDesign {
         if at < range.end {
             result.push(named(at..range.end, None));
         }
+        result.dedup_by(|next, last| {
+            let same = last.bytes.end == next.bytes.start
+                && BoxThemeRun {
+                    bytes: last.bytes.clone(),
+                    ..next.clone()
+                } == *last;
+            if same {
+                last.bytes.end = next.bytes.end;
+            }
+            same
+        });
         self.theme_runs = result;
     }
 

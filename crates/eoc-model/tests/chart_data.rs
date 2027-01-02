@@ -176,8 +176,10 @@ fn one_invalid_pair_does_not_leave_earlier_bindings_or_change_history() -> Resul
     let doc = Document::new(m)?;
     let start = doc.snapshot()?;
     let mut invalid = bound(b, b);
+    // Two columns with other rows than the values are neither levels nor one line of names.
     let bad_range = CellRange {
-        row_count: 1,
+        row_count: 2,
+        column_count: 2,
         ..range(a, 0)
     };
     invalid.series[0].categories = Some(bad_range);

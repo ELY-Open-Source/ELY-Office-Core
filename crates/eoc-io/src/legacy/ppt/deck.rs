@@ -21,7 +21,7 @@ struct Document<'a> {
     size: SlideSize,
     masters: Option<Record<'a>>,
     slides: Option<Record<'a>>,
-    fonts: Vec<String>,
+    fonts: Vec<text::Face>,
     images: Images<'a>,
 }
 

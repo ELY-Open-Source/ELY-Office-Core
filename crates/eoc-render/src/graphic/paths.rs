@@ -1,9 +1,12 @@
+use super::picture_fill::FillPicture;
+use super::scaling::Medium;
 use super::{Point, Rect, RenderError, Result, Rotation, bounds, drawing, multiply};
 use crate::{EMU_PER_LOGICAL_PX, MAX_EMU};
 use eoc_model::{
-    ColorStop, DrawingStyle, Fill, Model, ObjectId, Segment, Shape, SlideTransform, Stroke,
-    VectorPath,
+    ColorStop, DrawingStyle, Fill, LineJoin, Model, ObjectId, PictureFill, Segment, Shape,
+    SlideTransform, Stroke, VectorPath,
 };
+use eoc_text::Fonts;
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Transform};
 
 #[derive(Clone, Copy)]
@@ -140,6 +143,7 @@ pub(super) fn fill(
     scale: Scale,
     base: [u8; 4],
     on_slide: Option<SlideTransform>,
+    (fonts, medium): (&Fonts, Medium),
 ) -> Result<()> {
     let (path, rule) = scale.geometry(shape)?;
     let Some(fill) = fill else {
@@ -152,6 +156,18 @@ pub(super) fn fill(
     }
     let mut mask = Mask::new(canvas.width(), canvas.height()).ok_or(RenderError::ResourceLimit)?;
     mask.fill_path(&path, rule, true, Transform::identity());
+    if let Fill::Picture(picture) = fill {
+        let straight = !matches!(shape, Shape::Ellipse | Shape::Path(_));
+        return pictured(
+            canvas,
+            &mask,
+            picture,
+            scale,
+            on_slide,
+            straight,
+            (fonts, medium),
+        );
+    }
     let (vx, vy, mixed) = if let Fill::Linear { angle, stops } = fill {
         let (x, y) = Rotation::new(*angle).apply(1., 0., 0., 0.);
         (x, y, super::blended(stops))
@@ -172,6 +188,7 @@ pub(super) fn fill(
         let y = ((i / width) as f64 + 0.5 - scale.origin[1]) / scale.y;
         let [r, g, b, a] = match fill {
             Fill::Solid(rgba) => *rgba,
+            Fill::Picture(_) => return Err(RenderError::InvalidGeometry),
             Fill::Linear { .. } => {
                 let pos =
                     ((x - 0.5 * scale.width) * vx + (y - 0.5 * scale.height) * vy) / span + 0.5;
@@ -201,29 +218,98 @@ pub(super) fn fill(
     Ok(())
 }
 
+fn pictured(
+    canvas: &mut Pixmap,
+    mask: &Mask,
+    fill: &PictureFill,
+    scale: Scale,
+    on_slide: Option<SlideTransform>,
+    rectangle: bool,
+    (fonts, medium): (&Fonts, Medium),
+) -> Result<()> {
+    // The corner and size of the upright box around a turned shape.
+    let around = on_slide.filter(|_| fill.upright).map(|transform| {
+        let (w, h) = (scale.width, scale.height);
+        let corners = [[0., 0.], [w, 0.], [w, h], [0., h]].map(|at| transform.apply(at));
+        let edge = |axis: usize, start: f64, pick: fn(f64, f64) -> f64| {
+            corners.iter().map(|at| at[axis]).fold(start, pick)
+        };
+        let low = [0, 1].map(|axis| edge(axis, f64::MAX, f64::min));
+        let high = [0, 1].map(|axis| edge(axis, f64::MIN, f64::max));
+        (transform, low, [high[0] - low[0], high[1] - low[1]])
+    });
+    let size = around.map_or([scale.width, scale.height], |(_, _, size)| size);
+    let unit = [scale.x, scale.y];
+    let area = [size[0] * unit[0], size[1] * unit[1]];
+    let turned = around.is_some_and(|(transform, ..)| {
+        let [[_, across], [down, _]] = transform.axes();
+        across != 0. || down != 0.
+    });
+    let Some(picture) = FillPicture::new(fill, [area, unit], [!turned, rectangle], fonts, medium)?
+    else {
+        return Ok(());
+    };
+    let width = canvas.width() as usize;
+    let pixels = canvas.data_mut().as_chunks_mut::<4>().0;
+    for (i, (out, &coverage)) in pixels.iter_mut().zip(mask.data()).enumerate() {
+        if coverage == 0 {
+            continue;
+        }
+        let mut at = [
+            (i % width) as f64 + 0.5 - scale.origin[0],
+            (i / width) as f64 + 0.5 - scale.origin[1],
+        ];
+        if let Some((transform, low, _)) = around {
+            let place = transform.apply([at[0] / unit[0], at[1] / unit[1]]);
+            at = [0, 1].map(|axis| (place[axis] - low[axis]) * unit[axis]);
+        }
+        *out = picture.at(at).map(|channel| multiply(channel, coverage));
+    }
+    Ok(())
+}
+
 pub(super) fn outline(
     canvas: &mut Pixmap,
     shape: &Shape,
     scale: Scale,
     stroke: Stroke,
+    join: LineJoin,
 ) -> Result<()> {
     let (path, _) = scale.geometry(shape)?;
-    line(canvas, &path, scale, stroke)
+    line(canvas, &path, scale, stroke, join)
 }
 
-pub(super) fn line_style(width: f32) -> tiny_skia::Stroke {
-    tiny_skia::Stroke {
+pub(super) fn line_style(width: f32, join: LineJoin) -> tiny_skia::Stroke {
+    let mut style = tiny_skia::Stroke {
         width,
         line_cap: tiny_skia::LineCap::Round,
         ..Default::default()
-    }
+    };
+    style.line_join = match join {
+        LineJoin::Round => tiny_skia::LineJoin::Round,
+        LineJoin::Bevel => tiny_skia::LineJoin::Bevel,
+        LineJoin::Miter(limit) => {
+            style.miter_limit = (limit as f32 / 100_000.).max(1.);
+            tiny_skia::LineJoin::Miter
+        }
+    };
+    style
 }
 
-fn line(canvas: &mut Pixmap, path: &Path, scale: Scale, stroke: Stroke) -> Result<()> {
+fn line(
+    canvas: &mut Pixmap,
+    path: &Path,
+    scale: Scale,
+    stroke: Stroke,
+    join: LineJoin,
+) -> Result<()> {
     if stroke.width_emu > MAX_EMU {
         return Err(RenderError::InvalidGeometry);
     }
-    let stroke_style = line_style((stroke.width_emu as f64 * scale.x.min(scale.y)) as f32);
+    let stroke_style = line_style(
+        (stroke.width_emu as f64 * scale.x.min(scale.y)) as f32,
+        join,
+    );
     canvas.stroke_path(
         path,
         &color(stroke.rgba),
@@ -344,6 +430,7 @@ impl Connector {
             &b.finish().ok_or(RenderError::InvalidGeometry)?,
             scale,
             stroke,
+            LineJoin::default(),
         )
     }
 }

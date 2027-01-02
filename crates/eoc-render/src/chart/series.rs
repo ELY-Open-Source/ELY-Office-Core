@@ -112,11 +112,11 @@ fn coordinates(
         let place = if series.kind == ChartKind::Scatter {
             // A text among the places lets Excel count the points.
             match &data.category_numbers {
-                Some(numbers) => numbers[i],
+                Some(numbers) => numbers.get(i).copied().flatten(),
                 None => Some(rank as f64 + 1.),
             }
         } else {
-            let number = data.category_numbers.as_ref().and_then(|v| v[i]);
+            let number = data.category_numbers.as_ref().and_then(|v| *v.get(i)?);
             domain.place(rank, number)
         };
         rank += 1;

@@ -1,6 +1,6 @@
 use eoc_model::{
     CalculatedValue as V, CellAddress, CellRange, CellValue as Data, Condition, ConditionalRule,
-    ConditionalStyle, Format, ModelError, ObjectId, RulePrompt, RuleSettings, ScaleStop,
+    ConditionalStyle, Format, ModelError, ObjectId, RuleLook, RulePrompt, RuleSettings, ScaleStop,
     ScaleValue, SheetRule, Snapshot, ValidationKind, ValidationRule, ValidationSeverity,
 };
 use eoc_table::{
@@ -70,11 +70,12 @@ fn high(range: CellRange, source: &str) -> SheetRule {
             stop_if_true: true,
             condition: Condition::Expression,
             style: ConditionalStyle {
-                fill_rgb: Some([1, 2, 3]),
+                fill: Some([1, 2, 3].into()),
                 font: Format {
                     bold: Some(true),
                     ..Default::default()
                 },
+                ..ConditionalStyle::default()
             },
         },
         vec![source.into()],
@@ -127,7 +128,7 @@ fn dropdown(s: &Snapshot, address: CellAddress, items: &[V]) -> Result<(), RuleE
 
 fn color(s: &Snapshot, address: CellAddress, rgb: [u8; 3]) -> Result<(), RuleError> {
     let current = rules::style(s, address, &CONTEXT)?;
-    assert_eq!(current.fill_rgb, Some(rgb));
+    assert_eq!(current.fill_rgb(), Some(rgb));
     assert_eq!(current.font.bold, (rgb == [1, 2, 3]).then_some(true));
     Ok(())
 }
@@ -280,10 +281,7 @@ fn split_and_replace_keep_destination_rules_and_requery_the_changed_dropdown_sou
         8,
     )?;
     assert_eq!(n, 1);
-    assert_eq!(
-        rules::style(&words, target, &CONTEXT)?,
-        ConditionalStyle::default()
-    );
+    assert_eq!(rules::style(&words, target, &CONTEXT)?, RuleLook::default());
     let (numbers, n) = replace_all(&doc, &words, area(id, 1, 4, 3, 1), query("2"), "4", 8)?;
     assert_eq!(n, 1);
     assert_eq!(table(numbers.model(), id)?.value(1, 4), Data::Number(4.));
@@ -356,7 +354,7 @@ fn special_paste_keeps_destination_validation_and_only_transfers_requested_forma
             &[V::Text("1".into()), V::Text("3".into())],
         )?;
         let current = rules::style(snapshot, target, &CONTEXT)?;
-        assert_eq!(current.fill_rgb, (!wrap).then_some([1, 2, 3]));
+        assert_eq!(current.fill_rgb(), (!wrap).then_some([1, 2, 3]));
     }
     Ok(())
 }

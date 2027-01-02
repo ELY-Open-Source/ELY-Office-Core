@@ -1,9 +1,11 @@
 mod color;
 mod drawn;
+mod look;
 mod settings;
 mod spark;
 pub use color::*;
 pub use drawn::*;
+pub use look::*;
 pub use settings::*;
 pub use spark::*;
 

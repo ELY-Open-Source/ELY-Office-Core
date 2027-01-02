@@ -350,7 +350,7 @@ fn filtered_table(id: ObjectId, table_id: Option<u32>) -> Result<Table> {
             stop_if_true: true,
             condition: Condition::Expression,
             style: ConditionalStyle {
-                fill_rgb: Some([12, 34, 56]),
+                fill: Some([12, 34, 56].into()),
                 ..Default::default()
             },
         },
