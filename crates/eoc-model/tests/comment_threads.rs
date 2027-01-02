@@ -60,12 +60,17 @@ fn reply_resolution_removal_and_rebasing_share_the_comment_history() -> Result<(
             bytes: 3..9
         }
     );
+    // In Word the whole thread goes with the last letter under it.
+    let emptied = doc.edit(shifted.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(p), &[(3..9, "")])
+    })?;
     assert_eq!(
-        doc.edit(shifted.version(), |tx| tx
-            .replace_utf8(EditTarget::Object(p), &[(3..9, "")]))
-            .err(),
-        Some(ModelError::CommentInUse(id))
+        emptied.model().comment_thread(id),
+        Err(ModelError::MissingComment(id))
     );
+    assert_eq!(emptied.changes().comments, [id].into());
+    let shifted = doc.undo(emptied.version())?;
+    assert_eq!(shifted.model().comment_thread(id)?, &thread);
     let reopened = doc.edit(shifted.version(), |tx| tx.set_comment_resolved(id, false))?;
     assert!(!reopened.model().comment_thread(id)?.resolved);
     assert_eq!(reopened.changes().comments, [id].into());

@@ -240,7 +240,9 @@ fn pages_multivalue_column_totals_and_discrete_and_calendar_groups_round_trip() 
         let bytes = source(class, true, false)?;
         let xml = part(&bytes, REPORT)?;
         assert!(xml.contains(r#"<field x="-2"/>"#));
-        assert!(xml.contains(r#"<pageField fld="3""#));
+        // Excel refuses a report filter with a current item that also has a list of chosen ones.
+        assert!(xml.contains(r#"<pageField fld="3" hier="-1" item="0"/>"#));
+        assert!(!xml.contains("multipleItemSelectionAllowed") && !xml.contains(r#" h="1""#));
         assert!(xml.contains(r#"<dataFields count="2""#));
         let mut session = Session::default();
         let id = session.open_bytes(&bytes)?;
@@ -335,7 +337,7 @@ fn opaque_report_extensions_survive_neighbor_edits_without_enabling_report_overw
     let (_, anchor) = ids(&before);
     assert!(matches!(
         pivot::get(&before, anchor),
-        Err(pivot::Error::Missing(_))
+        Err(pivot::Error::Kept { rules: false, .. })
     ));
     assert!(
         before

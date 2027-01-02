@@ -1,10 +1,12 @@
 //! Fill, line and text color that a shape takes from the theme through its style.
 //! ECMA-376 Part 1 §20.1.4.1 and §20.1.4.2. What the shape states itself comes first.
 use eoc_model::{
-    CenterForm, ChartColor, ColorChange, ColorSource, ColorStop, Effects, Shadow, Stroke,
+    CenterForm, ChartColor, ColorChange, ColorSource, ColorStop, Effects, LineJoin, PictureFill,
+    Shadow, Stroke,
 };
 
 use super::cast::{self, Cast};
+use super::pictured::{self, Media};
 use super::{decode::Decoder, *};
 use crate::slides::art::{
     form,
@@ -52,6 +54,7 @@ pub(super) enum Recipe {
         /// The dots, then what lies between them.
         colors: Box<[Recipe; 2]>,
     },
+    Picture(Arc<PictureFill>),
 }
 
 /// What the lines of a gradient can follow. Rounded corners hardly show in them.
@@ -74,7 +77,11 @@ impl Recipe {
         match self {
             Self::Own(color) => color.resolve(theme),
             Self::Supplied(changes) => supplied?.clone().with(changes).resolve(theme),
-            Self::None | Self::Linear { .. } | Self::Center { .. } | Self::Pattern { .. } => None,
+            Self::None
+            | Self::Linear { .. }
+            | Self::Center { .. }
+            | Self::Pattern { .. }
+            | Self::Picture(_) => None,
         }
     }
 
@@ -142,6 +149,7 @@ impl Recipe {
                 background: colors[1].color(theme, supplied)?,
                 unit_emu: DOT_EMU,
             }),
+            Self::Picture(picture) => Some(Fill::Picture(picture.clone())),
         })
     }
 }
@@ -149,7 +157,7 @@ impl Recipe {
 #[derive(Default)]
 pub(super) struct Styles {
     fills: BTreeMap<u32, Recipe>,
-    lines: BTreeMap<u32, (u64, Recipe)>,
+    lines: BTreeMap<u32, (u64, Recipe, Option<LineJoin>)>,
     /// None for a style with a body in space.
     effects: BTreeMap<u32, Option<Cast>>,
 }
@@ -158,11 +166,27 @@ pub(super) struct Styles {
 pub(super) struct Look {
     pub fill: Option<Fill>,
     pub stroke: Option<Stroke>,
+    pub join: LineJoin,
     pub shadow: Option<Shadow>,
     pub effects: Effects,
     pub text: Option<[u8; 3]>,
     /// The first setting that is not drawn as the file states it.
     pub unread: Option<std::ops::Range<usize>>,
+}
+
+/// The corners that a line names.
+fn join(line: Node<'_, '_>, a: &str) -> Result<Option<LineJoin>> {
+    if child(line, a, "round")?.is_some() {
+        return Ok(Some(LineJoin::Round));
+    }
+    if child(line, a, "bevel")?.is_some() {
+        return Ok(Some(LineJoin::Bevel));
+    }
+    let Some(miter) = child(line, a, "miter")? else {
+        return Ok(None);
+    };
+    let limit = plain(miter, "lim").and_then(|text| percentage(text).ok());
+    Ok(Some(LineJoin::Miter(limit.unwrap_or(800_000))))
 }
 
 fn change(node: Node<'_, '_>) -> Result<Option<ColorChange>> {
@@ -215,7 +239,7 @@ fn fill_node<'a, 'i>(parent: Node<'a, 'i>, a: &str) -> Option<Node<'a, 'i>> {
 }
 
 /// Insets of left, top, right and bottom in parts of 100000. None for one that is not understood.
-fn insets(node: Node<'_, '_>) -> Option<[i32; 4]> {
+pub(super) fn insets(node: Node<'_, '_>) -> Option<[i32; 4]> {
     let mut found = [0; 4];
     for (inset, side) in found.iter_mut().zip(["l", "t", "r", "b"]) {
         if let Some(text) = node.attribute(side) {
@@ -316,8 +340,11 @@ fn pattern(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
 }
 
 /// None for a fill that is not drawn yet.
-fn area(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
+fn area(fill: Node<'_, '_>, class: Conformance, media: &Media) -> Result<Option<Recipe>> {
     match fill.tag_name().name() {
+        "blipFill" => {
+            Ok(pictured::read(fill, class, media)?.map(|fill| Recipe::Picture(fill.into())))
+        }
         "gradFill" => gradient(fill, class),
         "pattFill" => pattern(fill, class),
         _ => solid(fill, class),
@@ -334,7 +361,7 @@ fn solid(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
 }
 
 impl Styles {
-    pub fn read(theme: Node<'_, '_>, class: Conformance) -> Result<Self> {
+    pub fn read(theme: Node<'_, '_>, class: Conformance, media: &Media) -> Result<Self> {
         let a = class.drawing();
         let elements = required(theme, a, "themeElements")?;
         let formats = required(elements, a, "fmtScheme")?;
@@ -348,7 +375,7 @@ impl Styles {
         };
         for (tag, before) in [("fillStyleLst", 0), ("bgFillStyleLst", 1000)] {
             for (node, index) in listed(tag)? {
-                if let Some(fill) = area(node, class)? {
+                if let Some(fill) = area(node, class, media)? {
                     styles.fills.insert(before + index, fill);
                 }
             }
@@ -358,7 +385,7 @@ impl Styles {
                 && let Some(fill) = solid(fill, class)?
             {
                 let width = numeric(node, "w")?.unwrap_or(THIN);
-                styles.lines.insert(index, (width, fill));
+                styles.lines.insert(index, (width, fill, join(node, a)?));
             }
         }
         for (node, index) in listed("effectStyleLst")? {
@@ -388,12 +415,12 @@ impl Decoder {
         size: [u64; 2],
     ) -> Result<Option<SlidePaint>> {
         let mixed = fill_node(props, self.class.drawing())
-            .filter(|n| matches!(n.tag_name().name(), "gradFill" | "pattFill"));
+            .filter(|n| matches!(n.tag_name().name(), "gradFill" | "pattFill" | "blipFill"));
         let Some(fill) = mixed else {
             return self.paint(props);
         };
         let theme = self.mapped_theme();
-        let paint = area(fill, self.class)?
+        let paint = area(fill, self.class, &self.media)?
             .and_then(|r| r.fill(theme.as_ref(), None, size, Outline::Rectangle));
         self.complete &= paint.is_some();
         Ok(paint.flatten().map(SlidePaint::Fill))
@@ -432,6 +459,37 @@ impl Decoder {
             Some((shadow, effects)) => (shadow, effects, cast.complete),
             None => (None, Effects::default(), false),
         })
+    }
+
+    /// What a shape shows of the fill of its group. None when that is not drawn yet.
+    fn shared(&self, shape: Node<'_, '_>) -> Result<Option<Recipe>> {
+        let (p, a) = (self.class.presentation(), self.class.drawing());
+        for group in shape.ancestors().skip(1) {
+            if !group.has_tag_name((p, "grpSp")) {
+                break;
+            }
+            let Some(props) = child(group, p, "grpSpPr")? else {
+                break;
+            };
+            let Some(fill) = fill_node(props, a) else {
+                break;
+            };
+            if fill.has_tag_name((a, "grpFill")) {
+                continue;
+            }
+            return Ok(match area(fill, self.class, &self.media)? {
+                Some(Recipe::Picture(picture)) => {
+                    let direct = shape.parent() == Some(group);
+                    let part = pictured::part(&picture, shape, props, self.class)?;
+                    part.filter(|_| direct)
+                        .map(|part| Recipe::Picture(part.into()))
+                }
+                // How a gradient runs across several shapes is not measured.
+                Some(Recipe::Linear { .. } | Recipe::Center { .. }) => None,
+                known => known,
+            });
+        }
+        Ok(Some(Recipe::None))
     }
 
     pub(super) fn look(&self, shape: Node<'_, '_>, size: [u64; 2]) -> Result<Look> {
@@ -479,7 +537,12 @@ impl Decoder {
         let encloses = !shape.has_tag_name((p, "cxnSp"));
         let mut fill = None;
         if let Some(node) = fill_node(props, a).filter(|_| encloses) {
-            match area(node, self.class)?.and_then(|recipe| cover(&recipe, None)) {
+            let recipe = if node.has_tag_name((a, "grpFill")) {
+                self.shared(shape)?
+            } else {
+                area(node, self.class, &self.media)?
+            };
+            match recipe.and_then(|recipe| cover(&recipe, None)) {
                 Some(color) => fill = color,
                 None => missed(node),
             }
@@ -501,7 +564,7 @@ impl Decoder {
         let stated = own.and_then(|n| fill_node(n, a));
         let from_style = reference("lnRef")?.filter(|(_, index)| *index != 0);
         let themed = from_style.and_then(|(_, index)| self.styles.lines.get(&index));
-        width = width.or(themed.map(|(width, _)| *width));
+        width = width.or(themed.map(|(width, ..)| *width));
         if let Some(node) = stated {
             match solid(node, self.class)?.and_then(|recipe| paint(&recipe, None)) {
                 Some(color) => stroke = color,
@@ -509,7 +572,7 @@ impl Decoder {
             }
         } else if let Some((node, _)) = from_style {
             let color = supplied(node)?;
-            match themed.and_then(|(_, recipe)| paint(recipe, color.as_ref())) {
+            match themed.and_then(|(_, recipe, _)| paint(recipe, color.as_ref())) {
                 Some(color) => stroke = color,
                 None => missed(node),
             }
@@ -549,6 +612,17 @@ impl Decoder {
                 rgba,
             })
             .filter(|stroke| stroke.width_emu > 0);
+        if look.stroke.is_some() {
+            let line = child(props, a, "ln")?;
+            let own = line.map(|line| join(line, a)).transpose()?.flatten();
+            // A line that names no join has round corners in PowerPoint.
+            look.join = own
+                .or(themed.and_then(|(.., join)| *join))
+                .unwrap_or(LineJoin::Round);
+            if look.join == LineJoin::Round && preset.is_some_and(presets::pointed) {
+                look.join = LineJoin::Miter(800_000);
+            }
+        }
         Ok(look)
     }
 }
@@ -606,6 +680,11 @@ pub(super) fn apply(
             style.fill = look.fill;
         }
         style.stroke = look.stroke;
+        // A straight line has no corners.
+        style.join = match drawing.shape {
+            Shape::Connector { .. } => LineJoin::default(),
+            _ => look.join,
+        };
         style.shadow = look.shadow;
         style.effects = look.effects;
         let text = super::super::art::is_text(model, id)?;

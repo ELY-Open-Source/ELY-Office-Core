@@ -17,7 +17,7 @@ pub fn list_labels(model: &Model) -> Result<Vec<ListLabel>, ModelError> {
     let mut counts = BTreeMap::new();
     let mut budget = 256 * 1024 * 1024;
     let mut labels = Vec::new();
-    for id in model.walk() {
+    for id in model.walk_text() {
         if !matches!(model.object(id)?, Object::Paragraph(_)) {
             continue;
         }

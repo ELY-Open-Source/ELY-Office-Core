@@ -261,4 +261,62 @@ def discounts(c):
                          (["0.0914", "0.09"], ["0", "-0.1", "1", "2", "5", *FEW])], 350)
 
 
-GROUPS = (annuities, flows, depreciation, coupons, bonds, odd_periods, discounts)
+def month_ends(c):
+    """Settlements at the end of months, for payments on the last days of a month. A short month cuts such a day."""
+    dues = ((2011, 10, 30), (2014, 12, 31), (2014, 9, 28), (2015, 8, 30), (2016, 2, 29), (2015, 2, 28), (2012, 8, 29), (2014, 4, 30), (2021, 5, 31))
+    for year, month, day in dues:
+        due = serial(year, month, day)
+        for frequency in (4, 2, 1):
+            for back in range(1, 7 if frequency == 4 else 4):
+                before, at = divmod(year * 12 + month - 1 - 12 // frequency * back, 12)
+                last = calendar.monthrange(before, at + 1)[1]
+                for settled in sorted({min(day, last) for day in (27, 28, 29, 30, 31)}):
+                    dates = [serial(before, at + 1, settled), due]
+                    for basis in range(5):
+                        for name in ("COUPDAYS", "COUPDAYBS", "COUPDAYSNC"):
+                            each(c, name, *([value] for value in (*dates, frequency, basis)))
+                        if back in (1, 3):
+                            each(c, "PRICE", *([value] for value in (*dates, 0.05, 0.065, 100, frequency, basis)))
+                            each(c, "YIELD", *([value] for value in (*dates, 0.05, 98.5, 100, frequency, basis)))
+                    each(c, "DURATION", *([value] for value in (*dates, 0.05, 0.065, frequency, 1)))
+                    each(c, "COUPNUM", *([value] for value in (*dates, frequency, 1)))
+
+
+def accruals(c):
+    """Interest that accrues over odd periods, with payments on the last days of a month."""
+    def ends(year, month):
+        last = calendar.monthrange(year, month)[1]
+        return [serial(year, month, day) for day in (1, 27, 28, 29, 30, 31) if day <= last]
+
+    firsts = ((2011, 8, 30), (2014, 5, 30), (2016, 2, 29), (2015, 2, 28), (2012, 11, 29), (2014, 12, 31), (2013, 8, 28), (2010, 5, 31))
+    for year, month, day in firsts:
+        first = serial(year, month, day)
+        for frequency in (4, 2, 1):
+            months = 12 // frequency
+            for issued in (-1, -2, -3, -5):
+                before, at = divmod(year * 12 + month - 1 + issued * months + 1, 12)
+                for issue in ends(before, at + 1)[1::2]:
+                    for later in (-1, 1, 3):
+                        on, where = divmod(year * 12 + month - 1 + later * months + 1, 12)
+                        settled = serial(on, where + 1, 30)
+                        for basis in range(5):
+                            for every in ("TRUE", "FALSE"):
+                                if settled > issue:
+                                    each(c, "ACCRINT", [issue], [first], [settled], [0.1], [1000], [frequency], [basis], [every])
+            # The same days as the last regular payment of a bond, and as the first one.
+            for odd in (1, 2, 4, 7):
+                on, where = divmod(year * 12 + month - 1 + odd, 12)
+                for due in ends(on, where + 1)[1::2]:
+                    for basis in range(5):
+                        each(c, "ODDLPRICE", [first + 9, due - 5], [due], [first], [0.05], [0.065], [100], [frequency], [basis])
+                        each(c, "ODDLYIELD", [first + 9], [due], [first], [0.05], [98.5], [100], [frequency], [basis])
+            on, where = divmod(year * 12 + month - 1 + 24, 12)
+            due = serial(on, where + 1, day if day < 28 or day != calendar.monthrange(year, month)[1] else 31)
+            for issued in (1, 2, 4, 7, 13):
+                before, at = divmod(year * 12 + month - 1 - issued, 12)
+                for issue in ends(before, at + 1)[1::2]:
+                    for basis in range(5):
+                        each(c, "ODDFPRICE", [issue + 4, first - 5], [due], [issue], [first], [0.05], [0.065], [100], [frequency], [basis])
+
+
+GROUPS = (annuities, flows, depreciation, coupons, bonds, odd_periods, discounts, month_ends, accruals)

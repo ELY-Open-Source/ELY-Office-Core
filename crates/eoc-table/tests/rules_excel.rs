@@ -54,7 +54,7 @@ fn condition(range: CellRange, priority: u32, condition: Condition, formula: &st
         stop_if_true: false,
         condition,
         style: ConditionalStyle {
-            fill_rgb: Some([255, 0, 0]),
+            fill: Some([255, 0, 0].into()),
             ..ConditionalStyle::default()
         },
     };
@@ -138,13 +138,13 @@ fn prepared(
             }
         };
         let scale = matches!(condition, Condition::ColorScale(_));
-        let fill_rgb = (!scale).then_some([255, 0, 0]);
+        let fill = (!scale).then(|| [255, 0, 0].into());
         let rule = ConditionalRule {
             priority: place,
             stop_if_true: false,
             condition,
             style: ConditionalStyle {
-                fill_rgb,
+                fill,
                 ..ConditionalStyle::default()
             },
         };

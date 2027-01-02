@@ -47,6 +47,14 @@ try {
   Case 'text_case_page' { param($wb) $pt = Report $wb $spelled @('Product') @() @('Region'); $pt.PivotFields('Region').CurrentPage = 'North'; $pt }
   Case 'text_case_sorted' { param($wb) $pt = Report $wb $spelled @('Region') @('Product'); $pt.PivotFields('Product').AutoSort(2, 'Product'); $pt }
   Case 'text_case_absent' { param($wb) Report $wb $spelled @('Product') }
+  function Slicer($wb, $pt) { $no = [Type]::Missing; $k = $wb.SlicerCaches.Add2($pt, 'Region'); [void]$k.Slicers.Add($wb.Worksheets.Item('Report'), $no, 'Region', 'Region', 10, 400, 144, 190); $k }
+  Case 'text_case_slicer' { param($wb) $pt = Report $wb $spelled @('Region') @('Product'); [void](Slicer $wb $pt); $pt }
+  Case 'text_case_slicer_out' { param($wb) $pt = Report $wb $spelled @('Region') @('Product'); $k = Slicer $wb $pt; $k.SlicerItems.Item('North').Selected = $false; $pt }
+  Case 'text_case_group' { param($wb) $pt = Report $wb ($spelled + 'East', 'West') @('Region') @('Product'); $f = $pt.PivotFields('Region'); [void]$app.Union($f.PivotItems('North').LabelRange, $f.PivotItems('South').LabelRange).Group(); $pt }
+  Case 'text_case_label' { param($wb) $pt = Report $wb ($spelled + 'East', 'West') @('Region') @('Product'); [void]$pt.PivotFields('Region').PivotFilters().Add2(17, [Type]::Missing, 'n'); $pt }
+  Case 'text_case_top' { param($wb) $pt = Report $wb ($spelled + 'East', 'West') @('Region') @('Product'); [void]$pt.PivotFields('Region').PivotFilters().Add2(1, $pt.DataFields('Sum'), 1); $pt }
+  Case 'text_case_renamed' { param($wb) $pt = Report $wb $spelled @('Region') @('Product'); $pt.PivotFields('Region').PivotItems('North').Caption = 'Top'; $pt }
+  Case 'text_case_get' { param($wb) $pt = Report $wb $spelled @('Region') @('Product'); $i = 1; foreach ($q in 'north', 'NORTH', 'North') { $wb.Worksheets.Item('Report').Cells.Item($i, 9).Formula = "=GETPIVOTDATA(""Units"",`$A`$4,""Region"",""$q"",""Product"",""INK"")"; $i++ }; $pt }
   Case 'text_letters' { param($wb) Report $wb $letters @('Region') @('Size') }
   Case 'text_long' { param($wb) Report $wb $long @('Region') @('Size') }
   Case 'text_long_column' { param($wb) Report $wb $long @('Size') @('Region') }

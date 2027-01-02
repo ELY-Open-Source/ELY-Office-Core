@@ -78,10 +78,8 @@ pub(super) fn verify(
     sheets: &[Node<'_, '_>],
     unchanged: &BTreeSet<usize>,
 ) -> Result<BTreeSet<String>> {
-    if !matches!(
-        body.attribute((TABLE, "structure-protected")),
-        None | Some("false" | "0")
-    ) || body.has_attribute((TABLE, "protection-key"))
+    // The user may have lifted a protection that is understood.
+    if crate::odf::guard::structure(body).0 == eoc_model::SheetProtection::Source
         || body.children().filter(Node::is_element).any(|n| {
             !n.has_tag_name((TABLE, "table"))
                 && !n.has_tag_name((TABLE, "calculation-settings"))

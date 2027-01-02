@@ -44,6 +44,13 @@ pub struct Theme {
     pub colors: BTreeMap<ThemeColor, [u8; 3]>,
 }
 
+impl ThemeColor {
+    /// The slot of a theme that a role of text or background stands for.
+    pub fn slot(self) -> Self {
+        crate::SlideColorMap::physical(self)
+    }
+}
+
 impl Theme {
     pub fn font(&self, slot: ThemeFont) -> &str {
         match slot {
@@ -97,7 +104,7 @@ impl NamedStyle {
                 model
                     .theme
                     .as_ref()
-                    .is_none_or(|t| !t.colors.contains_key(&slot))
+                    .is_none_or(|t| !t.colors.contains_key(&slot.slot()))
             })
         {
             return Err(ModelError::InvalidLocation);
@@ -217,10 +224,11 @@ impl Model {
 
     pub fn insert_named_style(
         &mut self,
-        name: NamedStyle,
+        mut name: NamedStyle,
         style: Style,
     ) -> Result<StyleId, ModelError> {
         name.check(self, &style, None)?;
+        name.theme_color = name.theme_color.map(ThemeColor::slot);
         let id = self.insert_style(style)?;
         self.style_keys.insert(name.key.clone(), id);
         self.names.insert(id, Arc::new(name));
@@ -230,7 +238,7 @@ impl Model {
     pub fn update_named_style(
         &mut self,
         id: StyleId,
-        name: NamedStyle,
+        mut name: NamedStyle,
         style: Style,
     ) -> Result<(), ModelError> {
         let previous = self.named_style(id)?.ok_or(ModelError::InvalidLocation)?;
@@ -238,6 +246,7 @@ impl Model {
             return Err(ModelError::InvalidLocation);
         }
         name.check(self, &style, Some(id))?;
+        name.theme_color = name.theme_color.map(ThemeColor::slot);
         self.update_style(id, style)?;
         self.names.insert(id, Arc::new(name));
         Ok(())
@@ -247,9 +256,11 @@ impl Model {
         self.theme.as_deref()
     }
 
+    /// A theme holds colors for its twelve slots. Roles such as `Text1` only point to them.
     pub fn set_theme(&mut self, theme: Theme) -> Result<(), ModelError> {
         if theme.major.trim().is_empty()
             || theme.minor.trim().is_empty()
+            || theme.colors.keys().any(|color| color.slot() != *color)
             || self.names.values().any(|n| {
                 n.theme_color
                     .is_some_and(|slot| !theme.colors.contains_key(&slot))

@@ -9,7 +9,7 @@ use outline::Bounds;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt::Write;
-use ttf_parser::{Face, Permissions, Tag};
+use ttf_parser::{Face, GlyphId, Permissions, Tag};
 
 #[derive(Clone, Copy)]
 pub(super) struct Code {
@@ -322,7 +322,8 @@ pub(super) struct Subsets<'a> {
     fonts: &'a Fonts,
     uses: &'a RefCell<FontUses>,
     instances: BTreeMap<FontKey, Box<Instance<'a>>>,
-    formula_faces: BTreeMap<FontId, Box<Face<'a>>>,
+    /// Without variations.
+    plain_faces: BTreeMap<FontId, Box<Face<'a>>>,
 }
 
 impl<'a> Subsets<'a> {
@@ -340,8 +341,29 @@ impl<'a> Subsets<'a> {
             fonts,
             uses,
             instances: BTreeMap::new(),
-            formula_faces: BTreeMap::new(),
+            plain_faces: BTreeMap::new(),
         }
+    }
+
+    fn plain_face(&mut self, id: FontId) -> Result<&Face<'a>> {
+        Ok(match self.plain_faces.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Box::new(face(self.fonts, id, self.uses)?)),
+        })
+    }
+
+    /// The width that the font gives a cluster, in whole thousandths of its type size as Word states
+    /// it in a file. Word rounds up from 0.49. Kerning and added space do not count.
+    pub(super) fn width(&mut self, cluster: &Cluster) -> Result<i64> {
+        let (units, width) = if cluster.glyphs.is_empty() || !cluster.axes.is_empty() {
+            (cluster.x_size_emu.max(1), cluster.advance)
+        } else {
+            let face = self.plain_face(cluster.font)?;
+            let wide = |glyph: u16| face.glyph_hor_advance(GlyphId(glyph)).unwrap_or(0);
+            let width = cluster.glyphs.iter().map(|glyph| i64::from(wide(glyph.id)));
+            (i64::from(face.units_per_em()), width.sum())
+        };
+        Ok((100_000 * width + 51 * units).div_euclid(100 * units))
     }
 
     pub(super) fn formula_path(
@@ -352,10 +374,7 @@ impl<'a> Subsets<'a> {
     ) -> Result<()> {
         if let Some((id, glyph)) = ink.glyph {
             self.uses.borrow_mut().add(id);
-            let face = match self.formula_faces.entry(id) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(Box::new(face(self.fonts, id, self.uses)?)),
-            };
+            let face = self.plain_face(id)?;
             if glyph == 0 {
                 return Err(PdfError::UnsupportedGlyph { font: id, glyph });
             }

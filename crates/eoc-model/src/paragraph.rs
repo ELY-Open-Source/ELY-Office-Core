@@ -608,10 +608,16 @@ impl Transaction<'_> {
             };
             properties.flow.settle_indents(old, &inherited);
         }
+        let shared = self
+            .0
+            .shared_switches(id, properties.section.as_deref_mut())?;
         let changed = self.0.changed_headers(id, properties.section.as_deref())?;
         self.0.set_paragraph_properties(id, properties)?;
         for key in changed {
             self.0.drop_running(key)?;
+        }
+        if let Some(switches) = shared {
+            self.0.share_switches(id, switches)?;
         }
         Ok(())
     }

@@ -1,17 +1,33 @@
+use eoc::model::FormatLoss;
+use zeroize::Zeroize;
+
 use crate::failure::Place;
 use crate::wire::{Frame, take};
 use crate::{Error, Exceeded, Quota};
 
 const QUOTA: u64 = 3;
 const STEP: u64 = 4;
+const LOSS: u64 = 5;
 
 /// Builds a frame body from fixed-width little-endian fields.
 #[derive(Default)]
-pub(super) struct Body(Vec<u8>);
+pub(super) struct Body {
+    bytes: Vec<u8>,
+    /// Growing leaves no copy behind.
+    clears: bool,
+}
 
 impl Body {
+    /// For a request that may hold a key. The caller clears the finished bytes.
+    pub(super) fn cleared() -> Self {
+        Self {
+            bytes: Vec::new(),
+            clears: true,
+        }
+    }
+
     pub(super) fn u64(mut self, value: u64) -> Self {
-        self.0.extend_from_slice(&value.to_le_bytes());
+        self.push(value);
         self
     }
 
@@ -20,20 +36,26 @@ impl Body {
     }
 
     pub(super) fn bytes(mut self, value: &[u8]) -> Self {
-        self.0.extend_from_slice(value);
+        self.push_bytes(value);
         self
     }
 
     pub(super) fn push(&mut self, value: u64) {
-        self.0.extend_from_slice(&value.to_le_bytes());
+        self.push_bytes(&value.to_le_bytes());
     }
 
     pub(super) fn push_bytes(&mut self, value: &[u8]) {
-        self.0.extend_from_slice(value);
+        let size = self.bytes.len() + value.len();
+        if self.clears && size > self.bytes.capacity() {
+            let mut next = Vec::with_capacity(size.max(2 * self.bytes.capacity()));
+            next.extend_from_slice(&self.bytes);
+            std::mem::replace(&mut self.bytes, next).zeroize();
+        }
+        self.bytes.extend_from_slice(value);
     }
 
     pub(super) fn finish(self) -> Vec<u8> {
-        self.0
+        self.bytes
     }
 }
 
@@ -89,10 +111,20 @@ pub(super) struct Cause {
     pub place: Option<Place>,
     pub quota: Option<Exceeded>,
     pub step: Option<u64>,
+    pub loss: Option<FormatLoss>,
 }
 
-pub(super) fn encode_cause(Cause { place, quota, step }: Cause) -> Vec<u8> {
+pub(super) fn encode_cause(cause: Cause) -> Vec<u8> {
+    let Cause {
+        place,
+        quota,
+        step,
+        loss,
+    } = cause;
     let mut body = Body::default();
+    if let Some(number) = loss.and_then(|loss| FormatLoss::all().position(|other| other == loss)) {
+        body = body.u64(LOSS).u64(number as u64);
+    }
     if let Some(step) = step {
         body = body.u64(STEP).u64(step);
     }
@@ -135,6 +167,16 @@ pub(super) fn decode_cause(frame: &Frame) -> Result<Cause, Error> {
             }
             continue;
         }
+        if kind == LOSS {
+            let loss = usize::try_from(value)
+                .ok()
+                .and_then(|index| FormatLoss::all().nth(index))
+                .ok_or(Error::Corrupt)?;
+            if cause.loss.replace(loss).is_some() {
+                return Err(Error::Corrupt);
+            }
+            continue;
+        }
         let place = match kind {
             0 => Place::Object(value),
             1 => Place::Slide(value),
@@ -166,7 +208,13 @@ mod tests {
                 requested: 5,
             });
             for (place, step) in [(place, None), (None, Some(7)), (place, Some(0))] {
-                let cause = Cause { place, quota, step };
+                let loss = step.and_then(|step| FormatLoss::all().nth(step as usize * 9));
+                let cause = Cause {
+                    place,
+                    quota,
+                    step,
+                    loss,
+                };
                 let mut frame = Frame::new(Op::OpenFile, 1, 1);
                 frame.payload = encode_cause(cause);
                 assert_eq!(decode_cause(&frame).unwrap(), cause);

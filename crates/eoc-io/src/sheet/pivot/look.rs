@@ -11,7 +11,7 @@ fn amount(node: Node<'_, '_>, key: &str) -> Result<u32> {
 }
 
 /// The rows or columns of the values. A list of another length is filled up with plain details.
-fn lines(
+pub(super) fn lines(
     node: Node<'_, '_>,
     name: &'static str,
     count: u32,
@@ -43,7 +43,7 @@ fn lines(
 }
 
 /// The fields of an axis. A negative number stands for the values.
-fn fields(node: Node<'_, '_>, name: &'static str) -> Result<Vec<Option<usize>>> {
+pub(super) fn fields(node: Node<'_, '_>, name: &'static str) -> Result<Vec<Option<usize>>> {
     let Some(list) = child(node, name)? else {
         return Ok(Vec::new());
     };

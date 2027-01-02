@@ -276,7 +276,7 @@ fn every_kind_of_docx_content_outside_the_model_is_listed_and_refused() {
         (
             "alternate content between paragraphs",
             format!(
-                "<mc:AlternateContent {MC}><mc:Choice Requires=\"wps\">{}</mc:Choice></mc:AlternateContent>",
+                "<mc:AlternateContent {MC}><mc:Choice Requires=\"v\">{}</mc:Choice></mc:AlternateContent>",
                 p("lost")
             ),
             vec![Block],

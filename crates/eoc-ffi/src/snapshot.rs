@@ -7,7 +7,7 @@ use eoc::model::{
 };
 
 use crate::abi::*;
-use crate::document::{revision, table_size, target};
+use crate::document::{revision, target};
 use crate::failure::{Failure, guard};
 use crate::raw::{Output, Place, value};
 use crate::registry;
@@ -139,7 +139,7 @@ pub unsafe extern "C" fn eoc_snapshot_object(
             })?;
         let (kind, (rows, columns)) = match model.object(id)? {
             Object::Paragraph(_) => (EOC_OBJECT_PARAGRAPH, (0, 0)),
-            Object::Table(_) => (EOC_OBJECT_TABLE, table_size(model, id)?),
+            Object::Table(table) => (EOC_OBJECT_TABLE, (table.rows(), table.columns())),
             Object::Chart(_) => (EOC_OBJECT_CHART, (0, 0)),
             Object::Equation(_) => (EOC_OBJECT_EQUATION, (0, 0)),
             Object::Drawing(_) => (EOC_OBJECT_DRAWING, (0, 0)),

@@ -428,6 +428,106 @@ fn protected_parts_stop_a_conversion_by_name_until_they_are_open() {
     }
 }
 
+/// A text with these page styles, in the order that the paragraphs of the body name them.
+fn with_pages(automatic: &str, header: &str, footer: &str) -> Vec<u8> {
+    let first = r#"<style:style style:name="P0" style:family="paragraph" style:parent-style-name="Normal" style:master-page-name="M"/>"#;
+    let common = r#"<style:style style:name="Header" style:family="paragraph" style:parent-style-name="Normal"/><style:style style:name="Footer" style:family="paragraph" style:parent-style-name="Normal"/><style:style style:name="PageNumber" style:family="text"/><style:style style:name="Loud" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>"#;
+    let body = r#"<text:p text:style-name="P0">one</text:p>"#;
+    let source = odt_with_styles(first, common, body);
+    let drawn = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version"#;
+    let source = with_text(&source, "styles.xml", "office:version", drawn);
+    let pages = format!(
+        r#"</office:styles><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:page-width="8in" fo:page-height="11in" fo:margin-top="0.5in" fo:margin-bottom="0.5in" fo:margin-left="1in" fo:margin-right="1in"/><style:header-style><style:header-footer-properties fo:min-height="0.5in"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="0.5in"/></style:footer-style></style:page-layout>{automatic}</office:automatic-styles><office:master-styles><style:master-page style:name="M" style:page-layout-name="L"><style:header>{header}</style:header><style:footer>{footer}</style:footer></style:master-page></office:master-styles>"#
+    );
+    with_text(&source, "styles.xml", "</office:styles>", &pages)
+}
+
+/// The XML of the only header or footer, and whether the conversion names lost formats.
+fn running(source: &[u8], kind: &str) -> (String, bool) {
+    let (session, snapshot) = open(source);
+    let target = FileFormat::Docx(Conformance::Transitional);
+    let plan = session.plan_conversion(&snapshot, target).unwrap();
+    let lost = format!("{:?}", plan.differences()).contains("header-format");
+    let bytes = plan.encode_confirmed().unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+    let mut text = String::new();
+    let mut part = archive.by_name(&format!("word/{kind}1.xml")).unwrap();
+    std::io::Read::read_to_string(&mut part, &mut text).unwrap();
+    (text, lost)
+}
+
+#[test]
+fn a_page_number_in_a_frame_of_word_is_one_line_with_its_style() {
+    let frame = |place: &str| {
+        format!(
+            r#"<style:style style:name="F" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:vertical-rel="paragraph" style:horizontal-rel="page-content" {place} style:vertical-pos="from-top"/></style:style>"#
+        )
+    };
+    let number = |y: &str, span: &str| {
+        format!(
+            r#"<text:p text:style-name="Footer"><draw:frame draw:style-name="F" text:anchor-type="paragraph" svg:y="{y}"><draw:text-box fo:min-height="0in"><text:p text:style-name="Footer"><text:span text:style-name="{span}"><text:page-number text:fixed="false">1</text:page-number></text:span></text:p></draw:text-box></draw:frame></text:p>"#
+        )
+    };
+    let field = r#"<w:fldSimple w:instr=" PAGE " w:dirty="true"/>"#;
+    let footer = |align: &str| {
+        let align = match align {
+            "" => String::new(),
+            _ => format!(r#"<w:jc w:val="{align}"/>"#),
+        };
+        format!(r#"<w:p><w:pPr><w:pStyle w:val="Footer"/>{align}</w:pPr>{field}</w:p></w:ftr>"#)
+    };
+    let center = r#"style:horizontal-pos="center""#;
+    for (place, y, span, align, lost) in [
+        (center, "0.0006in", "PageNumber", "center", false),
+        (
+            r#"style:horizontal-pos="right""#,
+            "0in",
+            "PageNumber",
+            "end",
+            false,
+        ),
+        (center, "0in", "Loud", "center", true),
+        (center, "1in", "PageNumber", "", true),
+        (
+            r#"style:horizontal-pos="from-left""#,
+            "0in",
+            "PageNumber",
+            "",
+            true,
+        ),
+    ] {
+        let header = r#"<text:p text:style-name="Header">name</text:p>"#;
+        let source = with_pages(&frame(place), header, &number(y, span));
+        let (xml, named) = running(&source, "footer");
+        assert!(xml.ends_with(&footer(align)), "{place} {y} {span}: {xml}");
+        assert_eq!(xml.matches("<w:p>").count(), 1, "{xml}");
+        assert_eq!(named, lost, "{place} {y} {span}");
+        let (xml, _) = running(&source, "header");
+        assert!(xml.contains(r#"<w:pStyle w:val="Header"/>"#), "{xml}");
+    }
+}
+
+#[test]
+fn paragraphs_of_a_header_stay_apart_with_their_own_sides() {
+    let automatic = r#"<style:style style:name="H1" style:family="paragraph" style:parent-style-name="Header"><style:paragraph-properties fo:text-align="end"/></style:style><style:style style:name="H2" style:family="paragraph" style:parent-style-name="Header"><style:paragraph-properties fo:margin-left="1in"/></style:style>"#;
+    for (second, lost) in [("Header", false), ("H2", true)] {
+        let header = format!(
+            r#"<text:p text:style-name="H1">one</text:p><text:p text:style-name="{second}">two</text:p>"#
+        );
+        let source = with_pages(automatic, &header, "<text:p>x</text:p>");
+        let (xml, named) = running(&source, "header");
+        let (one, two) = xml.split_once("</w:p>").unwrap();
+        let style = r#"<w:pStyle w:val="Header"/>"#;
+        assert!(
+            one.contains(&format!(r#"{style}<w:jc w:val="end"/>"#)),
+            "{xml}"
+        );
+        assert!(one.contains("one") && two.contains("two"), "{xml}");
+        assert!(two.contains(style) && !two.contains("<w:jc"), "{xml}");
+        assert_eq!(named, lost);
+    }
+}
+
 /// The file with one text of a part replaced by another.
 fn with_text(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();

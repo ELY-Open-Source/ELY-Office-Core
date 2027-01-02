@@ -45,7 +45,7 @@ impl Place {
 fn references(chart: &Chart) -> impl Iterator<Item = ObjectId> + '_ {
     chart.series.iter().flat_map(|series| {
         [
-            Some(series.values.table),
+            series.values.map(|v| v.table),
             series.categories.map(|v| v.table),
             series.name_range().map(|v| v.table),
         ]

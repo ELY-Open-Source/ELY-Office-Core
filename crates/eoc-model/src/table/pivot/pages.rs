@@ -21,6 +21,28 @@ impl PivotLayout {
         }
     }
 
+    /// The rows above the table. An empty one separates it from the filters, where Excel would otherwise
+    /// write a filter over the cell above the report.
+    pub fn filter_rows(&self) -> u32 {
+        let rows = self.page_size().0;
+        rows + u32::from(rows > 0 && !self.close)
+    }
+
+    /// The rows of headings and the columns of labels of a layout without a `report`, as Excel 16.0.20625
+    /// needs them. Measured with the shapes of crates/eoc-worker/examples/excel_accepts.rs.
+    pub fn plain_headings(&self) -> (u32, u32) {
+        let (rows, columns) = (self.rows.len() as u32, self.columns.len() as u32);
+        let several = !self.tight && self.values.len() > 1;
+        // A single value has its name beside the line when there is no other label.
+        let beside = !self.tight && rows == 0 && columns > 0 && self.values.len() == 1;
+        // Without values and rows the labels of the last column field stand in the only line.
+        let named = self.tight || rows > 0 || columns == 0 || !self.values.is_empty();
+        (
+            columns + u32::from(named) + u32::from(several),
+            rows + u32::from(beside),
+        )
+    }
+
     /// The row and the column of each filter. Its value stands in the next column.
     pub fn page_places(&self) -> impl Iterator<Item = (u32, u32)> + use<> {
         let (rows, columns) = self.page_size();
@@ -54,12 +76,7 @@ impl PivotTable {
     /// The cells of the filters with the empty row below them, and those of the table. Cells beside
     /// the table and below wider filters do not belong to the report.
     pub fn areas(&self) -> [CellRange; 2] {
-        let rows = match (self.layout.page_size().0, &self.layout.report) {
-            (rows, Some(_)) => rows + u32::from(rows > 0),
-            // Other programs leave no empty row, and their filters are not wider.
-            (_, None) => 0,
-        };
-        let rows = rows.min(self.output.row_count);
+        let rows = self.layout.filter_rows().min(self.output.row_count);
         [
             CellRange {
                 row_count: rows,

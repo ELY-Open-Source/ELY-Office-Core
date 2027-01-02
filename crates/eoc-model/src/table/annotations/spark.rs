@@ -24,6 +24,19 @@ pub struct SparkNumber(f64);
 
 impl Eq for SparkNumber {}
 
+impl Ord for SparkNumber {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Both zeros are equal, as in the comparison of floats.
+        (self.0 + 0.).total_cmp(&(other.0 + 0.))
+    }
+}
+
+impl PartialOrd for SparkNumber {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 impl SparkNumber {
     pub fn new(value: f64) -> Option<Self> {
         value.is_finite().then_some(Self(value))

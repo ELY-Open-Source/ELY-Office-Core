@@ -247,6 +247,8 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
         "source": { "sha256": source.sha256, "size": source.bytes.len() },
         "settings": settings.describe(),
         "calculation": describe_report(&report),
+        "cramped_reports": Places::new(&report.snapshot)
+            .cramped(&opened.session.cramped_reports(&report.snapshot)?),
         "outputs": [describe(&output)],
     }))
 }

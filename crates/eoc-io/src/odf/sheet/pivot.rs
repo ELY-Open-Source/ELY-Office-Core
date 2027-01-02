@@ -186,10 +186,18 @@ impl<'a> Book<'a> {
         layout.column_grand_totals = matches!(totals, "both" | "column");
         fields::read(self, node, output, &cache, &mut layout, budget)?;
         layout.validate().map_err(|_| Error::Unsupported)?;
+        // The filters may be wider than a table without column fields.
+        let body_columns = if layout.columns.is_empty() && !layout.close {
+            let (_, labels) = layout.plain_headings();
+            let columns = labels + layout.values.len() as u32;
+            columns.clamp(1, output.column_count)
+        } else {
+            output.column_count
+        };
         Ok(PivotTable {
             layout,
             output,
-            body_columns: output.column_count,
+            body_columns,
             cache: Arc::new(cache),
         })
     }

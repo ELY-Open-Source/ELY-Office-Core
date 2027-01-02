@@ -585,7 +585,9 @@ pub(super) fn model(scope: &Scope<'_>, comments: bool, flat: bool) -> Result<(Mo
         } else if scope.open && spec.visibility == SheetVisibility::VeryHidden {
             spec.visibility = SheetVisibility::Hidden;
         }
-        if spec.protection == eoc_model::SheetProtection::Source {
+        if spec.protection == eoc_model::SheetProtection::Source
+            || from.protection_key(Some(id)).is_some()
+        {
             return Err(Error::ReadOnly);
         }
         tabs.push(Sheet {

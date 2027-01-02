@@ -19,10 +19,12 @@ mod resize;
 pub(crate) use resize::{rename_source, resize};
 mod show;
 mod source;
+mod spacing;
 mod stacked;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -43,6 +45,7 @@ pub(crate) use lost::part;
 pub(crate) use report::side_by_side;
 pub use report::{AxisItem, ItemKind, Report, summarize, summarize_until};
 pub use source::{Status, fields, named_source, status};
+pub use spacing::{Cramped, Room, cramped, spaced};
 pub use stacked::unstacked;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,6 +53,12 @@ pub enum Error {
     Model(ModelError),
     Table(TableError),
     Missing(CellAddress),
+    /// The report at this cell stays as it is in the file, because its layout is not supported.
+    Kept {
+        anchor: CellAddress,
+        /// It has conditional formats of its own, which a refresh would have to place anew.
+        rules: bool,
+    },
     /// The worksheet, table or name that the report at this cell reads from does not exist.
     MissingSource(CellAddress),
     Conflict(CellAddress),
@@ -95,7 +104,7 @@ pub fn get(snapshot: &Snapshot, anchor: CellAddress) -> Result<&PivotTable> {
         .pivots()
         .iter()
         .find(|p| p.layout.anchor == anchor)
-        .ok_or(Error::Missing(anchor))
+        .ok_or_else(|| kept::refusal(snapshot.model(), anchor))
 }
 
 pub fn create(doc: &Document, base: &Snapshot, layout: PivotLayout) -> Result<Snapshot> {
@@ -110,6 +119,7 @@ pub fn create_until(
 ) -> Result<Snapshot> {
     cancelled(stop)?;
     let latest = doc.checked_snapshot(base.version())?;
+    layout.width = layout.source.column_count;
     layout.validate()?;
     let sheet = table(latest.model(), layout.anchor.table)?;
     if sheet
@@ -119,7 +129,8 @@ pub fn create_until(
     {
         return Err(Error::Conflict(layout.anchor));
     }
-    let cache = Arc::new(source::read(&latest, layout.source, stop)?);
+    let cache = Arc::new(source::read(&latest, layout.source, false, stop)?);
+    joint::complete(&mut layout, &cache)?;
     source::respell(&mut layout, &cache);
     let draft = output::Draft {
         layout,
@@ -187,7 +198,7 @@ pub fn group(
     }
     let also = Box::new(move |tx: &mut Transaction<'_>| {
         crate::slicers::ungrouped(tx, &reports, &gone)?;
-        crate::slicers::check_gaps(tx, &anchors, crate::slicers::Recheck::All);
+        crate::slicers::check_gaps(tx, &anchors, crate::slicers::Recheck::All)?;
         Ok(())
     });
     change(doc, base, vec![layout], Some(also), Some(field))
@@ -207,6 +218,7 @@ fn change(
         let previous = get(&latest, layout.anchor)?;
         if layout.source != previous.layout.source {
             layout.lost = None;
+            layout.width = layout.source.column_count;
         }
         layout.validate()?;
         if drafts.iter().any(|d| d.old == Some(previous.output)) {
@@ -218,9 +230,10 @@ fn change(
             // Excel refuses another source until the other connections are released.
             return Err(ModelError::InvalidCell(layout.anchor).into());
         } else {
-            Arc::new(source::read(&latest, layout.source, &stop)?)
+            Arc::new(source::read(&latest, layout.source, false, &stop)?)
         };
         captions::check(&previous.layout, &layout, &cache)?;
+        joint::complete(&mut layout, &cache)?;
         source::respell(&mut layout, &cache);
         drafts.push(output::Draft {
             layout,
@@ -246,7 +259,7 @@ pub fn refresh_until(
     let latest = doc.checked_snapshot(base.version())?;
     let asked = get(&latest, anchor)?;
     let source = source::current(latest.model(), &asked.layout)?;
-    let cache = Arc::new(source::read(&latest, source, stop)?);
+    let cache = Arc::new(source::read(&latest, source, true, stop)?);
     let mut drafts = Vec::new();
     // As in Excel, all reports on the same cache are refreshed together.
     for &id in latest.model().order() {
@@ -256,7 +269,7 @@ pub fn refresh_until(
         for report in sheet.pivots() {
             if Arc::ptr_eq(&report.cache, &asked.cache) {
                 drafts.push(output::Draft {
-                    layout: rebound(report, source, &cache)?,
+                    layout: rebound(&latest, report, source, &cache)?,
                     cache: Arc::clone(&cache),
                     old: Some(report.output),
                 });
@@ -266,21 +279,39 @@ pub fn refresh_until(
     output::publish(doc, &latest, drafts, None, stop)
 }
 
-/// The layout for the values its source has now. Fields are found by their names.
-fn rebound(previous: &PivotTable, source: CellRange, cache: &PivotCache) -> Result<PivotLayout> {
+/// The layout on new records. Fields are found by their names. As in Excel, the fields of columns that
+/// were deleted leave the report.
+fn rebound(
+    snapshot: &Snapshot,
+    previous: &PivotTable,
+    source: CellRange,
+    cache: &PivotCache,
+) -> Result<PivotLayout> {
     let mut layout = previous.layout.clone();
     layout.source = source;
+    layout.width = cache.fields().len() as u32;
     layout.lost = None;
     if previous.cache.fields() != cache.fields() {
+        let names = previous.cache.fields();
+        if names.len() != cache.fields().len() {
+            let gone = (0..)
+                .zip(names)
+                .filter(|(_, name)| cache.position(name).is_none());
+            let (gone, lost): (BTreeSet<u32>, Vec<_>) =
+                gone.map(|(field, name)| (field, name.as_str())).unzip();
+            joint::leave(&mut layout, &gone)?;
+            for own in &mut layout.calculated {
+                own.formula = calculated::without(&own.formula, &lost);
+            }
+            if let Some(&first) = gone.first().filter(|_| !layout.filled()) {
+                return Err(source::changed(snapshot, source, first));
+            }
+        }
         let rebind = |field: &mut u32| -> Result<()> {
-            let name = &previous.cache.fields()[*field as usize];
+            let name = &names[*field as usize];
             *field = cache
                 .position(name)
-                .ok_or(Error::HeaderChanged(CellAddress {
-                    table: source.table,
-                    row: source.first_row,
-                    column: source.first_column + *field,
-                }))?;
+                .ok_or_else(|| source::changed(snapshot, source, *field))?;
             Ok(())
         };
         for field in layout
@@ -294,6 +325,9 @@ fn rebound(previous: &PivotTable, source: CellRange, cache: &PivotCache) -> Resu
         }
         for dates in &mut layout.dates {
             rebind(&mut dates.field)?;
+        }
+        for key in joint::keys(&mut layout) {
+            rebind(&mut key.field)?;
         }
         for measure in &mut layout.values {
             // Calculated fields follow those of the source.

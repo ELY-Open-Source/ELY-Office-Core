@@ -28,8 +28,9 @@ struct Number {
     rtl: bool,
 }
 
-/// Word fills the gaps of compound lines around a page.
-const GAP: [u8; 3] = [38; 3];
+/// Word fills the gaps of compound lines around a page with the ground of its window, which is dark
+/// only while Windows shows programs dark.
+const GAP: [u8; 3] = [255; 3];
 
 /// One side of a border with its lines from outside to inside.
 struct Side {
@@ -37,6 +38,8 @@ struct Side {
     strokes: Vec<Stroke>,
     /// Where the line begins on the outer side.
     outer: i64,
+    /// The room for all lines.
+    width: i64,
     /// The right or the lower side, whose lines follow each other backwards.
     far: bool,
 }
@@ -49,6 +52,12 @@ impl Side {
         } else {
             self.outer + offset..self.outer + offset + width
         }
+    }
+
+    /// Whether its lines meet those of the other side like frames inside each other.
+    fn frames(&self, other: &Self) -> bool {
+        (self.line.style, self.line.width_eighth_pt)
+            == (other.line.style, other.line.width_eighth_pt)
     }
 }
 
@@ -274,6 +283,7 @@ impl Pager<'_> {
                     line,
                     strokes: found,
                     outer,
+                    width,
                     far,
                 });
             }
@@ -281,10 +291,11 @@ impl Pager<'_> {
         for axis in 0..2 {
             let other = 1 - axis;
             for side in sides[axis].iter().flatten() {
-                // Compound lines meet in the corners like frames inside each other.
-                let length = |offset: i64, at: usize, gap: bool| {
+                let level = axis == 1;
+                // Unlike lines do not meet in a corner: the upper and the lower ones run through it.
+                let length = |at: usize, gap: bool| {
                     let span = |far: usize| match &sides[other][far] {
-                        Some(next) if next.strokes.len() == side.strokes.len() => {
+                        Some(next) if next.frames(side) => {
                             let own = next.strokes[at];
                             let own = own.offset + if gap { own.width } else { 0 };
                             if far == 0 {
@@ -293,15 +304,15 @@ impl Pager<'_> {
                                 next.outer - own
                             }
                         }
-                        Some(next) if far == 0 => next.outer + offset,
-                        Some(next) => next.outer - offset,
+                        Some(next) if level => next.outer,
+                        Some(next) if far == 0 => next.outer + next.width,
+                        Some(next) => next.outer - next.width,
                         None => ends[other][far],
                     };
                     span(0)..span(1)
                 };
-                let level = axis == 1;
                 for (at, &stroke) in side.strokes.iter().enumerate() {
-                    let along = length(stroke.offset, at, false);
+                    let along = length(at, false);
                     let across = side.across(stroke.offset, stroke.width.max(DOT));
                     let from = if level {
                         (along.start, across.start)
@@ -319,7 +330,7 @@ impl Pager<'_> {
                     let end = stroke.offset + stroke.width;
                     let next = side.strokes.get(at + 1).map_or(end, |next| next.offset);
                     if next > end && side.line.style != RuleStyle::DoubleWave {
-                        let (along, across) = (length(end, at, true), side.across(end, next - end));
+                        let (along, across) = (length(at, true), side.across(end, next - end));
                         let place = if level {
                             (along, across)
                         } else {

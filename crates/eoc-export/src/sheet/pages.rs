@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use eoc_model::memory::Scope;
 use eoc_model::{
-    BannerItem, CalculatedValue, CellAddress, CellHorizontal, CellRange, ConditionalStyle,
-    DiagnosticKind, DrawingAnchor, Location, ObjectId, Snapshot, Table, TextFormat, Version,
+    BannerItem, CalculatedValue, CellAddress, CellHorizontal, CellRange, DiagnosticKind,
+    DrawingAnchor, Location, ObjectId, RuleBorders, RuleLook, Snapshot, Table, TextFormat, Version,
 };
 use eoc_render::chart::ChartForm;
 use eoc_render::{
-    CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, LineRules, MAX_EMU, Rect,
+    CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, LineRules, MAX_EMU, Medium, Rect,
     Rotation, text_style,
 };
 use eoc_table::CellOverlay;
@@ -149,6 +149,7 @@ impl PlacedDrawing {
         scale: f64,
         percent: u16,
         fonts: &Fonts,
+        medium: Medium,
     ) -> Result<Option<(GlyphCanvas, [u32; 2])>> {
         let part = |a: f64, b: f64, low: f64, high: f64| {
             let first = (a.max(low).max(0.) * scale).round();
@@ -168,7 +169,7 @@ impl PlacedDrawing {
             bottom: self.frame.bottom * scale - top,
         };
         let line = scale * f64::from(percent) / 100.;
-        self.art.paint(&mut canvas, frame, line, fonts)?;
+        self.art.paint(&mut canvas, frame, line, fonts, medium)?;
         Ok(Some((canvas, [left as u32, top as u32])))
     }
 }
@@ -484,7 +485,7 @@ impl<'a> SheetPages<'a> {
         &self,
         index: usize,
         resolution: Resolution,
-        background: [u8; 4],
+        (background, medium): ([u8; 4], Medium),
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<ImagePage> {
         let page = self.pages.get(index).ok_or(PageError::InvalidPage)?;
@@ -544,7 +545,9 @@ impl<'a> SheetPages<'a> {
         }
         for drawing in &page.drawings {
             checkpoint(cancelled)?;
-            if let Some((ink, [x, y])) = drawing.raster(scale, page.source.percent, self.fonts)? {
+            if let Some((ink, [x, y])) =
+                drawing.raster(scale, page.source.percent, self.fonts, medium)?
+            {
                 canvas.place(&ink, x, y)?;
             }
         }
@@ -589,11 +592,15 @@ impl Placer<'_, '_> {
         let mut rules: BTreeMap<_, _> = source
             .cells
             .iter()
-            .filter(|cell| cell.conditional.fill_rgb.is_some() || cell.mark.is_some())
+            .filter(|cell| {
+                let look = &cell.conditional;
+                look.fill.is_some() || look.borders != RuleBorders::default() || cell.mark.is_some()
+            })
             .map(|cell| {
                 let at = cell.address;
                 let overlay = CellOverlay {
-                    fill: cell.conditional.fill_rgb,
+                    fill: cell.conditional.fill.clone(),
+                    borders: cell.conditional.borders,
                     ..cell.mark.clone().unwrap_or_default()
                 };
                 ((at.row, at.column), overlay)
@@ -747,7 +754,7 @@ impl Placer<'_, '_> {
                         ChartForm::Print,
                         &output.snapshot,
                         (output.sheet, number),
-                        size,
+                        (size, None),
                         self.fonts,
                         self.style,
                     );
@@ -798,8 +805,7 @@ impl Placer<'_, '_> {
         text: TextFrame,
         value: Formatted,
     ) -> Result<Option<CellText>> {
-        let conditional =
-            (cell.conditional != ConditionalStyle::default()).then_some(&cell.conditional);
+        let conditional = (cell.conditional != RuleLook::default()).then_some(&cell.conditional);
         let frame = CellFrame {
             address: cell.address,
             conditional,

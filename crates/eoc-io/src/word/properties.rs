@@ -1,15 +1,16 @@
 mod defaults;
 mod direct;
 pub(crate) use defaults::write as write_defaults;
-pub(super) use direct::run as read_format;
+pub(super) use direct::{run as read_format, usual as read_style_format};
 pub(super) mod styles;
-pub(super) use direct::{common_font, font_size, record};
+pub(super) use direct::{common_font, complex_values, font_size, record};
 
 use eoc_model::{CharacterStyle, Script, Strike, StyleId, StyleKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::ops::Range;
 
+use super::undrawn::W14;
 use eoc_model::{Alignment, Format, Model, Object, ObjectId, ParagraphFormat, TextFormat};
 use roxmltree::Node;
 
@@ -109,6 +110,11 @@ impl Property {
             value: Some(value.into()),
             second: None,
         }
+    }
+
+    /// The namespace of the element and its attributes.
+    fn namespace<'a>(&self, w: &'a str) -> &'a str {
+        if self.name == "ligatures" { W14 } else { w }
     }
 
     /// Whether the element states nothing and can go.
@@ -244,8 +250,14 @@ impl Property {
     }
 
     fn create(&self, parent: Node<'_, '_>, w: &str) -> Result<String> {
-        let (name, declaration) = attr_prefix(parent, w);
-        let mut result = format!("<{}{}{declaration}", prefix(parent, w)?, self.name);
+        let own = self.namespace(w);
+        let (name, declaration) = attr_prefix(parent, own);
+        let element = if own == w {
+            prefix(parent, w)?
+        } else {
+            format!("{name}:")
+        };
+        let mut result = format!("<{element}{}{declaration}", self.name);
         for (key, value) in self.pairs() {
             if let Some(value) = value {
                 result.push_str(&format!(r#" {name}:{key}="{}""#, self.escaped(value)?));
@@ -338,6 +350,7 @@ const RUN_ORDER: &[&str] = &[
     "eastAsianLayout",
     "specVanish",
     "oMath",
+    "ligatures",
     "rPrChange",
 ];
 
@@ -377,8 +390,9 @@ fn render(
     };
     for property in properties {
         if let Some(pr) = existing {
-            if let Some(child) = unique(pr, w, property.name)? {
-                property.update(child, w, &mut edits)?;
+            let own = property.namespace(w);
+            if let Some(child) = unique(pr, own, property.name)? {
+                property.update(child, own, &mut edits)?;
                 continue;
             }
             if property.empty() {
@@ -447,19 +461,20 @@ fn render(
     }
 }
 
+pub(super) fn align_name(value: Alignment) -> &'static str {
+    match value {
+        Alignment::Start => "start",
+        Alignment::End => "end",
+        Alignment::Center => "center",
+        Alignment::Justify => "both",
+        Alignment::Distribute => "distribute",
+    }
+}
+
 fn paragraph_changes(old: ParagraphFormat, new: ParagraphFormat) -> Result<Vec<Property>> {
     let mut changes = Vec::new();
     if old.alignment != new.alignment {
-        let value = new.alignment.map(|v| {
-            match v {
-                Alignment::Start => "start",
-                Alignment::End => "end",
-                Alignment::Center => "center",
-                Alignment::Justify => "both",
-                Alignment::Distribute => "distribute",
-            }
-            .to_owned()
-        });
+        let value = new.alignment.map(|v| align_name(v).to_owned());
         changes.push(Property {
             name: "jc",
             value,
@@ -522,6 +537,11 @@ pub(super) fn render_format(parent: Node<'_, '_>, w: &str, format: &Format) -> R
         xml.push_str(&element);
     }
     Ok(xml)
+}
+
+/// Whether a run can state this format.
+pub(crate) fn writes(format: &Format) -> bool {
+    run_properties(format).is_ok()
 }
 
 fn run_properties(format: &Format) -> Result<Vec<Property>> {
@@ -591,6 +611,15 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
         if let Some(value) = value {
             changes.push(Property::set(name, if value { "1" } else { "0" }));
         }
+    }
+    if let Some(ligatures) = format.ligatures {
+        changes.push(Property::set(
+            "ligatures",
+            direct::ligatures_name(ligatures),
+        ));
+    }
+    if let Some(emphasis) = format.emphasis {
+        changes.push(Property::set("em", direct::emphasis_name(emphasis)));
     }
     if let Some(strike) = format.strike {
         // Word keeps one of the two, and a run states both to turn off what its style has.
@@ -850,6 +879,18 @@ fn patch_run(
         splits = &splits[1..];
     }
     split_run(run, w, segments, splits, budget, edits)
+}
+
+/// Whether text of the paragraph itself stands in a branch for some programs. A box in a run does not.
+fn branches(p: Node<'_, '_>, w: &str) -> Result<bool> {
+    if !p.descendants().any(wrapper) {
+        return Ok(false);
+    }
+    let text = collect(p, w)?.segments;
+    Ok(text.iter().any(|segment| {
+        let mut outer = segment.node.ancestors().take_while(|n| *n != p);
+        outer.any(wrapper)
+    }))
 }
 
 /// Whether a run can change its look where it stands in the paragraph.
@@ -1175,10 +1216,9 @@ pub(super) fn write_changed(
             continue;
         };
         // Fields and open changes do not stand in the way of another format of the paragraph.
+        let tracked = |n| super::review::tracked(n, w) && !super::boxes::inside(n, p);
         if p.ancestors().any(wrapper)
-            || diff.text
-                && p.descendants()
-                    .any(|n| wrapper(n) || super::review::tracked(n, w))
+            || diff.text && (branches(p, w)? || p.descendants().any(tracked))
         {
             return Err(Error::Unrepresentable);
         }

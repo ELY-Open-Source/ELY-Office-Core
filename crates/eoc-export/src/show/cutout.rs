@@ -143,7 +143,8 @@ pub fn cutout(
         pages: vec![page],
         issues,
     };
-    let (image, claims) = collect(|| output.render(0, resolution, [0; 4], cancelled));
+    let (image, claims) =
+        collect(|| output.render(0, resolution, ([0; 4], Medium::PictureFile), cancelled));
     let image = image?;
     let [width, height] = [bounds.width_emu, bounds.height_emu]
         .map(|side| resolution.pixels(side).map(|pixels| pixels.max(1)));

@@ -6,7 +6,10 @@ use crate::model::{
     ContentId, DiagnosticKind, DocumentId, ModelError, Snapshot, UnwrittenCalculation, Version,
 };
 use crate::storage::Bound;
-use crate::{EditTarget, FileError, SaveTarget, Session, Source, WorkbookSaveError};
+use crate::table::pivot::{self, Cramped};
+use crate::{
+    EditTarget, FileError, FileFormat, Input, SaveTarget, Session, Source, WorkbookSaveError,
+};
 
 static NEXT_SAVE: AtomicU64 = AtomicU64::new(1);
 
@@ -130,11 +133,14 @@ pub enum SaveOutcome {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveReport {
     pub saved: Version,
     pub current: Version,
     pub modified: bool,
+    /// Pivot reports of an older file that lacked cells. The saved file has them where there was room.
+    /// The open document keeps its cells where they are.
+    pub reports: Vec<Cramped>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +167,7 @@ struct ActiveSave {
     id: SaveId,
     snapshot: Snapshot,
     unknown: bool,
+    reports: Vec<Cramped>,
 }
 
 impl ActiveSave {
@@ -197,6 +204,11 @@ impl Settling {
             saved,
             current: self.current.version(),
             modified: modified || self.inputs,
+            reports: if committed {
+                self.save.reports.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -354,6 +366,7 @@ impl Session<'_> {
         Ok(Some(Settling {
             save: ActiveSave {
                 snapshot: save.snapshot.clone(),
+                reports: save.reports.clone(),
                 ..*save
             },
             target: open.file.target,
@@ -433,6 +446,21 @@ impl Session<'_> {
         result
     }
 
+    /// The pivot reports of an XLSX file from an older version that lack cells which Excel needs, with the
+    /// first cell in the way of each. To show when the file is opened, and after it was encoded.
+    pub fn cramped_reports(&self, snapshot: &Snapshot) -> Result<Vec<Cramped>, FileError> {
+        let input = self.input(snapshot.version().document)?;
+        let book = matches!(
+            input,
+            Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))
+        );
+        Ok(if book {
+            pivot::cramped(snapshot)
+        } else {
+            Vec::new()
+        })
+    }
+
     /// Start a save that moves the save point. Copies, exports and recovery points do not use it.
     pub fn begin_save(
         &mut self,
@@ -464,12 +492,14 @@ impl Session<'_> {
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
                 .map_err(|_| ModelError::IdExhausted)?,
         );
+        let reports = self.cramped_reports(snapshot)?;
         let record = self.file_record(version.document)?;
         record.failure = None;
         record.saving = Some(ActiveSave {
             id,
             snapshot: snapshot.clone(),
             unknown: false,
+            reports,
         });
         Ok(id)
     }
@@ -528,8 +558,10 @@ impl Session<'_> {
             .take_if(|save| save.id == id)
             .ok_or(SaveStateError::UnknownSave)?;
         let revision = save.snapshot.version().revision;
+        let mut reports = Vec::new();
         match outcome {
             SaveOutcome::Committed(target) => {
+                reports.append(&mut save.reports);
                 record.target = Some(target);
                 open.bound = bound;
                 record.write_denied = false;
@@ -556,6 +588,7 @@ impl Session<'_> {
             saved: state.saved,
             current: state.version,
             modified: state.modified || !open.file.pending_inputs()?.is_empty(),
+            reports,
         })
     }
 }

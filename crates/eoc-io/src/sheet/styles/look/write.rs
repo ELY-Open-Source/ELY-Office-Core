@@ -83,23 +83,60 @@ pub(in crate::sheet::styles) fn color(name: &str, [r, g, b]: Rgb) -> String {
     format!(r#"<{name} rgb="FF{r:02X}{g:02X}{b:02X}"/>"#)
 }
 
+/// An element with a color of the file or a place in the theme.
+pub(in crate::sheet) fn stated_color(name: &str, own: SheetColor) -> String {
+    match own {
+        SheetColor::Rgb(rgb) => color(name, rgb),
+        SheetColor::Theme { slot, tint } if tint.get() == 0. => {
+            format!(r#"<{name} theme="{slot}"/>"#)
+        }
+        SheetColor::Theme { slot, tint } => {
+            format!(r#"<{name} theme="{slot}" tint="{}"/>"#, tint.get())
+        }
+    }
+}
+
 fn decimal(value: u32) -> String {
     (f64::from(value) / SCALE).to_string()
 }
 
-fn encode_fill(fill: Option<&CellFill>, ns: &str) -> Result<String> {
-    let stops = |stops: &[GradientStop]| {
-        stops
-            .iter()
-            .map(|stop| {
-                format!(
-                    r#"<stop position="{}">{}</stop>"#,
-                    decimal(stop.offset),
-                    color("color", stop.rgb)
-                )
-            })
-            .collect::<String>()
+fn pattern_name(pattern: FillPattern) -> Result<&'static str> {
+    let known = PATTERNS.iter().find(|(_, kind)| *kind == pattern);
+    known.map(|(name, _)| *name).ok_or(Error::Unrepresentable)
+}
+
+fn gradient_xml<C: Copy>(fill: &CellFill<C>, write: impl Fn(&str, C) -> String) -> Result<String> {
+    let stops = |stops: &[GradientStop<C>]| {
+        let stops = stops.iter().map(|stop| {
+            let color = write("color", stop.rgb);
+            format!(
+                r#"<stop position="{}">{color}</stop>"#,
+                decimal(stop.offset)
+            )
+        });
+        stops.collect::<String>()
     };
+    match fill {
+        CellFill::Linear { angle, stops: list } => {
+            let angle = angle.rem_euclid(21_600_000);
+            Ok(format!(
+                r#"<gradientFill degree="{}">{}</gradientFill>"#,
+                f64::from(angle) / 60_000.,
+                stops(list)
+            ))
+        }
+        CellFill::Path { inner, stops: list } => {
+            let [left, top, right, bottom] = inner.map(decimal);
+            Ok(format!(
+                r#"<gradientFill type="path" left="{left}" right="{right}" top="{top}" bottom="{bottom}">{}</gradientFill>"#,
+                stops(list)
+            ))
+        }
+        CellFill::Solid(_) | CellFill::Pattern { .. } => Err(Error::Unrepresentable),
+    }
+}
+
+fn encode_fill(fill: Option<&CellFill>, ns: &str) -> Result<String> {
     let body = match fill {
         None => r#"<patternFill patternType="none"/>"#.to_owned(),
         Some(CellFill::Solid(rgb)) => format!(
@@ -111,43 +148,79 @@ fn encode_fill(fill: Option<&CellFill>, ns: &str) -> Result<String> {
             ink,
             paper,
         }) => {
-            let (name, _) = PATTERNS
-                .iter()
-                .find(|(_, kind)| kind == pattern)
-                .ok_or(Error::Unrepresentable)?;
+            let name = pattern_name(*pattern)?;
             format!(
                 r#"<patternFill patternType="{name}">{}{}</patternFill>"#,
                 color("fgColor", *ink),
                 color("bgColor", *paper)
             )
         }
-        Some(CellFill::Linear { angle, stops: list }) => {
-            let angle = angle.rem_euclid(21_600_000);
-            format!(
-                r#"<gradientFill degree="{}">{}</gradientFill>"#,
-                f64::from(angle) / 60_000.,
-                stops(list)
-            )
-        }
-        Some(CellFill::Path { inner, stops: list }) => {
-            let [left, top, right, bottom] = inner.map(decimal);
-            format!(
-                r#"<gradientFill type="path" left="{left}" right="{right}" top="{top}" bottom="{bottom}">{}</gradientFill>"#,
-                stops(list)
-            )
-        }
+        Some(fill) => gradient_xml(fill, color)?,
     };
     Ok(format!(r#"<fill xmlns="{ns}">{body}</fill>"#))
+}
+
+/// The fill of a differential format, in the namespace of its parent.
+pub(in crate::sheet) fn rule_fill_xml(fill: &RuleFill) -> Result<String> {
+    let body = match fill {
+        RuleFill::Gradient(fill) => gradient_xml(fill, stated_color)?,
+        RuleFill::Plain {
+            pattern,
+            ink,
+            paper,
+        } => {
+            let kind = match pattern {
+                None => String::new(),
+                Some(RulePattern::Solid) => r#" patternType="solid""#.to_owned(),
+                Some(RulePattern::Empty) => r#" patternType="none""#.to_owned(),
+                Some(RulePattern::Lines(pattern)) => {
+                    format!(r#" patternType="{}""#, pattern_name(*pattern)?)
+                }
+            };
+            let colors = [("fgColor", ink), ("bgColor", paper)].map(|(name, color)| {
+                let color = color.map(|color| stated_color(name, color));
+                color.unwrap_or_default()
+            });
+            format!("<patternFill{kind}>{}</patternFill>", colors.concat())
+        }
+    };
+    Ok(format!("<fill>{body}</fill>"))
+}
+
+pub(in crate::sheet) fn rule_borders_xml(borders: &RuleBorders) -> Result<String> {
+    let sides = [
+        ("left", borders.left),
+        ("right", borders.right),
+        ("top", borders.top),
+        ("bottom", borders.bottom),
+    ];
+    let mut xml = String::new();
+    for (name, line) in sides {
+        match line {
+            None => {}
+            Some(None) => xml.push_str(&format!("<{name}/>")),
+            Some(Some(line)) => {
+                let style = line_name(line.style, line.width_emu)?;
+                let color = stated_color("color", line.rgb);
+                xml.push_str(&format!(r#"<{name} style="{style}">{color}</{name}>"#));
+            }
+        }
+    }
+    Ok(format!("<border>{xml}</border>"))
+}
+
+fn line_name(style: LineStyle, width: u32) -> Result<&'static str> {
+    let known = LINES
+        .iter()
+        .find(|(_, kind, pixels)| *kind == style && pixels * PIXEL == width);
+    known.map(|(name, ..)| *name).ok_or(Error::Unrepresentable)
 }
 
 fn encode_line(name: &str, line: Option<BorderLine>, ns: &str) -> Result<String> {
     let Some(line) = line else {
         return Ok(format!(r#"<{name} xmlns="{ns}"/>"#));
     };
-    let (style, ..) = LINES
-        .iter()
-        .find(|(_, style, width)| *style == line.style && width * PIXEL == line.width_emu)
-        .ok_or(Error::Unrepresentable)?;
+    let style = line_name(line.style, line.width_emu)?;
     Ok(format!(
         r#"<{name} xmlns="{ns}" style="{style}">{}</{name}>"#,
         color("color", line.rgb)

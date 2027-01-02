@@ -9,7 +9,7 @@ mod tests;
 
 pub(crate) use embedded::{EmbeddedChart, Embedding, bind, open_embedded};
 pub use embedded::{read_embedded, write_embedded};
-pub(crate) use odf::{listed_or_several, local, plain, read_noted};
+pub(crate) use odf::{check, listed_or_several, local, on, plain, read_noted, rules};
 pub use odf::{read_odf, write_odf};
 pub(crate) use ooxml::{
     CHARTEX, Names, Notes, Styles, Target, namespace, patch, patch_extended, read_bound,

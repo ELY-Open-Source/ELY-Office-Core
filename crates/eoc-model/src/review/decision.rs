@@ -232,7 +232,7 @@ impl Document {
             model.validate_revisions()?;
             let mut affected = Vec::new();
             let mut found = HashSet::new();
-            for id in model.walk() {
+            for id in model.walk_text() {
                 let before = affected.len();
                 for revision in model.revisions(id)? {
                     if selected

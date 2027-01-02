@@ -454,6 +454,22 @@ fn an_inactive_shared_string_reference_is_not_a_live_dependency() -> Result<()> 
 #[test]
 fn an_empty_typed_cell_and_a_style_on_another_cell_are_not_ordinary_text() -> Result<()> {
     let mut parts = opc::blank(DocumentApp::Table, Strict)?;
+    parts.add(
+        "xl/styles.xml",
+        r#"<styleSheet xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"><fonts count="1"><font/></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf xfId="0"/><xf numFmtId="2" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"#.into(),
+    )?;
+    substitute(
+        &mut parts,
+        "xl/_rels/workbook.xml.rels",
+        "</Relationships>",
+        r#"<Relationship Id="rId2" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/styles" Target="/xl/styles.xml"/></Relationships>"#,
+    )?;
+    substitute(
+        &mut parts,
+        "[Content_Types].xml",
+        "</Types>",
+        r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#,
+    )?;
     let data = r#"<sheetData><row><c t="d"/><c s="1" t="inlineStr"><is><t>初版往返校验文本</t></is></c></row></sheetData>"#;
     substitute(&mut parts, TAB, "<sheetData/>", data)?;
     let changes = inspect(&parts)?;

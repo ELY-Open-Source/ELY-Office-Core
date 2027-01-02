@@ -33,7 +33,7 @@ fn sample(version: OdfVersion, body: &str) -> Result<Parts> {
     let mut parts = odf::blank(DocumentApp::Doc, version)?;
     let styles = format!(
         r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}">
-<s:style s:name="g" s:family="graphic"><s:graphic-properties draw:opacity="75%" f:clip="rect(1mm 2mm 3mm 4mm)"/></s:style>
+<s:style s:name="g" s:family="graphic"><s:graphic-properties draw:opacity="75%" f:clip="rect(0.075pt 0.075pt 0.225pt 0.15pt)"/></s:style>
 <s:style s:name="locked" s:family="graphic" s:parent-style-name="g"><s:graphic-properties s:protect="content"/></s:style>
 </office:automatic-styles><office:body xmlns:x="{XLINK}" xmlns:u="urn:x">"#
     );
@@ -203,7 +203,11 @@ fn mixed_text_crop_and_replacement_preserve_the_shared_image_and_later_paragraph
         assert!(xml.contains(&other));
         assert!(xml.contains(r#"<u:k u:n="3"/></draw:frame>3</text:p>"#));
         assert_eq!(xml.matches(r#"draw:opacity="75%""#).count(), 2);
-        assert_eq!(xml.matches(r#"f:clip="rect(1mm 2mm 3mm 4mm)""#).count(), 1);
+        assert_eq!(
+            xml.matches(r#"f:clip="rect(0.075pt 0.075pt 0.225pt 0.15pt)""#)
+                .count(),
+            1
+        );
     }
     Ok(())
 }
@@ -466,7 +470,7 @@ fn first_batch_and_full_open_apply_the_same_default_graphic_crop_and_protection(
         format!(
             r#"<o:document-styles xmlns:o="{OFFICE}" xmlns:s="{STYLE}" xmlns:f="{FO}" o:version="1.3">
 <o:styles><s:default-style s:family="graphic">
-<s:graphic-properties s:protect="content" f:clip="rect(2mm, 1mm, 1mm, 5mm)"/>
+<s:graphic-properties s:protect="content" f:clip="rect(0.15pt, 0.0375pt, 0.075pt, 0.1875pt)"/>
 </s:default-style></o:styles></o:document-styles>"#
         ),
     )?;

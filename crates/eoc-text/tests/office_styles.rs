@@ -120,13 +120,13 @@ fn a_missing_style_takes_the_face_the_stroke_and_the_slant_of_office() {
 fn a_drawn_bold_is_as_much_wider_as_in_office() {
     let mut seen = 0;
     for [program, name, units, advance, size, letters, plain, bold] in rows() {
-        // Excel and PowerPoint set the bold of Calibri Light about 1/100 em narrower. What tells
-        // such a font from others is not known.
-        if name == "Calibri Light" && program != "word" {
-            continue;
-        }
         let app = app(program);
-        let face = Face::new(400, false).measure(units.parse().unwrap(), advance.parse().unwrap());
+        // The instructions of this font change its widths, those of the others do not.
+        let uneven = name == "Calibri Light";
+        let mut face =
+            Face::new(400, false).measure(units.parse().unwrap(), advance.parse().unwrap());
+        let head = face.table(b"head");
+        face.put(head + 16, if uneven { 0x1b } else { 0xb });
         let mut fonts = Fonts::default();
         fonts.add_embedded_as(name, face.0.into()).unwrap();
         fonts.follow_office(OfficeFonts::new(app, None));
@@ -156,12 +156,17 @@ fn a_drawn_bold_is_as_much_wider_as_in_office() {
             if app == OfficeApp::Excel {
                 assert!((plain.0 - plain.1).abs() < 0.3, "{case} {plain:?}");
             }
-            // Word rounds the end of a text to 1/600 inch, up to three units in all.
-            let close = if app == OfficeApp::Word { 3.0 } else { 0.3 };
+            // Word rounds the end of a text to 1/600 inch, up to three units in all. In Excel the bold
+            // of an uneven font is right to one unit in each letter at 8 and 9 points.
+            let close = match app {
+                OfficeApp::Word => 3.0,
+                OfficeApp::Excel if uneven && plain.1 < 40.0 * count as f64 => count as f64 + 0.3,
+                _ => 0.3,
+            };
             let (ours, office) = (bold.0 - plain.0, bold.1 - plain.1);
             assert!((ours - office).abs() < close, "{case} {ours} {office}");
         }
         seen += 1;
     }
-    assert_eq!(seen, 220);
+    assert_eq!(seen, 240);
 }

@@ -8,7 +8,7 @@ use roxmltree::Node;
 
 use super::{
     Bound, attr, child, children, count, decode_name, excel, extension, fields, filters, flag,
-    harvest, index, known, limits, number, origin, painted, show, spend,
+    harvest, index, known, limits, number, origin, painted, show, spaced, spend,
 };
 use crate::{Error, Result};
 
@@ -292,6 +292,25 @@ fn axis(
     Ok((fields, keys, data))
 }
 
+/// Whether a plain report without values lists the totals that Excel shows there.
+fn totals(node: Node<'_, '_>, layout: &PivotLayout) -> Result<bool> {
+    if !layout.values.is_empty() {
+        return Ok(true);
+    }
+    for (items, fields, wanted) in [
+        ("rowItems", &layout.rows, layout.column_grand_totals),
+        ("colItems", &layout.columns, layout.row_grand_totals),
+    ] {
+        let Some(list) = child(node, items)?.filter(|_| wanted && !fields.is_empty()) else {
+            continue;
+        };
+        if !children(list, "i").any(|item| item.attribute("t") == Some("grand")) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn read(
     node: Node<'_, '_>,
     output: CellRange,
@@ -350,6 +369,7 @@ pub(super) fn read(
         bound.source,
         origin(output),
     );
+    layout.width = bound.cache.fields().len() as u32;
     layout.source_name.clone_from(&bound.source_name);
     layout.lost.clone_from(&bound.lost);
     if layout.lost.is_some() {
@@ -527,8 +547,16 @@ pub(super) fn read(
         }
         harvest::texts(&layout, &mut report, sheet, output, &rows, &columns);
         layout.report = Some(report);
-    } else if first != [layout.columns.len() + 1, layout.rows.len()] {
-        return Err(Error::Unsupported);
+    } else {
+        let size = |layout: &PivotLayout| {
+            let (rows, columns) = layout.plain_headings();
+            first == [rows as usize, columns as usize]
+        };
+        layout.close = rows > 0 && !spaced(node);
+        layout.tight = !size(&layout) || !totals(node, &layout)?;
+        if !size(&layout) {
+            return Err(Error::Unsupported);
+        }
     }
     layout.validate().map_err(|_| Error::Unsupported)?;
     Ok(layout)

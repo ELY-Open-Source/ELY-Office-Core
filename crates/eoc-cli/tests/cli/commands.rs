@@ -263,6 +263,35 @@ fn a_batch_names_its_first_failing_action_and_leaves_nothing() {
 }
 
 #[test]
+fn a_manifest_takes_the_operations_of_the_desk() {
+    let folder = Folder::new("desk");
+    let (source, out) = (entry("region.xlsx"), folder.path("new.xlsx"));
+    let run = edit(
+        &source,
+        &out,
+        json!([
+            { "id": 1, "op": "merge_cells", "sheet": "Data", "range": "H1:I2" },
+            { "id": 2, "op": "copy_sheet", "sheet": "Data", "name": "Again" },
+            { "id": 3, "op": "copy_range", "source": { "sheet": "Data", "range": "A1:B1" },
+                "to": { "sheet": "Again", "cell": [9, 0] } },
+            { "id": 4, "op": "set_sheet_visibility", "sheet": "Again", "visibility": "hidden" },
+        ]),
+    );
+    assert_eq!(run.exit, 0, "{}", run.body);
+    assert_eq!(run.body["result"]["revision"]["current"], 1);
+    let wrong =
+        json!([{ "id": 1, "op": "merge_cells", "sheet": "Data", "range": "H1:I2", "to": 1 }]);
+    let other = folder.path("other.xlsx");
+    failed(
+        &edit(&source, &other, wrong),
+        2,
+        "InvalidArgument",
+        "InvalidAction",
+    );
+    assert_eq!(folder.files(), ["new.xlsx"]);
+}
+
+#[test]
 fn an_edited_region_is_calculated_and_compares_cell_by_cell() {
     let folder = Folder::new("region");
     let source = entry("region.xlsx");
@@ -594,6 +623,35 @@ fn passwords_come_from_a_file_or_a_pipe_and_protection_survives_an_edit() {
         run.body
     );
     assert!(!(run.body.to_string() + &run.errors).contains(secret));
+
+    // Neither the right nor a wrong one is repeated, also when the file is damaged.
+    let bytes = std::fs::read(&source).unwrap();
+    let mut changed = bytes.clone();
+    changed[bytes.len() / 2] ^= 0x40;
+    let wrong = "wrong-形式-key";
+    let whole = (source.clone(), true);
+    let changed = (folder.put("changed.docx", changed), false);
+    let short = folder.put("short.docx", &bytes[..bytes.len() / 2]);
+    for (path, good) in [whole, changed, (short, false)] {
+        for (text, right) in [(secret, true), (wrong, false)] {
+            let key = folder.put("key.txt", text);
+            for (args, input) in [
+                (
+                    ["inspect", &path, "--password-stdin", "--text"],
+                    Some(text.as_bytes()),
+                ),
+                (["inspect", &path, "--password-file", &key], None),
+            ] {
+                let run = eoc(&args, input);
+                assert_eq!(run.exit == 0, good && right, "{}", run.body);
+                let all = run.body.to_string() + &run.errors;
+                assert!(!all.contains("形式") && !all.contains(text), "{all}");
+            }
+        }
+    }
+    for name in ["changed.docx", "short.docx", "key.txt"] {
+        std::fs::remove_file(folder.path(name)).unwrap();
+    }
 
     let directory = folder.0.to_str().unwrap();
     let apply = |list: Value| {
@@ -935,4 +993,55 @@ fn playback_a_format_cannot_store_is_listed_and_hidden_content_is_reported() {
     let outside = found["findings"].as_array().unwrap().iter();
     let mut outside = outside.filter(|f| f["cause"] == "OutsideSlide" && f["hidden"] == "Whole");
     assert_eq!(outside.next().unwrap()["slide"], 2);
+}
+
+/// A new document states Aptos, as one of Word does. Where it is missing, one line says so for the whole document.
+#[test]
+fn a_missing_default_font_is_named_once_and_has_no_place() {
+    use eoc::model::Object;
+    use eoc::{Conformance, FileFormat, SaveTarget, Session};
+
+    let folder = Folder::new("default-font");
+    let mut session = Session::default();
+    let id = session
+        .create(FileFormat::Docx(Conformance::Transitional))
+        .unwrap();
+    let doc = session.document(id).unwrap();
+    let before = doc.snapshot().unwrap();
+    let changed = doc
+        .edit(before.version(), |tx| {
+            for _ in 0..5 {
+                tx.insert(Object::Paragraph("One \u{4e2d}\u{6587} two".into()))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let source = folder.0.join("new.docx");
+    std::fs::write(
+        &source,
+        session.encode(&changed, SaveTarget::NewFile).unwrap(),
+    )
+    .unwrap();
+    let (source, out) = (source.to_str().unwrap(), folder.0.to_str().unwrap());
+    let mut args = vec!["render", source, "--out-dir", out, "--as", "pdf"];
+    let fonts = fonts();
+    args.extend(fonts.iter().map(String::as_str));
+    let run = eoc(&args, None);
+    assert_eq!(run.exit, 0, "{}", run.body);
+    let issues = run.body["result"]["layout"]["font_issues"]
+        .as_array()
+        .unwrap();
+    let mut named: Vec<_> = issues
+        .iter()
+        .map(|issue| {
+            assert!(issue["location"].is_null(), "{issue}");
+            (
+                issue["kind"].as_str().unwrap(),
+                issue["requested"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    named.sort_unstable();
+    let kind = "MissingDefaultFont";
+    assert_eq!(named, [(kind, "Aptos"), (kind, "等线")]);
 }

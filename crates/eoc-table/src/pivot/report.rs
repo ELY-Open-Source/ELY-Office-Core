@@ -141,10 +141,10 @@ fn first_data(layout: &PivotLayout) -> (usize, usize) {
             let (row, column) = (frame.first_data_row(), frame.first_data_column());
             (row as usize, column as usize)
         }
-        None => (
-            layout.pages.len() + layout.columns.len() + 1,
-            layout.rows.len(),
-        ),
+        None => {
+            let (rows, columns) = layout.plain_headings();
+            ((layout.filter_rows() + rows) as usize, columns as usize)
+        }
     }
 }
 
@@ -166,17 +166,11 @@ fn dimensions(layout: &PivotLayout, rows: usize, columns: usize) -> Result<(usiz
 fn output_range(layout: &PivotLayout, rows: usize, columns: usize) -> Result<(CellRange, u32)> {
     let (height, mut width) = dimensions(layout, rows, columns)?;
     let mut body = width;
-    if layout.report.is_some() {
-        width = width.max(layout.page_width() as usize);
-    }
-    for page in &layout.pages {
-        let shown = match layout.report {
-            Some(_) => 0,
-            None => page.include.as_ref().map_or(0, Vec::len),
-        };
-        width = width.max(1 + shown);
-    }
-    if layout.report.is_none() {
+    width = width.max(layout.page_width() as usize);
+    if layout.close {
+        let shown = layout.pages.iter().map(|page| page.include.as_ref());
+        let shown = shown.map(|items| 1 + items.map_or(0, Vec::len)).max();
+        width = body.max(shown.unwrap_or(0));
         body = width;
     }
     if width > 16_384 || width > 2_097_152 / height {
@@ -190,12 +184,6 @@ fn output_range(layout: &PivotLayout, rows: usize, columns: usize) -> Result<(Ce
         column_count: width as u32,
     };
     Ok((range, body as u32))
-}
-
-/// The rows above the table.
-fn page_rows(layout: &PivotLayout) -> u32 {
-    let rows = layout.page_size().0;
-    rows + u32::from(rows > 0 && layout.report.is_some())
 }
 
 fn labels(
@@ -212,13 +200,25 @@ fn labels(
             Value::Text(cache.fields()[field.field as usize].clone()),
             budget,
         )?;
-        if let Some(items) = &field.include {
-            for (j, item) in items.iter().enumerate() {
+        if layout.close {
+            for (j, item) in field.include.iter().flatten().enumerate() {
                 report.put(i, j + 1, item.value(), budget)?;
             }
+            continue;
         }
+        let shown = match field.include.as_deref() {
+            None => Value::Text("(All)".into()),
+            Some([only]) => only.value(),
+            Some(_) => Value::Text("(Multiple Items)".into()),
+        };
+        report.put(i, 1, shown, budget)?;
     }
     let first = report.first_data_row as usize;
+    let left = report.first_data_column as usize;
+    // The labels of the columns stand directly above the names of the values, or end in the only line.
+    let named = layout.tight || !layout.rows.is_empty() || !layout.values.is_empty();
+    let last = if named { first - 1 } else { first + 1 };
+    let above = last.saturating_sub(layout.columns.len());
     for (j, field) in layout.rows.iter().enumerate() {
         report.put(
             first - 1,
@@ -249,20 +249,15 @@ fn labels(
     for j in 0..report.columns.len() {
         let depth = report.columns[j].path.len();
         for k in 0..count {
-            let column = layout.rows.len() + j * count + k;
+            let column = left + j * count + k;
             for i in 0..depth {
                 let label = report.columns[j].path[i].value();
-                report.put(layout.pages.len() + i, column, label, budget)?;
+                report.put(above + i, column, label, budget)?;
             }
             if depth < layout.columns.len()
                 && let Some(name) = &layout.grand_total_caption
             {
-                report.put(
-                    layout.pages.len() + depth,
-                    column,
-                    Value::Text(name.clone()),
-                    budget,
-                )?;
+                report.put(above + depth, column, Value::Text(name.clone()), budget)?;
             }
             if let Some(measure) = layout.values.get(k) {
                 report.put(
@@ -362,7 +357,7 @@ fn stacked_report(
         first_data_row: first_data_row as u32,
         first_data_column: first_data_column as u32,
         body_columns,
-        top: page_rows(layout),
+        top: layout.filter_rows(),
         cells: vec![Value::Blank; length],
         labels: HashMap::new(),
         indents: HashMap::new(),
@@ -397,7 +392,7 @@ fn compute(layout: &PivotLayout, cache: &PivotCache, stop: &AtomicBool) -> Resul
     if !cache.available() {
         return Err(Error::CacheUnavailable);
     }
-    if cache.fields().len() != layout.source.column_count as usize {
+    if cache.fields().len() != layout.width as usize {
         return Err(Error::Table(TableError::InvalidLayout));
     }
     let measures = layout.values.len();
@@ -460,6 +455,7 @@ fn compute(layout: &PivotLayout, cache: &PivotCache, stop: &AtomicBool) -> Resul
         HashMap::new()
     };
     let functions = [rows.functions().to_vec(), columns.functions().to_vec()];
+    let inner = [rows.innermost(), columns.innermost()];
     let ((rows, row_ids), (columns, column_ids)) = if layout.report.is_some() {
         (
             rows.lines(&layout.rows, true),
@@ -481,7 +477,7 @@ fn compute(layout: &PivotLayout, cache: &PivotCache, stop: &AtomicBool) -> Resul
         first_data_row: first_data_row as u32,
         first_data_column: first_data_column as u32,
         body_columns,
-        top: page_rows(layout),
+        top: layout.filter_rows(),
         cells: vec![Value::Blank; length],
         labels: HashMap::new(),
         indents: HashMap::new(),
@@ -504,8 +500,9 @@ fn compute(layout: &PivotLayout, cache: &PivotCache, stop: &AtomicBool) -> Resul
         let j = report.first_data_column as usize + j * measures;
         for (k, (state, field)) in states.iter().zip(&layout.values).enumerate() {
             if field.show.is_none() && (field.field as usize) < cache.fields().len() {
-                let function = chosen.unwrap_or(field.function);
-                report.put(i, j + k, state.finish(function), &mut budget)?;
+                let detail = inner[0][row] && inner[1][column];
+                let value = state.value(layout, field.function, chosen, detail);
+                report.put(i, j + k, value, &mut budget)?;
             }
         }
     }
@@ -539,7 +536,8 @@ struct Screen<'a> {
 }
 
 fn axes<'a>(layout: &'a PivotLayout, cache: &'a PivotCache, every: bool) -> Result<[Axis<'a>; 2]> {
-    let values = !layout.values.is_empty();
+    // Excel shows the totals of a plain report also without values.
+    let values = !layout.values.is_empty() || layout.report.is_none() && !layout.tight;
     Ok([
         Axis::new(
             &layout.rows,
@@ -631,6 +629,25 @@ fn gather<'a>(
     Ok((buckets, records))
 }
 
+impl Aggregate<'_> {
+    /// What a cell shows. `chosen` is the function of a subtotal that has its own.
+    fn value(
+        &self,
+        layout: &PivotLayout,
+        function: PivotFunction,
+        chosen: Option<PivotFunction>,
+        detail: bool,
+    ) -> Value {
+        let count = PivotFunction::Count;
+        let beside = || layout.values.iter().any(|value| value.function != count);
+        if chosen.is_none() && function == count && !detail && beside() {
+            self.total(function)
+        } else {
+            self.finish(chosen.unwrap_or(function))
+        }
+    }
+}
+
 /// The values of every total. Calculated ones also exist where there are no records.
 fn finished(
     layout: &PivotLayout,
@@ -640,10 +657,11 @@ fn finished(
     budget: &mut usize,
 ) -> Result<HashMap<(usize, usize), Vec<Value>>> {
     let chosen = |key| combined(rows.functions(), columns.functions(), key);
-    let value = |states: &[Aggregate<'_>], chosen: Option<PivotFunction>| {
+    let inner = [rows.innermost(), columns.innermost()];
+    let value = |states: &[Aggregate<'_>], chosen: Option<PivotFunction>, detail: bool| {
         let own = states.iter().zip(&layout.values);
         let mut values: Vec<_> = own
-            .map(|(state, v)| state.finish(chosen.unwrap_or(v.function)))
+            .map(|(state, v)| state.value(layout, v.function, chosen, detail))
             .collect();
         if let Some(made) = made {
             let sums = states.iter().skip(layout.values.len());
@@ -659,7 +677,10 @@ fn finished(
     };
     let mut result: HashMap<_, _> = buckets
         .iter()
-        .filter_map(|(&key, states)| Some((key, value(states, chosen(key)?))))
+        .filter_map(|(&key, states)| {
+            let detail = inner[0][key.0] && inner[1][key.1];
+            Some((key, value(states, chosen(key)?, detail)))
+        })
         .collect();
     if made.is_some() {
         let cells = rows.len() * columns.len();
@@ -669,7 +690,7 @@ fn finished(
         )?;
         let mut states = Vec::new();
         states.resize_with(layout.values.len(), Aggregate::default);
-        let empty = value(&states, None);
+        let empty = value(&states, None, true);
         for key in (0..rows.len()).flat_map(|i| (0..columns.len()).map(move |j| (i, j))) {
             if chosen(key).is_some() {
                 result.entry(key).or_insert_with(|| empty.clone());

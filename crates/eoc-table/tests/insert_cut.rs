@@ -120,7 +120,7 @@ fn rows_take_their_height_notes_drawings_and_rules_along() -> Result<()> {
             stop_if_true: false,
             condition: Condition::CellIs(RuleOperator::GreaterThan),
             style: ConditionalStyle {
-                fill_rgb: Some([255, 0, 0]),
+                fill: Some([255, 0, 0].into()),
                 ..ConditionalStyle::default()
             },
         };

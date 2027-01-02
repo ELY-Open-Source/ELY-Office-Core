@@ -180,18 +180,23 @@ fn sample_edge(value: f64, extent: usize) -> f64 {
     }
 }
 
-// Retain the fractional edge samples at their original scale, including half-EMU quarter turns.
-fn axis(
-    size: i64,
-    pixels: u32,
-    first: u32,
-    last: u32,
-    visible: Range<f64>,
-    aligned: bool,
-) -> Result<Axis> {
-    let full = i128::from(Crop::SCALE) * i128::from(size);
-    let span = i128::from(pixels) * i128::from(Crop::SCALE - first - last);
-    let offset = i128::from(pixels) * i128::from(first) * i128::from(size);
+/// The samples that are left between two cuts. Word, Excel and PowerPoint 16.0.20625 round the
+/// start and the length, and stretch the result over the whole frame.
+pub(super) fn cut(pixels: u32, [first, last]: [u32; 2]) -> Range<usize> {
+    let count = |share: u32| {
+        let exact = f64::from(pixels) * f64::from(share) / f64::from(Crop::SCALE);
+        exact.round_ties_even() as usize
+    };
+    let all = pixels as usize;
+    let start = count(first).min(all.saturating_sub(1));
+    start..(start + count(Crop::SCALE - first - last).max(1)).min(all)
+}
+
+// Places the visible samples exactly, including half-EMU quarter turns.
+fn axis(size: i64, kept: Range<usize>, visible: Range<f64>, aligned: bool) -> Result<Axis> {
+    let full = i128::from(size);
+    let span = kept.len() as i128;
+    let offset = kept.start as i128 * full;
     if span == 0 {
         return Err(PdfError::InvalidStructure);
     }
@@ -202,15 +207,12 @@ fn axis(
             let d = 2 * full;
             ((n + if upper { d - 1 } else { 0 }) / d) as usize
         } else {
-            let raw = sample_edge(
-                (offset as f64 + at * span as f64) / full as f64,
-                pixels as usize,
-            );
+            let raw = sample_edge((offset as f64 + at * span as f64) / full as f64, kept.end);
             (if upper { raw.ceil() } else { raw.floor() }) as usize
         }
     };
     let samples = sample(visible.start, false)..sample(visible.end, true);
-    if samples.is_empty() || samples.end > pixels as usize {
+    if samples.is_empty() || samples.end > kept.end {
         return Err(PdfError::ResourceLimit);
     }
     let start = (samples.start as i128 * full - offset) as f64 / span as f64;
@@ -285,21 +287,19 @@ impl Samples {
 fn pixels(
     out: &mut Writer<'_>,
     page: ImagePage,
-    x: &Axis,
-    y: &Axis,
+    [x, y]: &[Range<usize>; 2],
     visible: &[Point],
 ) -> Result<Samples> {
-    let width = x.samples.len();
-    let height = y.samples.len();
+    let [width, height] = [x.len(), y.len()];
     let len = width.checked_mul(height).ok_or(PdfError::ResourceLimit)?;
     let mut made = Samples::room([width, height], len)?;
     let source = page.rgba.as_chunks::<4>().0;
-    for row in y.samples.clone() {
+    for row in y.clone() {
         if row.is_multiple_of(128) {
             out.check()?;
         }
-        let first = row * page.width as usize + x.samples.start;
-        let coverage = row_span(visible, row - y.samples.start, width);
+        let first = row * page.width as usize + x.start;
+        let coverage = row_span(visible, row - y.start, width);
         for (index, &[r, g, b, a]) in source[first..first + width].iter().enumerate() {
             if index != 0 && index.is_multiple_of(65536) {
                 out.check()?;
@@ -310,9 +310,10 @@ fn pixels(
     Ok(made)
 }
 
-fn attributes([width, height]: [usize; 2], space: &str) -> String {
+fn attributes([width, height]: [usize; 2], space: &str, bits: u8) -> String {
+    let smooth = bits > 1;
     format!(
-        " /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /Interpolate true /ColorSpace /{space}"
+        " /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent {bits} /Interpolate {smooth} /ColorSpace /{space}"
     )
 }
 
@@ -320,24 +321,34 @@ fn mask(out: &mut Writer<'_>, made: &Samples) -> Result<String> {
     if made.opaque {
         return Ok(String::new());
     }
-    let attrs = attributes(made.size, "DeviceGray");
+    let attrs = attributes(made.size, "DeviceGray", 8);
     let id = samples(out, &attrs, &made.alpha, made.size[0], 1)?;
     Ok(format!(" /SMask {id} 0 R"))
 }
 
-fn store(out: &mut Writer<'_>, made: &Samples) -> Result<Id> {
-    let mask = mask(out, made)?;
-    let attrs = attributes(made.size, "DeviceRGB") + &mask;
-    samples(out, &attrs, &made.rgb, made.size[0], 3)
+/// One bit for each sample of a picture in pure black and white. Every row fills whole bytes.
+fn bits(made: &Samples) -> Option<Vec<u8>> {
+    let colors = made.rgb.as_chunks::<3>().0;
+    let plain = |color: &[u8; 3]| matches!(color, [0, 0, 0] | [255, 255, 255]);
+    colors.iter().all(plain).then(|| {
+        let rows = colors.chunks(made.size[0].max(1));
+        rows.flat_map(|row| row.chunks(8))
+            .map(|part| {
+                (0..)
+                    .zip(part)
+                    .fold(0, |byte, (i, color)| byte | (color[0] & 128) >> i)
+            })
+            .collect()
+    })
 }
 
-/// A picture of straight colors with their alpha.
-pub(super) fn colored(out: &mut Writer<'_>, size: [u32; 2], rgba: &[u8]) -> Result<Id> {
-    let size = size.map(|n| n as usize);
-    let pixels = rgba.as_chunks::<4>().0;
-    let mut made = Samples::room(size, pixels.len())?;
-    pixels.iter().for_each(|color| made.push(*color));
-    store(out, &made)
+fn store(out: &mut Writer<'_>, made: &Samples) -> Result<Id> {
+    let mask = mask(out, made)?;
+    if let Some(bits) = bits(made) {
+        return out.text(&(attributes(made.size, "DeviceGray", 1) + &mask), &bits);
+    }
+    let attrs = attributes(made.size, "DeviceRGB", 8) + &mask;
+    samples(out, &attrs, &made.rgb, made.size[0], 3)
 }
 
 /// One color that shows with this coverage.
@@ -348,9 +359,9 @@ pub(super) fn tinted(
     color: [u8; 3],
 ) -> Result<Id> {
     let size = size.map(|n| n as usize);
-    let attrs = attributes(size, "DeviceGray");
+    let attrs = attributes(size, "DeviceGray", 8);
     let mask = samples(out, &attrs, coverage, size[0], 1)?;
-    let attrs = attributes([1, 1], "DeviceRGB") + &format!(" /SMask {mask} 0 R");
+    let attrs = attributes([1, 1], "DeviceRGB", 8) + &format!(" /SMask {mask} 0 R");
     samples(out, &attrs, &color, 1, 3)
 }
 
@@ -376,7 +387,7 @@ fn photograph(data: &PictureData, [x, y]: &[Range<usize>; 2]) -> Option<stored::
 
 fn jpeg(out: &mut Writer<'_>, size: [usize; 2], gray: bool, mask: &str, data: &[u8]) -> Result<Id> {
     let space = if gray { "DeviceGray" } else { "DeviceRGB" };
-    let attrs = attributes(size, space) + mask + " /Filter /DCTDecode";
+    let attrs = attributes(size, space, 8) + mask + " /Filter /DCTDecode";
     out.stream(&attrs, data)
 }
 
@@ -393,6 +404,9 @@ fn reduced(
         false => reduced::shrink(out, &made, size)?,
     };
     out.check()?;
+    if bits(&made).is_some() {
+        return Ok((store(out, &made)?, None));
+    }
     let exact = stored::packed(out, &made.rgb, size[0], 3)?;
     let exact = exact.map_or(made.rgb.len(), |(_, data)| data.len());
     let Some((data, gray)) = reduced::jpeg(&mut made) else {
@@ -506,17 +520,13 @@ pub(super) fn picture(
     let aligned = transform.aligned();
     let x = axis(
         image.width,
-        data.width_px(),
-        crop.left(),
-        crop.right(),
+        cut(data.width_px(), [crop.left(), crop.right()]),
         horizontal,
         aligned,
     )?;
     let y = axis(
         image.height,
-        data.height_px(),
-        crop.top(),
-        crop.bottom(),
+        cut(data.height_px(), [crop.top(), crop.bottom()]),
         vertical,
         aligned,
     )?;
@@ -540,40 +550,52 @@ pub(super) fn picture(
         }
     }
     let samples = [x.samples.clone(), y.samples.clone()];
-    let full = [x.samples.len(), y.samples.len()];
-    let fewer = out.pictures_as == PdfPictures::Reduced && !reduced::has_palette(data.bytes());
+    let failed = |source| PdfError::Image { object, source };
+    let (id, turn) = embed(
+        out,
+        data,
+        samples,
+        [x.size, y.size],
+        &visible,
+        fonts,
+        failed,
+    )?;
+    let [a, b, c, d, e, f] = transform.matrix(&x, &y, extent[1]).map(points);
+    let turn = turn.map_or(String::new(), |turn| format!("{turn} cm\n"));
+    let commands = format!("q\n{clip}{a} {b} {c} {d} {e} {f} cm\n{turn}/Im{id} Do\nQ\n");
+    Ok(Some(Placed { id, commands }))
+}
+
+/// Stores a part of a picture once for all places that show it, and names the matrix that turns
+/// it upright. `lengths` is its extent in EMU, `visible` what a diagonal edge leaves of it.
+pub(super) fn embed(
+    out: &mut Writer<'_>,
+    data: &PictureData,
+    samples: [Range<usize>; 2],
+    lengths: [f64; 2],
+    visible: &[Point],
+    fonts: &Fonts,
+    failed: impl FnOnce(ImageError) -> PdfError,
+) -> Result<(Id, Option<&'static str>)> {
+    let full = [samples[0].len(), samples[1].len()];
+    let fewer = out.pictures_as == PdfPictures::Reduced && !reduced::stays_sharp(data.bytes());
     let size = match fewer {
-        true => [
-            reduced::target(full[0], x.size),
-            reduced::target(full[1], y.size),
-        ],
+        true => [0, 1].map(|axis| reduced::target(full[axis], lengths[axis])),
         false => full,
     };
-    let known = (visible.is_empty())
-        .then(|| {
-            out.pictures
-                .iter()
-                .find(|known| known.holds(data, &samples, size))
-        })
-        .flatten()
-        .map(|known| (known.id, known.turn));
-    let place = |(id, turn): (Id, Option<&str>)| {
-        let [a, b, c, d, e, f] = transform.matrix(&x, &y, extent[1]).map(points);
-        let turn = turn.map_or(String::new(), |turn| format!("{turn} cm\n"));
-        let commands = format!("q\n{clip}{a} {b} {c} {d} {e} {f} cm\n{turn}/Im{id} Do\nQ\n");
-        Some(Placed { id, commands })
-    };
-    if let Some(known) = known {
-        return Ok(place(known));
+    if visible.is_empty() {
+        let mut stored = out.pictures.iter();
+        if let Some(known) = stored.find(|known| known.holds(data, &samples, size)) {
+            return Ok((known.id, known.turn));
+        }
     }
     let decoded = decode_image_with_fonts(data.bytes(), 0, fonts)
-        .map_err(|source| PdfError::Image { object, source })?;
-    if (decoded.page.width, decoded.page.height) != (data.width_px(), data.height_px()) {
-        return Err(PdfError::Image {
-            object,
-            source: ImageError::DimensionMismatch,
-        });
-    }
+        .and_then(|decoded| {
+            let same =
+                (decoded.page.width, decoded.page.height) == (data.width_px(), data.height_px());
+            same.then_some(decoded).ok_or(ImageError::DimensionMismatch)
+        })
+        .map_err(failed)?;
     out.check()?;
     let own = match visible.is_empty() {
         true => photograph(data, &samples),
@@ -585,7 +607,7 @@ pub(super) fn picture(
             (jpeg(out, size, own.gray, "", &own.data)?, own.turn)
         }
         own => {
-            let made = pixels(out, decoded.page, &x, &y, &visible)?;
+            let made = pixels(out, decoded.page, &samples, visible)?;
             match fewer {
                 true => reduced(out, made, size, own)?,
                 false => (store(out, &made)?, None),
@@ -596,5 +618,5 @@ pub(super) fn picture(
         let stored = Stored::new(data, samples, size, made);
         out.pictures.push(stored);
     }
-    Ok(place(made))
+    Ok(made)
 }

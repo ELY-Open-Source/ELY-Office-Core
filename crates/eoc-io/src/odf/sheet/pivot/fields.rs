@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 
-use eoc_model::{CellRange, CellValue, PivotCache, PivotField, PivotLayout, PivotMeasure};
+use eoc_model::{CellRange, CellValue, PivotCache, PivotField, PivotLayout, PivotMeasure, Table};
 use roxmltree::Node;
 
 use super::groups::Members;
@@ -107,40 +107,33 @@ fn dimension(
 
 // ODF has no per-measure caption attribute. Accept labels only from a complete matching header row.
 fn captions(
-    book: &Book<'_>,
     output: CellRange,
     cache: &PivotCache,
-    spec: &mut PivotLayout,
+    spec: &PivotLayout,
+    table: &Table,
     budget: &mut usize,
-) -> Result<()> {
+) -> Result<Option<Vec<String>>> {
     let width = spec.values.len() as u32;
-    if width == 0 {
-        return Ok(());
-    }
-    let table = sheet(book.model, output.table)?;
-    let row = (spec.pages.len() + spec.columns.len()) as u32;
-    let first = spec.rows.len() as u32;
+    let (rows, first) = spec.plain_headings();
+    let row = spec.filter_rows() + rows - 1;
     if row >= output.row_count || first + width > output.column_count {
-        return Ok(());
+        return Ok(None);
     }
-    let text = |r, c| match table.value(output.first_row + r, output.first_column + c) {
-        CellValue::Text(s) if !s.trim().is_empty() => Some(s),
-        _ => None,
-    };
+    let text = |r, c| label(table, output, r, c);
     for (i, field) in spec.rows.iter().enumerate() {
         if text(row, i as u32).as_deref() != Some(&cache.fields()[field.field as usize]) {
-            return Ok(());
+            return Ok(None);
         }
     }
     let mut captions = Vec::new();
     let mut names = HashSet::new();
     for col in first..first + width {
         let Some(s) = text(row, col) else {
-            return Ok(());
+            return Ok(None);
         };
         spend(budget, s.len())?;
         if !names.insert(s.to_lowercase()) {
-            return Ok(());
+            return Ok(None);
         }
         captions.push(s);
     }
@@ -152,17 +145,60 @@ fn captions(
     for block in 1..count {
         for (i, expected) in captions.iter().enumerate() {
             if text(row, first + width * block + i as u32).as_ref() != Some(expected) {
-                return Ok(());
+                return Ok(None);
             }
         }
     }
+    Ok(Some(captions))
+}
+
+fn label(table: &Table, output: CellRange, row: u32, column: u32) -> Option<String> {
+    match table.value(output.first_row + row, output.first_column + column) {
+        CellValue::Text(s) if !s.trim().is_empty() => Some(s),
+        _ => None,
+    }
+}
+
+/// Finds out from the cells whether a report has the rows that Excel needs, and how it names its values.
+fn headings(
+    book: &Book<'_>,
+    output: CellRange,
+    cache: &PivotCache,
+    spec: &mut PivotLayout,
+    budget: &mut usize,
+) -> Result<()> {
+    let table = sheet(book.model, output.table)?;
+    let pages = spec.pages.len() as u32;
+    let filled = |column| {
+        let (row, column) = (output.first_row + pages, output.first_column + column);
+        table.value(row, column) != CellValue::Blank
+    };
+    let close = pages > 0 && pages < output.row_count && (0..output.column_count).any(filled);
+    spec.close = close;
+    if spec.values.is_empty() {
+        return Ok(());
+    }
+    let mut found = captions(output, cache, spec, table, budget)?;
+    if found.is_none() {
+        spec.tight = true;
+        found = captions(output, cache, spec, table, budget)?;
+        spec.tight = found.is_some();
+    }
+    let Some(captions) = found else {
+        return Ok(());
+    };
+    let width = spec.values.len() as u32;
+    let (rows, first) = spec.plain_headings();
+    let row = spec.filter_rows() + rows - 1;
     for (value, name) in spec.values.iter_mut().zip(captions) {
         value.caption = name;
     }
     if spec.column_grand_totals && !spec.rows.is_empty() && output.row_count > row + 1 {
-        spec.grand_total_caption = text(output.row_count - 1, 0);
+        spec.grand_total_caption = label(table, output, output.row_count - 1, 0);
     } else if spec.row_grand_totals && !spec.columns.is_empty() {
-        spec.grand_total_caption = text(spec.pages.len() as u32, first + width * (count - 1));
+        let count = (output.column_count - first) / width;
+        let above = row - spec.columns.len() as u32;
+        spec.grand_total_caption = label(table, output, above, first + width * (count - 1));
     }
     Ok(())
 }
@@ -253,5 +289,5 @@ pub(super) fn read(
     {
         return Err(Error::Unsupported);
     }
-    captions(book, output, cache, layout, budget)
+    headings(book, output, cache, layout, budget)
 }

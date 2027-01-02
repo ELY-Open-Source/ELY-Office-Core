@@ -413,7 +413,11 @@ fn french(name: &str, args: &[Value], culture: Culture) -> Scalar<f64> {
         rate,
         first,
     };
-    let period = period.trunc();
+    let period = if !declining && period > 0.0 {
+        period.trunc().max(1.0)
+    } else {
+        period.trunc()
+    };
     Ok(if declining {
         depreciation::french_declining(&asset, period)
     } else {
@@ -690,7 +694,7 @@ pub(super) fn evaluate(
         _ if signature.is_none() => Err(EvalError::Unsupported(name.into())),
         _ => {
             let inputs = if old {
-                let mut args = args;
+                let mut args = engine.cell_texts(args, 7)?;
                 // An omitted par value is 1000.
                 let par = signature.and_then(|row| row.position(Par));
                 if let Some(arg) = par.and_then(|index| args.get_mut(index))

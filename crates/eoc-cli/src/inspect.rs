@@ -167,7 +167,8 @@ pub fn summary(opened: &Opened, snapshot: &Snapshot) -> Result<Value> {
         "kinds": kinds,
         "comments": model.comments().count(),
     });
-    let inside = model.walk().count() - model.order().len();
+    let in_cell = |id: &ObjectId| model.cell_of(*id).is_some();
+    let inside = model.walk().filter(in_cell).count();
     if inside > 0 {
         value["blocks_in_cells"] = inside.into();
     }
@@ -217,6 +218,7 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
         },
         "document": summary(&opened, &snapshot)?,
         "diagnostics": places.diagnostics(),
+        "cramped_reports": places.cramped(&opened.session.cramped_reports(&snapshot)?),
         "unread": snapshot.model().unread().iter().map(unread).collect::<Vec<_>>(),
         "external_links": opened.session.external_links(&snapshot)?.iter().map(|link| json!({
             "part": link.part,

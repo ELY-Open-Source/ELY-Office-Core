@@ -4,7 +4,7 @@ use eoc_model::{
     PivotLayout, PivotSeries, Scalar, Series, SheetGraphic, Transaction,
 };
 
-use super::{AxisItem, Frame, ItemKind, Report, label_text, unstacked};
+use super::{AxisItem, ItemKind, Report, label_text, unstacked};
 use crate::workbook::table;
 
 /// A report that stands where `old` was. `report.range` is the new output.
@@ -24,7 +24,7 @@ pub(super) fn shows(chart: &Chart, old: CellRange) -> bool {
         && chart
             .series
             .iter()
-            .all(|series| series.pivot.is_some() && inside(series.values))
+            .all(|series| series.pivot.is_some() && series.values.is_some_and(inside))
 }
 
 // Headings and totals are no points, whether they stand above or below their group.
@@ -39,10 +39,7 @@ fn series(chart: &Chart, report: &Report, layout: &PivotLayout) -> Result<Vec<Se
     let opened = unstacked(layout);
     let layout = opened.as_ref().unwrap_or(layout);
     let texts = layout.report.clone().unwrap_or_default();
-    let top = match &layout.report {
-        Some(report) => Frame::new(layout, report).top,
-        None => layout.pages.len() as u32,
-    };
+    let top = layout.filter_rows();
     let (rows, columns) = (details(&report.rows), details(&report.columns));
     let area = CellRange {
         first_row: report.range.first_row + report.first_data_row,
@@ -124,11 +121,12 @@ fn series(chart: &Chart, report: &Report, layout: &PivotLayout) -> Result<Vec<Se
             });
             let values = numbers.collect::<Result<Vec<_>, _>>()?;
             next.name = name;
-            next.values = CellRange {
+            let shown = CellRange {
                 first_column,
                 column_count: 1,
                 ..area
             };
+            next.values = Some(shown);
             next.categories = named.then_some(labels);
             next.look
                 .points
@@ -138,7 +136,7 @@ fn series(chart: &Chart, report: &Report, layout: &PivotLayout) -> Result<Vec<Se
                 name_cells: Some(CellRange {
                     first_row: report.range.first_row + top,
                     row_count: report.first_data_row - top,
-                    ..next.values
+                    ..shown
                 }),
                 values,
                 value_format: old.and_then(|pivot| pivot.value_format),

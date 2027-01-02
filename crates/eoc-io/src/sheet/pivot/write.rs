@@ -213,6 +213,11 @@ fn store(
     system: DateSystem,
     out: &mut Parts,
 ) -> Result<()> {
+    // Excel would write over the cells beside a report that lacks rows. Only the file that has it keeps it.
+    let lacks = |job: &&Job<'_>| job.report.layout.tight || job.report.layout.close;
+    if jobs.iter().any(|job| lacks(job) && job.old.is_none()) {
+        return Err(Error::Unrepresentable);
+    }
     let first = jobs[0].report;
     let mut trees = Vec::new();
     for job in jobs {

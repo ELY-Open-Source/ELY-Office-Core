@@ -40,6 +40,14 @@ fn add(
     }
     for (&a, &b) in left.iter().zip(right) {
         out.push((a, b));
+        if let (Some(old), Some(new)) = (
+            expected.object(a)?.story_box(),
+            actual.object(b)?.story_box(),
+        ) {
+            let (left, right) = (old.blocks(), new.blocks());
+            add(before, (expected, left), (actual, right), out)?;
+            continue;
+        }
         let (Object::Table(old), Object::Table(new)) = (expected.object(a)?, actual.object(b)?)
         else {
             continue;

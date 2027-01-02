@@ -1,11 +1,12 @@
 use super::resolve::Run;
 use super::{
     Analysis, Cluster, FontIssue, FontIssueKind, Fonts, Glyphs, LayoutError, LineBox, LineMetrics,
-    Paragraph, Range, RubyBox, TextLayout, TextStyle, adjust, leaders::Leaders,
+    Marks, Paragraph, Range, RubyBox, TextLayout, TextStyle, adjust, leaders::Leaders,
 };
 use super::{Caps, caps};
 use crate::Synthesis;
 use crate::breaks::{self, Hints, Unit};
+use crate::itemize::KEY;
 use crate::shape::{Request, Shaped};
 use crate::{Baseline, Feature, face::half_points};
 use std::sync::Arc;
@@ -31,6 +32,7 @@ struct Measured {
     metrics: Vec<LineMetrics>,
     /// The same of the text alone, as if nothing were raised. Zero for inline objects.
     levels: Vec<LineMetrics>,
+    marks: Vec<Marks>,
     hints: Vec<Hints>,
 }
 
@@ -170,6 +172,7 @@ fn measure(
                 line_gap: 0,
             });
             result.levels.push(LineMetrics::default());
+            result.marks.push(Marks::default());
             result.hints.push(Hints {
                 inline: true,
                 ..Hints::default()
@@ -210,6 +213,14 @@ fn measure(
             let first = hidden.partition_point(|&at| at <= run.bytes.start);
             let split = hidden.get(first).is_some_and(|&at| at < run.bytes.end);
             let mut style = adjust::style(run.style, &run.script, p, split);
+            if run.style.opentype && !fonts.info(run.font)?.kerns {
+                let features = &mut style.to_mut().features;
+                features.retain(|feature| feature.tag != *b"kern");
+                features.push(Feature {
+                    tag: *b"kern",
+                    value: 0,
+                });
+            }
             if run.small {
                 let size = (run.style.size_emu * 4 / 5).max(1);
                 style.to_mut().size_emu = if word { half_points(size) } else { size };
@@ -291,6 +302,19 @@ fn measure(
                 plain_size_emu: run.style.size_emu,
                 small: run.small,
             };
+            if text[cluster.bytes.clone()].ends_with(KEY) {
+                // PowerPoint 16.0.20625 has colors for all emoji but the keys.
+                cluster.synthesis.black = p.slide;
+                // Office draws the box for the missing mark over the digit and the letter behind it.
+                if fonts.follows_office()
+                    && let [digit, mark] = &mut cluster.glyphs[..]
+                    && mark.id == 0
+                {
+                    cluster.advance -= mark.x_advance;
+                    mark.x_advance = 0;
+                    mark.x_offset -= digit.x_advance / 4;
+                }
+            }
             let (given, level, size) = full.unwrap_or((part.metrics, part.level, part.size_emu));
             let mut metrics = given;
             adjust::printer(fonts, &mut cluster, &mut metrics, run.style, size, p)?;
@@ -305,6 +329,8 @@ fn measure(
                 line_gap: metrics.line_gap,
             });
             result.metrics.push(metrics);
+            // A space gives the line this room too, although no sign stands at it.
+            result.marks.push(run.style.marks);
             result.clusters.push(cluster);
             start = end;
         }
@@ -494,6 +520,7 @@ pub(super) fn compose(
         mut clusters,
         mut metrics,
         levels,
+        marks,
         mut hints,
     } = measured;
     for (i, block) in blocks.iter().enumerate() {
@@ -521,6 +548,15 @@ pub(super) fn compose(
                     ..clusters[last.range.end - 1].graphemes.end
             },
         );
+        // The breaker has left out the gap of an object that ends the line.
+        if let Some(last) = line_blocks.last()
+            && let cluster = &mut clusters[last.range.start]
+            && let Ok(found) = p
+                .inline_boxes
+                .binary_search_by_key(&cluster.bytes.start, |object| object.byte)
+        {
+            cluster.advance -= p.inline_boxes[found].gap;
+        }
         let order = analysis.visual_order(&ranges[line.units.clone()])?;
         breaks::justify(text, line_units, p, &order, &mut line)?;
         for &(logical, leader) in &line.leaders {
@@ -537,6 +573,7 @@ pub(super) fn compose(
         }
         let mut natural = LineMetrics::default();
         let mut plain = LineMetrics::default();
+        let mut signs = Marks::default();
         let mut has_inline = false;
         if line_blocks.is_empty() && fonts.faces().next().is_some() {
             natural = fonts
@@ -569,6 +606,8 @@ pub(super) fn compose(
                     plain.include(levels[index]);
                 }
                 natural.include(value);
+                signs.under |= marks[index].under;
+                signs.beside |= marks[index].beside;
             }
             let base = &mut clusters[block.range.clone()];
             let start = pen;
@@ -665,6 +704,7 @@ pub(super) fn compose(
             clusters: visual.into(),
             ruby: annotations,
             hyphenated: line.hyphenated,
+            marks: signs,
         });
         offset = add(offset, thickness)?;
     }

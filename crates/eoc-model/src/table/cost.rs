@@ -93,6 +93,12 @@ impl Table {
                 cost.add(size_of_val(look.rows.as_slice()) + size_of_val(look.columns.as_slice()));
             }
         }
+        if let Some(value) = unshared(&self.pivot_counts, other.map(|t| &t.pivot_counts)) {
+            cost.add(size_of_val(&**value));
+            for lines in value.iter().filter_map(|count| count.lines.as_ref()) {
+                cost.add(size_of_val(lines.as_slice()));
+            }
+        }
         if let Some(value) = unshared(&self.print, other.map(|t| &t.print)) {
             cost.add(size_of_val(&**value));
         }
